@@ -1,0 +1,14 @@
+{
+  "branch": {
+    "head": "af51d362a49303d2afeee24e391f9751043af26d",
+    "status": "",
+    "filter": true
+  },
+  "earlier": {
+    "head": "283c2b744955e35c71a3ea5f51f29199a6b2db07",
+    "status": "",
+    "filter": true
+  },
+  "conflicts": "160000 af51d362a49303d2afeee24e391f9751043af26d 0\tmodules/sample\n100644 b17bd1a8fe76b27f69d63c3c4719c5a6aa43da63 0\ttarget/conflict",
+  "localPointer": "version https://git-lfs.github.com/spec/v1\noid sha256:ab6921164b64a93bf58f1d3c61613f489874c947111941781aea520902f52969\nsize 19\n"
+}

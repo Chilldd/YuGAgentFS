@@ -1,0 +1,14 @@
+{
+  "first": "Retry",
+  "path": "R:\\recover-retry-162115-fd27d8\\task",
+  "second": "KeepReady",
+  "update": 32,
+  "delete": 32,
+  "cancel": {
+    "schema": 1,
+    "exit": 130,
+    "os": 0
+  },
+  "exit": 130,
+  "partial": 22
+}

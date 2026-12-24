@@ -1,0 +1,265 @@
+{
+  "before": {
+    "C": 151023202304,
+    "D": 323822346240,
+    "R": 52024438784,
+    "hostSize": 96842285056
+  },
+  "cargo": "C:\\Users\\EDY\\.rustup\\toolchains\\1.97.0-x86_64-pc-windows-msvc\\bin\\cargo.exe",
+  "wrapper": "C:\\Users\\EDY\\.cargo\\bin\\sccache.EXE",
+  "git": 0.1053414000198245,
+  "create": 0.10534450004342943,
+  "created": {
+    "C": 151023202304,
+    "D": 323822346240,
+    "R": 52083326976,
+    "hostSize": 96842285056
+  },
+  "args": [
+    "C:\\Users\\EDY\\.rustup\\toolchains\\1.97.0-x86_64-pc-windows-msvc\\bin\\cargo.exe",
+    "build",
+    "--locked",
+    "--offline",
+    "--manifest-path",
+    "native\\core\\Cargo.toml",
+    "--message-format=json",
+    "-v"
+  ],
+  "scBefore": {
+    "stats": {
+      "compile_requests": 42,
+      "requests_unsupported_compiler": 0,
+      "requests_not_compile": 1,
+      "requests_not_cacheable": 13,
+      "requests_executed": 28,
+      "cache_errors": {
+        "counts": {},
+        "adv_counts": {}
+      },
+      "cache_hits": {
+        "counts": {},
+        "adv_counts": {}
+      },
+      "direct_cache_hits": {
+        "counts": {},
+        "adv_counts": {}
+      },
+      "cache_misses": {
+        "counts": {
+          "Rust": 27
+        },
+        "adv_counts": {
+          "rust": 27
+        }
+      },
+      "direct_cache_misses": {
+        "counts": {},
+        "adv_counts": {}
+      },
+      "cache_timeouts": 0,
+      "cache_read_errors": 0,
+      "non_cacheable_compilations": 0,
+      "forced_recaches": 0,
+      "cache_write_errors": 0,
+      "cache_writes": 27,
+      "cache_write_duration": {
+        "secs": 0,
+        "nanos": 33974700
+      },
+      "cache_read_hit_duration": {
+        "secs": 0,
+        "nanos": 0
+      },
+      "compilations": 27,
+      "compiler_write_duration": {
+        "secs": 14,
+        "nanos": 771463400
+      },
+      "compile_fails": 1,
+      "not_cached": {
+        "crate-type (proc-macro)": 1,
+        "incremental": 1,
+        "crate-type (bin)": 8,
+        "-": 1,
+        "missing input": 2
+      },
+      "dist_compiles": {},
+      "dist_errors": 0,
+      "multi_level": null
+    },
+    "cache_location": "Local disk: \"R:\\\\cache-161601-035060\\\\sc\"",
+    "cache_size": 17731929,
+    "max_cache_size": 10737418240,
+    "use_preprocessor_cache_mode": true,
+    "version": "0.21.0",
+    "basedirs": [],
+    "effective_cache_mode": "ReadWrite"
+  },
+  "seconds": 7.628922799951397,
+  "exit": 0,
+  "after": {
+    "C": 151022972928,
+    "D": 323688062976,
+    "R": 51151278080,
+    "hostSize": 96976502784
+  },
+  "scAfter": {
+    "stats": {
+      "compile_requests": 84,
+      "requests_unsupported_compiler": 0,
+      "requests_not_compile": 2,
+      "requests_not_cacheable": 26,
+      "requests_executed": 56,
+      "cache_errors": {
+        "counts": {},
+        "adv_counts": {}
+      },
+      "cache_hits": {
+        "counts": {
+          "Rust": 24
+        },
+        "adv_counts": {
+          "rust": 24
+        }
+      },
+      "direct_cache_hits": {
+        "counts": {},
+        "adv_counts": {}
+      },
+      "cache_misses": {
+        "counts": {
+          "Rust": 30
+        },
+        "adv_counts": {
+          "rust": 30
+        }
+      },
+      "direct_cache_misses": {
+        "counts": {},
+        "adv_counts": {}
+      },
+      "cache_timeouts": 0,
+      "cache_read_errors": 0,
+      "non_cacheable_compilations": 0,
+      "forced_recaches": 0,
+      "cache_write_errors": 0,
+      "cache_writes": 30,
+      "cache_write_duration": {
+        "secs": 0,
+        "nanos": 37092600
+      },
+      "cache_read_hit_duration": {
+        "secs": 0,
+        "nanos": 12379700
+      },
+      "compilations": 30,
+      "compiler_write_duration": {
+        "secs": 17,
+        "nanos": 577909400
+      },
+      "compile_fails": 2,
+      "not_cached": {
+        "incremental": 2,
+        "crate-type (proc-macro)": 2,
+        "missing input": 4,
+        "-": 2,
+        "crate-type (bin)": 16
+      },
+      "dist_compiles": {},
+      "dist_errors": 0,
+      "multi_level": null
+    },
+    "cache_location": "Local disk: \"R:\\\\cache-161601-035060\\\\sc\"",
+    "cache_size": 22794018,
+    "max_cache_size": 10737418240,
+    "use_preprocessor_cache_mode": true,
+    "version": "0.21.0",
+    "basedirs": [],
+    "effective_cache_mode": "ReadWrite"
+  },
+  "units": 35,
+  "rebuilt": [
+    "registry+https://github.com/rust-lang/crates.io-index#windows-link@0.2.1",
+    "registry+https://github.com/rust-lang/crates.io-index#unicode-ident@1.0.27",
+    "registry+https://github.com/rust-lang/crates.io-index#cfg-if@1.0.5",
+    "registry+https://github.com/rust-lang/crates.io-index#bitflags@2.13.2",
+    "registry+https://github.com/rust-lang/crates.io-index#itoa@1.0.19",
+    "registry+https://github.com/rust-lang/crates.io-index#log@0.4.35",
+    "registry+https://github.com/rust-lang/crates.io-index#once_cell@1.21.4",
+    "registry+https://github.com/rust-lang/crates.io-index#fastrand@2.5.0",
+    "registry+https://github.com/rust-lang/crates.io-index#notify-types@2.3.1",
+    "registry+https://github.com/rust-lang/crates.io-index#memchr@2.8.4",
+    "registry+https://github.com/rust-lang/crates.io-index#quote@1.0.47",
+    "registry+https://github.com/rust-lang/crates.io-index#zmij@1.0.23",
+    "registry+https://github.com/rust-lang/crates.io-index#serde_json@1.0.157",
+    "registry+https://github.com/rust-lang/crates.io-index#getrandom@0.4.4",
+    "registry+https://github.com/rust-lang/crates.io-index#serde_core@1.0.230",
+    "registry+https://github.com/rust-lang/crates.io-index#proc-macro2@1.0.107",
+    "registry+https://github.com/rust-lang/crates.io-index#serde@1.0.230",
+    "registry+https://github.com/rust-lang/crates.io-index#getrandom@0.4.4",
+    "registry+https://github.com/rust-lang/crates.io-index#zmij@1.0.23",
+    "registry+https://github.com/rust-lang/crates.io-index#libc@0.2.191",
+    "registry+https://github.com/rust-lang/crates.io-index#windows-sys@0.61.2",
+    "registry+https://github.com/rust-lang/crates.io-index#libc@0.2.191",
+    "registry+https://github.com/rust-lang/crates.io-index#winapi-util@0.1.11",
+    "registry+https://github.com/rust-lang/crates.io-index#tempfile@3.27.0",
+    "registry+https://github.com/rust-lang/crates.io-index#same-file@1.0.6",
+    "registry+https://github.com/rust-lang/crates.io-index#proc-macro2@1.0.107",
+    "registry+https://github.com/rust-lang/crates.io-index#walkdir@2.5.1",
+    "registry+https://github.com/rust-lang/crates.io-index#quote@1.0.47",
+    "registry+https://github.com/rust-lang/crates.io-index#notify@8.2.2",
+    "registry+https://github.com/rust-lang/crates.io-index#syn@3.0.10",
+    "registry+https://github.com/rust-lang/crates.io-index#serde_core@1.0.230",
+    "registry+https://github.com/rust-lang/crates.io-index#serde_derive@1.0.230",
+    "registry+https://github.com/rust-lang/crates.io-index#serde@1.0.230",
+    "registry+https://github.com/rust-lang/crates.io-index#serde_json@1.0.157",
+    "path+file:///R:/cache-161601-035060/E/native/core#yug-git-core@0.1.0"
+  ],
+  "target": 328117083,
+  "shared": 0,
+  "fingerprints": {
+    "debug\\.fingerprint\\bitflags-de45ae648a58e2a2\\lib-bitflags.json": "9779fd01b2c906555a439c34be2bbb7e3ca9f698dbcc91f6b6e9b1577124e8d1",
+    "debug\\.fingerprint\\cfg-if-79bd7bdeadbf8ff1\\lib-cfg_if.json": "47ee7738bc66e378bab34d1aa92da22e1abe318507fc474e8ce05681ab34fcec",
+    "debug\\.fingerprint\\fastrand-0708684bad3cf3fa\\lib-fastrand.json": "fd1c4758b4b1ede276929accf05cf919a89e039b5b163699e25d939276b5ac16",
+    "debug\\.fingerprint\\getrandom-7b48bb9d6f48069b\\run-build-script-build-script-build.json": "1a4932349dfdc7549efff833f2e68a5314542d9bc1027873fbc1d50dd5e473a8",
+    "debug\\.fingerprint\\getrandom-93ba259e03227c0b\\build-script-build-script-build.json": "28ca62e15e040c3961538ac88774005fb16e348bbc390e17c08be2f73a40e97e",
+    "debug\\.fingerprint\\getrandom-c0a02c3724ab8553\\lib-getrandom.json": "6a9e6f825f16847430886462656e8888c9dff543d720db048b28e9a96fca5f4d",
+    "debug\\.fingerprint\\itoa-3c92b50496b34120\\lib-itoa.json": "0f4a8143bb486bb204e17c11f6ed680e9444eff90f7a20906ebc1e8e0f50b42b",
+    "debug\\.fingerprint\\libc-2ec4a2dae90d15a4\\run-build-script-build-script-build.json": "377a20780cb035759a86256517506518af7f09935f718e57874ca10f4bb14901",
+    "debug\\.fingerprint\\libc-68a522f18d9d2232\\build-script-build-script-build.json": "c1841ea24e6364eba6722f5b29128b56a9f5377d4545ac75d987628fbad1a17e",
+    "debug\\.fingerprint\\libc-8202a920c9e604af\\lib-libc.json": "0a1a246cdbc8cba07203e394d5ae6ab0f956ddff15caa2697c6baa507a10ee8a",
+    "debug\\.fingerprint\\log-b17414d63edca9e3\\lib-log.json": "2c8fd60893fb97e470ee73669ccef3f0fee8d2295cb11e74671599de7ace26ef",
+    "debug\\.fingerprint\\memchr-6efde4da6a3e77af\\lib-memchr.json": "d763d0b1214bcc97e37431f11fa7897c236aebc04235e950f35a8cf5dd817bba",
+    "debug\\.fingerprint\\notify-53e35581a3470422\\lib-notify.json": "733a1495ba8137288560f5bba40f41b97e8da4f7e0787575518b20b920863d5b",
+    "debug\\.fingerprint\\notify-types-86f17fd21784b8ce\\lib-notify_types.json": "8d253bb3b0260f5b9dd9127a65ee7eca1ccec484b0485f671aecf6e07585a663",
+    "debug\\.fingerprint\\once_cell-9358fd6da19b220e\\lib-once_cell.json": "b27840a82f0018e614f8af2aa428eb14f9201ddf2d37afe5359c716130aaba4e",
+    "debug\\.fingerprint\\proc-macro2-87e226184d09913e\\lib-proc_macro2.json": "e8bcf53c89d707c44a03b0375a87a22b7d73ea130c43115eeb6a879424d1d836",
+    "debug\\.fingerprint\\proc-macro2-909894b65015a47c\\build-script-build-script-build.json": "b48d041a9520e222b094bfb2f221ec7d1702e4748aac45646fbbf2859e43be40",
+    "debug\\.fingerprint\\proc-macro2-aba68bc7a5a179f9\\run-build-script-build-script-build.json": "3ca0278bc09f9bc4cb024790993e9340cf5d7def879fa98b700c22ff19a651b5",
+    "debug\\.fingerprint\\quote-73f19b0ba2520dc5\\run-build-script-build-script-build.json": "37b9b49912f4913c4c8e5eccfe925829032d96ae6e380858018cadfc4122ef2a",
+    "debug\\.fingerprint\\quote-b33693c5efd75e6d\\lib-quote.json": "8bbe4fb803e49bc1534c31addea1042c3e989895a82dd8f8c85147f510f2542d",
+    "debug\\.fingerprint\\quote-e7e64ad53426f545\\build-script-build-script-build.json": "bac27a55bcc554c6e770b69958211a62da1cc97dbdf44035739af7924721caa2",
+    "debug\\.fingerprint\\same-file-9c00b5e36d7f260a\\lib-same_file.json": "24e5d076fbae9b207f9e523305b64b1d2aad811844c9e98f0f9f9054f79ec9e2",
+    "debug\\.fingerprint\\serde-387e125037595cd3\\build-script-build-script-build.json": "9419f8e05911ceeab06321026cec26db7e361e8a712d0b745de67fafc17380d5",
+    "debug\\.fingerprint\\serde-5a6a884f26990ed1\\run-build-script-build-script-build.json": "9ebbbf72dcb29b4912ea2f50d10fad73b2920e27f5c0509a27377e445f51a820",
+    "debug\\.fingerprint\\serde-c715ecd5cb19c80c\\lib-serde.json": "01c7c1895e3404f18fff38b78eeff424843d4f32f22a25f6565601fd9022b610",
+    "debug\\.fingerprint\\serde_core-0aeb5e5748e3951b\\build-script-build-script-build.json": "5f8391b405b307921d9fb326122da0bcb8f3e36b5b205d1583c00a3928d5c4ca",
+    "debug\\.fingerprint\\serde_core-1b9402ea1aaf26a8\\lib-serde_core.json": "d90213f975dd1a1fe5c68f533c5fb1464d904ac73d5749760533be8d3905fa95",
+    "debug\\.fingerprint\\serde_core-ad1366684eb73757\\run-build-script-build-script-build.json": "40ba6768834c6ba39820fd1100527ffb4926553504c81b235cde8ed401080f6e",
+    "debug\\.fingerprint\\serde_derive-22cd5bd2f6828d1f\\lib-serde_derive.json": "660ba4327c1eab70cfed1b07b25a24b0c21331aa608656570cc030b65fc2c009",
+    "debug\\.fingerprint\\serde_json-0bab313a9066a848\\lib-serde_json.json": "52f3953afe6bef48a7e2a02ed8f095a4b5bcc6bc9d50676434fe7a0b72289fd5",
+    "debug\\.fingerprint\\serde_json-c6b5f7190e18a69a\\run-build-script-build-script-build.json": "84b81e45aee32abb533995325f1c46457841f230a60a7dc0e3205dc2034eba03",
+    "debug\\.fingerprint\\serde_json-d4023dfcee8e6484\\build-script-build-script-build.json": "b7d845ca165f5053b5966508858f02be924935804ec07c34d2f732169e4665d0",
+    "debug\\.fingerprint\\syn-0f567212ebcf8de5\\lib-syn.json": "fc47053d0c8e0c0507c78e3d649d31d1aa430d36678132d257673d8215e6c3ce",
+    "debug\\.fingerprint\\tempfile-eb60989088c17cc3\\lib-tempfile.json": "77e9e89fcdcc81897bda615317b436e032789a0a5bdb1e9e07a5a5868981bc7c",
+    "debug\\.fingerprint\\unicode-ident-6731f7d2ce8f6219\\lib-unicode_ident.json": "339020759bffb7567e767f459e97a2af9139f7a6358d8b9d24eb7ec3aa3e45ce",
+    "debug\\.fingerprint\\walkdir-e1fe4ff326505113\\lib-walkdir.json": "b9f05ad584f780549d919bb344e752339d7ba14805d9fb337adfad896dd3798c",
+    "debug\\.fingerprint\\winapi-util-9b751ac1ac3cfbda\\lib-winapi_util.json": "b5db7df30813a124ab25043f4e520a629391ca668bfc5cbdef3f23a11d384111",
+    "debug\\.fingerprint\\windows-link-7869119d39df22c7\\lib-windows_link.json": "46f4f7b3b6834cdb46f3107768550060b779f2448d8d8dabfc4d4c27d90dc074",
+    "debug\\.fingerprint\\windows-sys-f9ba09a5b1fd0d5f\\lib-windows_sys.json": "d0ac1b48558aacf438837325924676f1fe682f6f4a5484d079d3e9b9f7103775",
+    "debug\\.fingerprint\\yug-git-core-aa91410fca46d62f\\lib-yug_git_core.json": "991901afad733e7de638b941013b44119d53da9d0dc425b6bb4dec7b4f762c0b",
+    "debug\\.fingerprint\\zmij-2c95cf100851ea6f\\lib-zmij.json": "50c9fb396a40267c4029154da2aefe0f1a6eddfb7a27e43466107d8ff23c3905",
+    "debug\\.fingerprint\\zmij-43e763ec31e47e20\\run-build-script-build-script-build.json": "9bca1170de7e57167fcd19a7c630b531ada7de4d37febe3e54bec1c0ebd7e808",
+    "debug\\.fingerprint\\zmij-72e03eefd6ba38cb\\build-script-build-script-build.json": "10d5907ab89595ca2e447ef6543b54c67eab6c436a3a02d69da7b614d192762e"
+  }
+}

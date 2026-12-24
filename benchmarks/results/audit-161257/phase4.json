@@ -1,0 +1,57 @@
+{
+  "base_commit": "af51d362a49303d2afeee24e391f9751043af26d",
+  "base_clean_with_ignored_target": true,
+  "standard_worktree": {
+    "create_ms": 101.29,
+    "status_clean": true,
+    "has_ignored_target": false,
+    "git_file_content": "gitdir: R:/refs-poc/phase4/repo-base/.git/worktrees/wt-standard"
+  },
+  "lightweight_worktree": {
+    "total_create_ms": 245.09,
+    "worktree_add_ms": 21.75,
+    "refs_clone_ms": 199.21,
+    "read_tree_ms": 22.67,
+    "first_git_status_ms": 117.97,
+    "second_git_status_ms": 21.17,
+    "git_file_preserved": true,
+    "status_clean": true,
+    "diff_empty": true,
+    "has_ignored_target": true,
+    "clone_stats": {
+      "fs": "ReFS",
+      "cluster_size": 4096,
+      "supports_block_refcounting": true,
+      "threads": 8,
+      "dirs": 67,
+      "total_files": 353,
+      "cloned_files": 353,
+      "empty_files": 0,
+      "fallback_files": 0,
+      "failed_files": 0,
+      "skipped_reparse": 0,
+      "logical_bytes": 214150294,
+      "fallback_bytes": 0,
+      "elapsed_ms": 189.23,
+      "fallback_error_codes": {},
+      "fail_samples": []
+    }
+  },
+  "git_operations": {
+    "lw_diff_detected": true,
+    "heads_distinct": true,
+    "base_unaffected": true,
+    "lw_switch_back_clean": true,
+    "worktree_list_before": "R:/refs-poc/phase4/repo-base      af51d36 (detached HEAD)\nR:/refs-poc/phase4/wt-lightweight 10084f6 [poc-lw-branch]\nR:/refs-poc/phase4/wt-standard    579809b [poc-std-branch]",
+    "worktree_list_after": "R:/refs-poc/phase4/repo-base af51d36 (detached HEAD)",
+    "worktree_removed_clean": true
+  },
+  "edge_cases": {
+    "reparse_junction_skipped_by_clone": 1,
+    "different_commit_naive_status": " M file.txt\n?? junc_target/\n?? only_in_c2.txt",
+    "different_commit_after_reset": "?? junc_target/\n?? only_in_c2.txt",
+    "different_commit_only_in_c2_left": true,
+    "ignored_build_out_survived_reset": true,
+    "dirty_base_inherited_status": " M file.txt\n?? junc_target/\n?? untracked_temp.txt"
+  }
+}

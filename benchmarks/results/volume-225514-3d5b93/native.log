@@ -1,0 +1,22 @@
+created D:\WorkSpace\YuG\yug-agents-fs\benchmarks\results\volume-225514-3d5b93\test.vhdx bytes=4194304
+creator pid=28092 id=65A6D39E-FAEC-48F4-8404-6203DFFCA61B
+physical=2
+BusType=15
+Size=55834574848
+PartitionStyle=0
+Initialize rc=0 time=64.7062ms
+BusType=15
+Size=55834574848
+PartitionStyle=2
+CreatePartition rc=0 time=53.8235ms
+new volume \\?\Volume{9918b4e4-acb7-41b1-83eb-a5a27cea873d}\
+Format rc=0 time=2.5965268s
+fs=ReFS flags=5fc436cf cluster=4096
+clone=1048576 tail=33 compare/write/delete OK
+mounts=["D:\\WorkSpace\\YuG\\yug-agents-fs\\benchmarks\\results\\volume-225514-3d5b93\\mount\\"]
+
+thread 'main' (42064) panicked at main.rs:363:13:
+assertion `left == right` failed
+  left: "7706E85C-BDCC-4325-AF4B-611D9534A2E6"
+ right: "65A6D39E-FAEC-48F4-8404-6203DFFCA61B"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace

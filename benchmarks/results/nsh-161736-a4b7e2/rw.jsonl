@@ -1,0 +1,5 @@
+{"pid":49500,"parent":42328,"path":"R:\\nsh-161736-a4b7e2\\repo\\.nsh\\toolchain\\nsh\\bin\\nsh.exe","args":null}
+{"pid":21532,"parent":49500,"path":"C:\\Users\\EDY\\.rustup\\toolchains\\1.97.0-x86_64-pc-windows-msvc\\bin\\cargo.exe","args":"\"cargo\" build --manifest-path R:\\nsh-161736-a4b7e2\\rw\\.nsh/rust-describe\\Cargo.toml -p nsh-app-yug-git-native-describe --profile describe"}
+{"pid":28000,"parent":21532,"path":"C:\\Users\\EDY\\.rustup\\toolchains\\1.97.0-x86_64-pc-windows-msvc\\bin\\rustc.exe","args":null}
+{"pid":41052,"parent":21532,"path":"C:\\Users\\EDY\\.rustup\\toolchains\\1.97.0-x86_64-pc-windows-msvc\\bin\\rustc.exe","args":null}
+{"pid":49360,"parent":21532,"path":"C:\\Users\\EDY\\.rustup\\toolchains\\1.97.0-x86_64-pc-windows-msvc\\bin\\rustc.exe","args":null}

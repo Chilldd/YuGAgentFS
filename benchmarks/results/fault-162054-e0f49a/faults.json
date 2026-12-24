@@ -1,0 +1,26 @@
+{
+  "rewrite": 32,
+  "delete": 32,
+  "activeWriter": {
+    "exit": 1,
+    "raw": {
+      "schema": 1,
+      "exit": 1,
+      "os": 32
+    },
+    "error": "另一个程序正在使用此文件，进程无法访问。 (os error 32)\n"
+  },
+  "fault5": "Unavailable",
+  "fault112": "Unavailable",
+  "fault21": "Unavailable",
+  "integrity": {
+    "exit": 1,
+    "raw": {
+      "schema": 1,
+      "exit": 1,
+      "os": 50
+    },
+    "error": "不支持该请求。 (os error 50)\n"
+  },
+  "retry": true
+}

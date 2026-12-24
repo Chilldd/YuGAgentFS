@@ -1,0 +1,30 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .: {}
+
+  apps/site:
+    dependencies:
+      local-data-0:
+        specifier: file:./local-data-0.tgz
+        version: file:apps/site/local-data-0.tgz
+      local-ui:
+        specifier: workspace:*
+        version: link:../../libs/ui
+
+  libs/ui: {}
+
+packages:
+
+  local-data-0@file:apps/site/local-data-0.tgz:
+    resolution: {integrity: sha512-jzuVFlgyd70mkeUDt8+sOLaiifzJtSse2cPdp1NqGLIT7ir313/JOyuoD2WRUkf2F0aKD4haJn6OaanYGymexw==, tarball: file:apps/site/local-data-0.tgz}
+    version: 1.0.0
+
+snapshots:
+
+  local-data-0@file:apps/site/local-data-0.tgz: {}

@@ -1,0 +1,622 @@
+[
+  {
+    "stage": "idle",
+    "start": {
+      "ns": 1798101291514798700,
+      "space": {
+        "C": 151030050816,
+        "D": 323415506944,
+        "R": 52486975488,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190843,
+      "host": 801621756928,
+      "virtual": 97243811328
+    },
+    "commands": [],
+    "result": null,
+    "seconds": 1.0002028999733739,
+    "end": {
+      "ns": 1798101292781233300,
+      "space": {
+        "C": 151030165504,
+        "D": 323415506944,
+        "R": 52490321920,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190852,
+      "host": 801626319872,
+      "virtual": 97246367232
+    },
+    "settled": {
+      "ns": 1798101293134557100,
+      "space": {
+        "C": 151030165504,
+        "D": 323415506944,
+        "R": 52510326784,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190856,
+      "host": 801628199936,
+      "virtual": 97248239104
+    }
+  },
+  {
+    "stage": "A.create",
+    "start": {
+      "ns": 1798101293205997400,
+      "space": {
+        "C": 151030161408,
+        "D": 323415498752,
+        "R": 52508815360,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190856,
+      "host": 801628318720,
+      "virtual": 97248325120
+    },
+    "commands": [],
+    "result": {},
+    "seconds": 0.1571727999835275,
+    "end": {
+      "ns": 1798101293366101400,
+      "space": {
+        "C": 151030153216,
+        "D": 323415498752,
+        "R": 52486549504,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190856,
+      "host": 801628326912,
+      "virtual": 97248325120
+    },
+    "settled": {
+      "ns": 1798101293719719500,
+      "space": {
+        "C": 151030153216,
+        "D": 323415498752,
+        "R": 52487532544,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190862,
+      "host": 801631431680,
+      "virtual": 97250946560
+    }
+  },
+  {
+    "stage": "A.restore",
+    "start": {
+      "ns": 1798101293981998600,
+      "space": {
+        "C": 151030153216,
+        "D": 323415498752,
+        "R": 52487532544,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190862,
+      "host": 801631431680,
+      "virtual": 97250946560
+    },
+    "commands": [
+      {
+        "argv": [
+          "dotnet",
+          "restore",
+          "Projects.sln",
+          "--nologo",
+          "-v",
+          "q",
+          "-m:1",
+          "--source",
+          "R:\\generator-163448-119367\\feed",
+          "-p:NuGetAudit=false"
+        ],
+        "cwd": "R:\\generator-163448-119367\\A\\fixture\\backend",
+        "seconds": 0.9009452000027522,
+        "exit": 0,
+        "output": "验证工作负载时遇到问题。有关详细信息，请运行 \"dotnet workload update\"。\r\n",
+        "cpuMs": 93.75,
+        "peakWS": 115236864,
+        "read": 14920041,
+        "write": 2462545
+      }
+    ],
+    "result": {
+      "Domain": "R:\\generator-163448-119367\\A\\fixture\\backend\\Domain\\Domain.csproj",
+      "Api": "R:\\generator-163448-119367\\A\\fixture\\backend\\Api\\Api.csproj"
+    },
+    "seconds": 0.9016014999942854,
+    "end": {
+      "ns": 1798101294886539800,
+      "space": {
+        "C": 151030153216,
+        "D": 323415498752,
+        "R": 52473704448,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190897,
+      "host": 801649396736,
+      "virtual": 97268518400
+    },
+    "settled": {
+      "ns": 1798101295332203700,
+      "space": {
+        "C": 151030087680,
+        "D": 323415498752,
+        "R": 52550873088,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190900,
+      "host": 801650740224,
+      "virtual": 97269198336
+    }
+  },
+  {
+    "stage": "A.build",
+    "start": {
+      "ns": 1798101295336002900,
+      "space": {
+        "C": 151030087680,
+        "D": 323415498752,
+        "R": 52550873088,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190900,
+      "host": 801650740224,
+      "virtual": 97269198336
+    },
+    "commands": [
+      {
+        "argv": [
+          "dotnet",
+          "build",
+          "Projects.sln",
+          "--nologo",
+          "-v",
+          "q",
+          "--no-restore",
+          "-m:1",
+          "-p:UseSharedCompilation=false",
+          "-p:EmitCompilerGeneratedFiles=true"
+        ],
+        "cwd": "R:\\generator-163448-119367\\A\\fixture\\backend",
+        "seconds": 4.299135299981572,
+        "exit": 0,
+        "output": "\r\n\r\n    0 个警告\r\n    0 个错误\r\n\r\n已用时间 00:00:04.11\r\n",
+        "cpuMs": 453.125,
+        "peakWS": 134524928,
+        "read": 5898692,
+        "write": 1193021
+      },
+      {
+        "argv": [
+          "dotnet",
+          "R:\\generator-163448-119367\\A\\fixture\\backend\\Api\\bin\\Debug\\net8.0\\Api.dll"
+        ],
+        "cwd": "R:\\generator-163448-119367\\A\\fixture\\backend",
+        "seconds": 0.23770280001917854,
+        "exit": 0,
+        "output": "{\"marker\":\"api-seed\"}\r\n",
+        "cpuMs": 46.875,
+        "peakWS": 49725440,
+        "read": 62736,
+        "write": 23
+      }
+    ],
+    "result": {
+      "http": {
+        "marker": "api-seed"
+      },
+      "assets": {
+        "Domain": "R:\\generator-163448-119367\\A\\fixture\\backend\\Domain\\Domain.csproj",
+        "Api": "R:\\generator-163448-119367\\A\\fixture\\backend\\Api\\Api.csproj"
+      },
+      "seedPaths": [
+        "Domain\\obj\\Domain.csproj.nuget.dgspec.json",
+        "Domain\\obj\\project.assets.json",
+        "Domain\\obj\\project.nuget.cache",
+        "Domain\\obj\\Debug\\net8.0\\Domain.csproj.FileListAbsolute.txt",
+        "Domain\\obj\\Debug\\net8.0\\Domain.dll",
+        "Domain\\obj\\Debug\\net8.0\\Domain.GeneratedMSBuildEditorConfig.editorconfig",
+        "Domain\\bin\\Debug\\net8.0\\Domain.dll",
+        "Api\\obj\\Api.csproj.nuget.dgspec.json",
+        "Api\\obj\\project.assets.json",
+        "Api\\obj\\project.nuget.cache",
+        "Api\\obj\\Debug\\net8.0\\Api.csproj.AssemblyReference.cache",
+        "Api\\obj\\Debug\\net8.0\\Api.csproj.FileListAbsolute.txt",
+        "Api\\obj\\Debug\\net8.0\\Api.dll",
+        "Api\\obj\\Debug\\net8.0\\Api.GeneratedMSBuildEditorConfig.editorconfig",
+        "Api\\bin\\Debug\\net8.0\\Api.dll",
+        "Api\\bin\\Debug\\net8.0\\Domain.dll"
+      ],
+      "deps": [
+        "Newtonsoft.Json/13.0.3"
+      ]
+    },
+    "seconds": 4.542962800012901,
+    "end": {
+      "ns": 1798101299882362400,
+      "space": {
+        "C": 151029522432,
+        "D": 323415498752,
+        "R": 52547850240,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190914,
+      "host": 801657637888,
+      "virtual": 97273200128
+    },
+    "settled": {
+      "ns": 1798101300236130700,
+      "space": {
+        "C": 151029456896,
+        "D": 323415498752,
+        "R": 52547850240,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190914,
+      "host": 801657637888,
+      "virtual": 97273200128
+    }
+  },
+  {
+    "stage": "D.create",
+    "start": {
+      "ns": 1798101300245619700,
+      "space": {
+        "C": 151029456896,
+        "D": 323415494656,
+        "R": 52547850240,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190914,
+      "host": 801657637888,
+      "virtual": 97273200128
+    },
+    "commands": [
+      {
+        "argv": [
+          "R:\\generator-163448-119367\\cli.exe",
+          "cow",
+          "R:\\generator-163448-119367\\A\\fixture\\backend\\Domain\\bin",
+          "R:\\generator-163448-119367\\D\\fixture\\backend\\Domain\\bin",
+          "8",
+          "R:\\generator-163448-119367\\cancel"
+        ],
+        "cwd": "R:\\generator-163448-119367\\D",
+        "seconds": 0.007566999993287027,
+        "exit": 0,
+        "output": "{\"schema\":1,\"files\":3,\"written\":4818}\n",
+        "cpuMs": 0.0,
+        "peakWS": 3878912,
+        "read": 4818,
+        "write": 4856
+      },
+      {
+        "argv": [
+          "R:\\generator-163448-119367\\cli.exe",
+          "cow",
+          "R:\\generator-163448-119367\\A\\fixture\\backend\\Domain\\obj",
+          "R:\\generator-163448-119367\\D\\fixture\\backend\\Domain\\obj",
+          "8",
+          "R:\\generator-163448-119367\\cancel"
+        ],
+        "cwd": "R:\\generator-163448-119367\\D",
+        "seconds": 0.006942400010302663,
+        "exit": 0,
+        "output": "{\"schema\":1,\"files\":22,\"written\":29585}\n",
+        "cpuMs": 0.0,
+        "peakWS": 3633152,
+        "read": 29585,
+        "write": 29625
+      },
+      {
+        "argv": [
+          "R:\\generator-163448-119367\\cli.exe",
+          "cow",
+          "R:\\generator-163448-119367\\A\\fixture\\backend\\Api\\bin",
+          "R:\\generator-163448-119367\\D\\fixture\\backend\\Api\\bin",
+          "8",
+          "R:\\generator-163448-119367\\cancel"
+        ],
+        "cwd": "R:\\generator-163448-119367\\D",
+        "seconds": 0.007221700041554868,
+        "exit": 0,
+        "output": "{\"schema\":1,\"files\":9,\"written\":10963}\n",
+        "cpuMs": 0.0,
+        "peakWS": 3629056,
+        "read": 10963,
+        "write": 11002
+      },
+      {
+        "argv": [
+          "R:\\generator-163448-119367\\cli.exe",
+          "cow",
+          "R:\\generator-163448-119367\\A\\fixture\\backend\\Api\\obj",
+          "R:\\generator-163448-119367\\D\\fixture\\backend\\Api\\obj",
+          "8",
+          "R:\\generator-163448-119367\\cancel"
+        ],
+        "cwd": "R:\\generator-163448-119367\\D",
+        "seconds": 0.007521999999880791,
+        "exit": 0,
+        "output": "{\"schema\":1,\"files\":27,\"written\":17670}\n",
+        "cpuMs": 0.0,
+        "peakWS": 3645440,
+        "read": 17670,
+        "write": 17710
+      }
+    ],
+    "result": {
+      "backend\\Domain\\bin": {
+        "schema": 1,
+        "files": 3,
+        "written": 4818
+      },
+      "backend\\Domain\\obj": {
+        "schema": 1,
+        "files": 22,
+        "written": 29585
+      },
+      "backend\\Api\\bin": {
+        "schema": 1,
+        "files": 9,
+        "written": 10963
+      },
+      "backend\\Api\\obj": {
+        "schema": 1,
+        "files": 27,
+        "written": 17670
+      }
+    },
+    "seconds": 0.18387249996885657,
+    "end": {
+      "ns": 1798101300431880800,
+      "space": {
+        "C": 151029452800,
+        "D": 323415494656,
+        "R": 52520448000,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190918,
+      "host": 801659968512,
+      "virtual": 97275366912
+    },
+    "settled": {
+      "ns": 1798101300800366100,
+      "space": {
+        "C": 151029452800,
+        "D": 323415494656,
+        "R": 52523884544,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190928,
+      "host": 801664797696,
+      "virtual": 97279798784
+    }
+  },
+  {
+    "stage": "D.restore",
+    "start": {
+      "ns": 1798101300820235200,
+      "space": {
+        "C": 151029452800,
+        "D": 323415490560,
+        "R": 52523503616,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190928,
+      "host": 801665342464,
+      "virtual": 97280347648
+    },
+    "commands": [
+      {
+        "argv": [
+          "dotnet",
+          "restore",
+          "Projects.sln",
+          "--nologo",
+          "-v",
+          "q",
+          "-m:1",
+          "--source",
+          "R:\\generator-163448-119367\\feed",
+          "-p:NuGetAudit=false"
+        ],
+        "cwd": "R:\\generator-163448-119367\\D\\fixture\\backend",
+        "seconds": 0.8318439000286162,
+        "exit": 0,
+        "output": "",
+        "cpuMs": 62.5,
+        "peakWS": 106795008,
+        "read": 2164596,
+        "write": 17077
+      }
+    ],
+    "result": {
+      "Domain": "R:\\generator-163448-119367\\D\\fixture\\backend\\Domain\\Domain.csproj",
+      "Api": "R:\\generator-163448-119367\\D\\fixture\\backend\\Api\\Api.csproj"
+    },
+    "seconds": 0.8323136999970302,
+    "end": {
+      "ns": 1798101301859651400,
+      "space": {
+        "C": 151029383168,
+        "D": 323415490560,
+        "R": 52544278528,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190944,
+      "host": 801673296896,
+      "virtual": 97286692352
+    },
+    "settled": {
+      "ns": 1798101302531856100,
+      "space": {
+        "C": 151029121024,
+        "D": 323415490560,
+        "R": 52544278528,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190945,
+      "host": 801673722880,
+      "virtual": 97286970880
+    }
+  },
+  {
+    "stage": "D.build",
+    "start": {
+      "ns": 1798101302535929500,
+      "space": {
+        "C": 151029121024,
+        "D": 323415486464,
+        "R": 52544278528,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190945,
+      "host": 801673722880,
+      "virtual": 97286970880
+    },
+    "commands": [
+      {
+        "argv": [
+          "dotnet",
+          "build",
+          "Projects.sln",
+          "--nologo",
+          "-v",
+          "q",
+          "--no-restore",
+          "-m:1",
+          "-p:UseSharedCompilation=false",
+          "-p:EmitCompilerGeneratedFiles=true"
+        ],
+        "cwd": "R:\\generator-163448-119367\\D\\fixture\\backend",
+        "seconds": 4.461478800047189,
+        "exit": 0,
+        "output": "\r\n\r\n    0 个警告\r\n    0 个错误\r\n\r\n已用时间 00:00:04.30\r\n",
+        "cpuMs": 343.75,
+        "peakWS": 134078464,
+        "read": 5197333,
+        "write": 474121
+      },
+      {
+        "argv": [
+          "dotnet",
+          "R:\\generator-163448-119367\\D\\fixture\\backend\\Api\\bin\\Debug\\net8.0\\Api.dll"
+        ],
+        "cwd": "R:\\generator-163448-119367\\D\\fixture\\backend",
+        "seconds": 0.23640330001944676,
+        "exit": 0,
+        "output": "{\"marker\":\"api-new\"}\r\n",
+        "cpuMs": 62.5,
+        "peakWS": 49934336,
+        "read": 62736,
+        "write": 22
+      }
+    ],
+    "result": {
+      "http": {
+        "marker": "api-new"
+      },
+      "assets": {
+        "Domain": "R:\\generator-163448-119367\\D\\fixture\\backend\\Domain\\Domain.csproj",
+        "Api": "R:\\generator-163448-119367\\D\\fixture\\backend\\Api\\Api.csproj"
+      },
+      "seedPaths": [
+        "Domain\\obj\\Debug\\net8.0\\Domain.csproj.FileListAbsolute.txt",
+        "Api\\obj\\Debug\\net8.0\\Api.csproj.FileListAbsolute.txt"
+      ],
+      "deps": [
+        "Newtonsoft.Json/13.0.3"
+      ]
+    },
+    "seconds": 4.704238299978897,
+    "end": {
+      "ns": 1798101307243054500,
+      "space": {
+        "C": 151028719616,
+        "D": 323415486464,
+        "R": 52544614400,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190960,
+      "host": 801681423360,
+      "virtual": 97287704064
+    },
+    "settled": {
+      "ns": 1798101307612201700,
+      "space": {
+        "C": 151028719616,
+        "D": 323415486464,
+        "R": 52544536576,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190964,
+      "host": 801683651584,
+      "virtual": 97289502208
+    }
+  },
+  {
+    "stage": "D.clean",
+    "start": {
+      "ns": 1798101307616669400,
+      "space": {
+        "C": 151028719616,
+        "D": 323415486464,
+        "R": 52544536576,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190964,
+      "host": 801683651584,
+      "virtual": 97289502208
+    },
+    "commands": [
+      {
+        "argv": [
+          "dotnet",
+          "clean",
+          "Projects.sln",
+          "--nologo",
+          "-v",
+          "q",
+          "-m:1"
+        ],
+        "cwd": "R:\\generator-163448-119367\\D\\fixture\\backend",
+        "seconds": 0.5855436000274494,
+        "exit": 0,
+        "output": "",
+        "cpuMs": 109.375,
+        "peakWS": 95059968,
+        "read": 2176705,
+        "write": 5794
+      }
+    ],
+    "result": "",
+    "seconds": 0.5856208000332117,
+    "end": {
+      "ns": 1798101308205004400,
+      "space": {
+        "C": 151028707328,
+        "D": 323415486464,
+        "R": 52555825152,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190966,
+      "host": 801684466688,
+      "virtual": 97290010112
+    },
+    "settled": {
+      "ns": 1798101308558137500,
+      "space": {
+        "C": 151028703232,
+        "D": 323415486464,
+        "R": 52555825152,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190966,
+      "host": 801684507648,
+      "virtual": 97290010112
+    }
+  }
+]

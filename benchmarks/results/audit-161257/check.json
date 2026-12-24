@@ -1,0 +1,114 @@
+{
+  "robocopy_default": 2385.56,
+  "robocopy_mt8": 1982.56,
+  "api_block_clone_t1": 539.26,
+  "api_block_clone_t8": 208.6,
+  "samples": 10,
+  "matches": 10,
+  "full": 6388.89,
+  "whitelist": {
+    "files": 44086,
+    "cloned": 43526,
+    "fallback": 0
+  },
+  "phase5": {
+    "A1_base_first_build": [
+      0,
+      7.18,
+      2,
+      0.0
+    ],
+    "A2_base_noop_rebuild": [
+      0,
+      1.21,
+      0,
+      0.0
+    ],
+    "B1_std_wt_first_build": [
+      0,
+      5.96,
+      2,
+      0.0
+    ],
+    "C1_normal_copy_first_build": [
+      0,
+      6.04,
+      2,
+      0.0
+    ],
+    "D1_lw_wt_first_build": [
+      0,
+      5.96,
+      2,
+      0.0
+    ],
+    "D2_lw_wt_noop_rebuild": [
+      0,
+      1.21,
+      0,
+      0.0
+    ],
+    "D3_lw_wt_incremental_build": [
+      0,
+      1.22,
+      2,
+      0.0
+    ],
+    "B2_std_wt_incremental_build": [
+      0,
+      1.19,
+      2,
+      0.0
+    ]
+  },
+  "phase5-official-cargo": {
+    "A1_base_first_build": [
+      0,
+      60.02,
+      156,
+      1647.4
+    ],
+    "A2_base_noop_rebuild": [
+      0,
+      1.19,
+      0,
+      1647.4
+    ],
+    "B1_std_wt_first_build": [
+      0,
+      60.7,
+      156,
+      1647.4
+    ],
+    "C1_normal_copy_first_build": [
+      0,
+      8.49,
+      2,
+      2008.4
+    ],
+    "D1_lw_wt_first_build": [
+      0,
+      8.51,
+      2,
+      2008.21
+    ],
+    "D2_lw_wt_noop_rebuild": [
+      0,
+      1.2,
+      0,
+      2008.21
+    ],
+    "D3_lw_wt_incremental_build": [
+      0,
+      1.26,
+      2,
+      2218.26
+    ],
+    "B2_std_wt_incremental_build": [
+      0,
+      1.2,
+      2,
+      1857.52
+    ]
+  }
+}

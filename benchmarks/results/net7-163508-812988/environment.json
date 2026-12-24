@@ -1,0 +1,29 @@
+{
+  "tree": "037b569122749cffe62dabea75a81104215143ba",
+  "files": {
+    "backend\\global.json": "071879a31cc2e836ea24fb917a06fa1d8110720b69c04d088a700d46bdda8ab6",
+    "backend\\Projects.sln": "51e1d4913d2e1e99fa1211fb4e335485aedaf9b8d4951522f9faaf8ab22d60ac",
+    "frontend\\app.jsx": "5e8953e55a5d9ee2b5ef7d466382d4a0b3cc4c046dcc26fa5d04dcde31aceabc",
+    "frontend\\index.html": "9ac53c6f13d1cec5033f87478f1278d0dc0189228a42f11c0fe2bb1c81450807",
+    "frontend\\package-lock.json": "e8840eaf4c141d70ede15e1b1a949d3d2150680fd2b740f22787dfe2e957899f",
+    "frontend\\package.json": "ff78ae079ea4373669ef24b209555cc428b52c74a41f4bb4e628e6f139dcc88b",
+    "backend\\Api\\Api.csproj": "f2ebdc04799ed7937fa7e69d34886ddb100fc7067a773270c58f962032a63ed3",
+    "backend\\Api\\Program.cs": "730a75e418eb5131ad5e62beae819ba36173016f9cf09761bb1fb685ccea5ebd",
+    "backend\\Domain\\Domain.csproj": "44e4df29eace6b15e6053a811a92aed6805c4dc5fe8900bf89260ba17d9bea28",
+    "backend\\Domain\\Message.cs": "1b0488bcda452ae52c65f23ab464b9631d18e278aa30496b4e80a2d2824a6dda"
+  },
+  "disk": {
+    "C": 0,
+    "D": 0,
+    "R": 1
+  },
+  "sdk": "9.0.306",
+  "runtimes": "Microsoft.AspNetCore.App 3.1.32 [C:\\Program Files\\dotnet\\shared\\Microsoft.AspNetCore.App]\nMicrosoft.AspNetCore.App 7.0.20 [C:\\Program Files\\dotnet\\shared\\Microsoft.AspNetCore.App]\nMicrosoft.AspNetCore.App 8.0.21 [C:\\Program Files\\dotnet\\shared\\Microsoft.AspNetCore.App]\nMicrosoft.AspNetCore.App 8.0.22 [C:\\Program Files\\dotnet\\shared\\Microsoft.AspNetCore.App]\nMicrosoft.AspNetCore.App 8.0.29 [C:\\Program Files\\dotnet\\shared\\Microsoft.AspNetCore.App]\nMicrosoft.AspNetCore.App 9.0.10 [C:\\Program Files\\dotnet\\shared\\Microsoft.AspNetCore.App]\nMicrosoft.AspNetCore.App 9.0.11 [C:\\Program Files\\dotnet\\shared\\Microsoft.AspNetCore.App]\nMicrosoft.AspNetCore.App 10.0.0 [C:\\Program Files\\dotnet\\shared\\Microsoft.AspNetCore.App]\nMicrosoft.AspNetCore.App 10.0.15 [C:\\Program Files\\dotnet\\shared\\Microsoft.AspNetCore.App]\nMicrosoft.AspNetCore.App 11.0.0 [C:\\Program Files\\dotnet\\shared\\Microsoft.AspNetCore.App]\nMicrosoft.NETCore.App 3.1.32 [C:\\Program Files\\dotnet\\shared\\Microsoft.NETCore.App]\nMicrosoft.NETCore.App 7.0.20 [C:\\Program Files\\dotnet\\shared\\Microsoft.NETCore.App]\nMicrosoft.NETCore.App 8.0.21 [C:\\Program Files\\dotnet\\shared\\Microsoft.NETCore.App]\nMicrosoft.NETCore.App 8.0.22 [C:\\Program Files\\dotnet\\shared\\Microsoft.NETCore.App]\nMicrosoft.NETCore.App 8.0.29 [C:\\Program Files\\dotnet\\shared\\Microsoft.NETCore.App]\nMicrosoft.NETCore.App 9.0.10 [C:\\Program Files\\dotnet\\shared\\Microsoft.NETCore.App]\nMicrosoft.NETCore.App 9.0.11 [C:\\Program Files\\dotnet\\shared\\Microsoft.NETCore.App]\nMicrosoft.NETCore.App 10.0.0 [C:\\Program Files\\dotnet\\shared\\Microsoft.NETCore.App]\nMicrosoft.NETCore.App 10.0.15 [C:\\Program Files\\dotnet\\shared\\Microsoft.NETCore.App]\nMicrosoft.NETCore.App 11.0.0 [C:\\Program Files\\dotnet\\shared\\Microsoft.NETCore.App]\nMicrosoft.WindowsDesktop.App 3.1.32 [C:\\Program Files\\dotnet\\shared\\Microsoft.WindowsDesktop.App]\nMicrosoft.WindowsDesktop.App 7.0.20 [C:\\Program Files\\dotnet\\shared\\Microsoft.WindowsDesktop.App]\nMicrosoft.WindowsDesktop.App 8.0.21 [C:\\Program Files\\dotnet\\shared\\Microsoft.WindowsDesktop.App]\nMicrosoft.WindowsDesktop.App 8.0.22 [C:\\Program Files\\dotnet\\shared\\Microsoft.WindowsDesktop.App]\nMicrosoft.WindowsDesktop.App 9.0.10 [C:\\Program Files\\dotnet\\shared\\Microsoft.WindowsDesktop.App]\nMicrosoft.WindowsDesktop.App 9.0.11 [C:\\Program Files\\dotnet\\shared\\Microsoft.WindowsDesktop.App]\nMicrosoft.WindowsDesktop.App 10.0.0 [C:\\Program Files\\dotnet\\shared\\Microsoft.WindowsDesktop.App]\nMicrosoft.WindowsDesktop.App 10.0.15 [C:\\Program Files\\dotnet\\shared\\Microsoft.WindowsDesktop.App]\nMicrosoft.WindowsDesktop.App 11.0.0 [C:\\Program Files\\dotnet\\shared\\Microsoft.WindowsDesktop.App]",
+  "node": "v24.18.0",
+  "npm": "11.16.0",
+  "nuget": {
+    "newtonsoft.json.13.0.3.nupkg": "872fc189e638ab1056555b03aaa38f68bcb54286e221aa646eb1129babf63c77",
+    "newtonsoft.json.13.0.4.nupkg": "f09081d457405baf35a973fa0c50d6bf272ed683f2568c5a620a49da952f6529"
+  },
+  "tf": "net7.0"
+}

@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "operation", "state", "exit", "requested", "actual", "warnings"],
+  "properties": {
+    "schema": {"const": 1},
+    "operation": {"type": "string", "minLength": 1},
+    "state": {"enum": ["Ready","Failed","Cancelled","Busy","NeedsReview"]},
+    "exit": {"enum": [0,1,2,3,4,5,130]},
+    "requested": {"enum": ["Standard","CachedCopy","Lightweight","Auto"]},
+    "actual": {"enum": ["Standard","CachedCopy","Lightweight",null]},
+    "warnings": {"type": "array","items": {"type": "string","minLength": 1}},
+    "path": {"type": "string","minLength": 1},
+    "error": {"type": "object","required": ["kind","stage"],"properties": {
+      "kind": {"type": "string","minLength": 1},
+      "stage": {"type": "string","minLength": 1},
+      "os": {"type": "integer"}
+    }},
+    "stats": {"type": "object","required": ["clonedBytes","writtenBytes","failed","skipped"],"properties": {
+      "clonedBytes": {"type": "integer","minimum": 0},
+      "writtenBytes": {"type": "integer","minimum": 0},
+      "failed": {"type":"integer","minimum":0},
+      "skipped": {"type":"integer","minimum":0}
+    }}
+  },
+  "allOf": [
+    {"if":{"properties":{"state":{"const":"Ready"}}},
+     "then":{"required":["path","stats"],"properties":{"exit":{"const":0},"actual":{"type":"string"},"stats":{"properties":{"failed":{"const":0}}}},"not":{"required":["error"]}},
+     "else":{"required":["error"],"not":{"required":["path"]},"properties":{"exit":{"not":{"const":0}}}}},
+    {"if":{"properties":{"state":{"const":"Ready"},"requested":{"const":"Standard"}}},"then":{"properties":{"actual":{"const":"Standard"}}}},
+    {"if":{"properties":{"state":{"const":"Ready"},"requested":{"const":"CachedCopy"}}},"then":{"properties":{"actual":{"const":"CachedCopy"}}}},
+    {"if":{"properties":{"state":{"const":"Ready"},"actual":{"const":"Standard"}}},"then":{"properties":{"stats":{"properties":{"clonedBytes":{"const":0},"writtenBytes":{"const":0}}}}}},
+    {"if":{"properties":{"state":{"const":"Ready"},"actual":{"const":"Lightweight"}}},"then":{"properties":{"stats":{"properties":{"clonedBytes":{"minimum":1}}}}}},
+    {"if":{"properties":{"state":{"const":"Ready"},"requested":{"const":"Lightweight"}}},
+     "then":{"properties":{"actual":{"const":"Lightweight"},"stats":{"properties":{"clonedBytes":{"minimum":1},"skipped":{"const":0}}}}}},
+    {"if":{"properties":{"state":{"const":"Ready"},"requested":{"const":"Auto"},"actual":{"enum":["Standard","CachedCopy"]}}},
+     "then":{"properties":{"warnings":{"minItems":1}}}},
+    {"if":{"properties":{"state":{"const":"Cancelled"}}},"then":{"properties":{"exit":{"const":130}}}},
+    {"if":{"properties":{"state":{"const":"Busy"}}},"then":{"properties":{"exit":{"const":3}}}},
+    {"if":{"properties":{"state":{"const":"NeedsReview"}}},"then":{"properties":{"exit":{"const":5}}}},
+    {"if":{"properties":{"state":{"const":"Failed"}}},"then":{"properties":{"exit":{"enum":[1,2,4]}}}}
+  ]
+}

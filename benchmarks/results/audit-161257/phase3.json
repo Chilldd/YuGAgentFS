@@ -1,0 +1,105 @@
+{
+  "delta_3_clones_of_110mb_mb": 330.51,
+  "clone_stats": {
+    "a": {
+      "fs": "ReFS",
+      "cluster_size": 4096,
+      "supports_block_refcounting": true,
+      "threads": 4,
+      "dirs": 1,
+      "total_files": 7,
+      "cloned_files": 7,
+      "empty_files": 0,
+      "fallback_files": 0,
+      "failed_files": 0,
+      "skipped_reparse": 0,
+      "logical_bytes": 115343505,
+      "fallback_bytes": 0,
+      "elapsed_ms": 41.36,
+      "fallback_error_codes": {},
+      "fail_samples": []
+    },
+    "b": {
+      "fs": "ReFS",
+      "cluster_size": 4096,
+      "supports_block_refcounting": true,
+      "threads": 4,
+      "dirs": 1,
+      "total_files": 7,
+      "cloned_files": 7,
+      "empty_files": 0,
+      "fallback_files": 0,
+      "failed_files": 0,
+      "skipped_reparse": 0,
+      "logical_bytes": 115343505,
+      "fallback_bytes": 0,
+      "elapsed_ms": 30.86,
+      "fallback_error_codes": {},
+      "fail_samples": []
+    },
+    "c": {
+      "fs": "ReFS",
+      "cluster_size": 4096,
+      "supports_block_refcounting": true,
+      "threads": 4,
+      "dirs": 1,
+      "total_files": 7,
+      "cloned_files": 7,
+      "empty_files": 0,
+      "fallback_files": 0,
+      "failed_files": 0,
+      "skipped_reparse": 0,
+      "logical_bytes": 115343505,
+      "fallback_bytes": 0,
+      "elapsed_ms": 1.49,
+      "fallback_error_codes": {},
+      "fail_samples": []
+    }
+  },
+  "checks": {
+    "agent_a_partial_write_isolation": {
+      "a_blob_changed": true,
+      "base_blob_unchanged": true,
+      "b_blob_unchanged": true,
+      "c_blob_unchanged": true,
+      "b_app_unchanged": true,
+      "new_file_only_in_a": true,
+      "partial_edit_delta_mb": -326.08
+    },
+    "agent_b_overwrite_rename_truncate_atomic": {
+      "b_blob_changed": true,
+      "base_blob_unchanged": true,
+      "c_blob_unchanged": true,
+      "b_overwrite_delta_mb": 93.6,
+      "rename_isolated": true,
+      "truncate_isolated": true,
+      "atomic_replace_isolated": true
+    },
+    "agent_c_delete_isolation": {
+      "c_deleted": true,
+      "base_intact": true,
+      "a_intact": true,
+      "b_intact": true
+    },
+    "base_mutation_isolation": {
+      "b_app_still_v1": true,
+      "c_app_still_v1": true,
+      "a_config_still_v1": true,
+      "b_config_still_v1": true,
+      "c_config_still_v1": true
+    },
+    "concurrent_writes": {
+      "a_files_ok": true,
+      "b_files_ok": true,
+      "c_files_ok": true
+    },
+    "delete_base_clones_survive": {
+      "base_deleted": true,
+      "a_blob_readable_intact": true,
+      "b_blob_readable_intact": true,
+      "a_truncate_still_orig": true,
+      "c_truncate_still_orig": true,
+      "c_app_still_orig": true
+    }
+  }
+}

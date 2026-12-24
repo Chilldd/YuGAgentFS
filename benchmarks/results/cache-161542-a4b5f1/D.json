@@ -1,0 +1,59 @@
+{
+  "before": {
+    "C": 151023554560,
+    "D": 324090941440,
+    "R": 52187922432,
+    "hostSize": 96573849600
+  },
+  "cargo": "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
+  "wrapper": "",
+  "git": 0.09524590004002675,
+  "clone": {
+    "fs": "ReFS",
+    "cluster_size": 4096,
+    "supports_block_refcounting": true,
+    "threads": 2,
+    "dirs": 3,
+    "total_files": 2,
+    "cloned_files": 1,
+    "empty_files": 1,
+    "fallback_files": 0,
+    "failed_files": 0,
+    "skipped_reparse": 0,
+    "logical_bytes": 177,
+    "fallback_bytes": 0,
+    "elapsed_ms": 1.43,
+    "fallback_error_codes": {},
+    "fail_samples": []
+  },
+  "create": 0.1013084000442177,
+  "created": {
+    "C": 151023554560,
+    "D": 324090941440,
+    "R": 52166434816,
+    "hostSize": 96573849600
+  },
+  "args": [
+    "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
+    "build",
+    "--locked",
+    "--offline",
+    "--manifest-path",
+    "native\\core\\Cargo.toml",
+    "--message-format=json",
+    "-v"
+  ],
+  "seconds": 0.06946950004203245,
+  "exit": 0,
+  "after": {
+    "C": 151023489024,
+    "D": 324090937344,
+    "R": 52161646592,
+    "hostSize": 96573849600
+  },
+  "units": 35,
+  "rebuilt": [],
+  "target": 177,
+  "shared": 120613192,
+  "fingerprints": {}
+}

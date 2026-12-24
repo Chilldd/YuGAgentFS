@@ -1,0 +1,512 @@
+{
+  "source": {
+    "0": {
+      "length": 0,
+      "attrs": 32,
+      "mtime": 1798100447136661100,
+      "sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "links": 1
+    },
+    "1": {
+      "length": 1,
+      "attrs": 32,
+      "mtime": 1798100447136661100,
+      "sha": "62b67e1f685b7fef51102005dddd27774be3fee38c42965c53aab035d0b6b221",
+      "links": 1
+    },
+    "4095": {
+      "length": 4095,
+      "attrs": 32,
+      "mtime": 1798100447136661100,
+      "sha": "61eb0610943a00137d42f37c665f09046082aefc35b71d847acac61b140af2c8",
+      "links": 1
+    },
+    "4096": {
+      "length": 4096,
+      "attrs": 32,
+      "mtime": 1798100447136661100,
+      "sha": "981eebb5be63f57adad36ea49e4b02dffc348bcd7725ba901a11d326625b7b6b",
+      "links": 1
+    },
+    "4097": {
+      "length": 4097,
+      "attrs": 32,
+      "mtime": 1798100447136661100,
+      "sha": "31233022421039a37fb1a46d80c7101cee2054dfe5ba2666ab3904db9fe5b445",
+      "links": 1
+    },
+    "8388985": {
+      "length": 8388985,
+      "attrs": 32,
+      "mtime": 1798100447142670200,
+      "sha": "e06fb35bdf14600b43e2c5f3cda10355f048a346886cf78cf68d94942bc78d8f",
+      "links": 1
+    },
+    "hole0": {
+      "length": 0,
+      "attrs": 544,
+      "mtime": 1798100447143668800,
+      "sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "links": 1
+    },
+    "hole1073750013": {
+      "length": 1073750013,
+      "attrs": 32,
+      "mtime": 1798100447162185400,
+      "sha": "8f524caab059c5690fe77964f7c4534c14d50438ea22014bc0c002c1d2339f76",
+      "links": 1
+    },
+    "长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长\\ΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩ\\尾": {
+      "length": 3,
+      "attrs": 32,
+      "mtime": 1798100447143668800,
+      "sha": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+      "links": 1
+    }
+  },
+  "old": {
+    "exit": 0,
+    "raw": {
+      "fs": "ReFS",
+      "cluster_size": 4096,
+      "supports_block_refcounting": true,
+      "threads": 8,
+      "dirs": 3,
+      "total_files": 9,
+      "cloned_files": 7,
+      "empty_files": 2,
+      "fallback_files": 0,
+      "failed_files": 0,
+      "skipped_reparse": 0,
+      "logical_bytes": 1082151290,
+      "fallback_bytes": 0,
+      "elapsed_ms": 5.66,
+      "fallback_error_codes": {},
+      "fail_samples": []
+    },
+    "error": ""
+  },
+  "oldFiles": {
+    "0": {
+      "length": 0,
+      "attrs": 32,
+      "mtime": 1798100447136661100,
+      "sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "links": 1
+    },
+    "1": {
+      "length": 1,
+      "attrs": 32,
+      "mtime": 1798100447136661100,
+      "sha": "62b67e1f685b7fef51102005dddd27774be3fee38c42965c53aab035d0b6b221",
+      "links": 1
+    },
+    "4095": {
+      "length": 4095,
+      "attrs": 32,
+      "mtime": 1798100447136661100,
+      "sha": "61eb0610943a00137d42f37c665f09046082aefc35b71d847acac61b140af2c8",
+      "links": 1
+    },
+    "4096": {
+      "length": 4096,
+      "attrs": 32,
+      "mtime": 1798100447136661100,
+      "sha": "981eebb5be63f57adad36ea49e4b02dffc348bcd7725ba901a11d326625b7b6b",
+      "links": 1
+    },
+    "4097": {
+      "length": 4097,
+      "attrs": 32,
+      "mtime": 1798100447136661100,
+      "sha": "31233022421039a37fb1a46d80c7101cee2054dfe5ba2666ab3904db9fe5b445",
+      "links": 1
+    },
+    "8388985": {
+      "length": 8388985,
+      "attrs": 32,
+      "mtime": 1798100447142670200,
+      "sha": "e06fb35bdf14600b43e2c5f3cda10355f048a346886cf78cf68d94942bc78d8f",
+      "links": 1
+    },
+    "hole0": {
+      "length": 0,
+      "attrs": 32,
+      "mtime": 1798100447143668800,
+      "sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "links": 1
+    },
+    "hole1073750013": {
+      "length": 1073750013,
+      "attrs": 32,
+      "mtime": 1798100447162185400,
+      "sha": "8f524caab059c5690fe77964f7c4534c14d50438ea22014bc0c002c1d2339f76",
+      "links": 1
+    },
+    "长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长\\ΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩ\\尾": {
+      "length": 3,
+      "attrs": 32,
+      "mtime": 1798100447143668800,
+      "sha": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+      "links": 1
+    }
+  },
+  "new": {
+    "exit": 0,
+    "raw": {
+      "schema": 1,
+      "files": 9,
+      "written": 8570
+    },
+    "error": ""
+  },
+  "newFiles": {
+    "0": {
+      "length": 0,
+      "attrs": 32,
+      "mtime": 1798100447136661100,
+      "sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "links": 1
+    },
+    "1": {
+      "length": 1,
+      "attrs": 32,
+      "mtime": 1798100447136661100,
+      "sha": "62b67e1f685b7fef51102005dddd27774be3fee38c42965c53aab035d0b6b221",
+      "links": 1
+    },
+    "4095": {
+      "length": 4095,
+      "attrs": 32,
+      "mtime": 1798100447136661100,
+      "sha": "61eb0610943a00137d42f37c665f09046082aefc35b71d847acac61b140af2c8",
+      "links": 1
+    },
+    "4096": {
+      "length": 4096,
+      "attrs": 32,
+      "mtime": 1798100447136661100,
+      "sha": "981eebb5be63f57adad36ea49e4b02dffc348bcd7725ba901a11d326625b7b6b",
+      "links": 1
+    },
+    "4097": {
+      "length": 4097,
+      "attrs": 32,
+      "mtime": 1798100447136661100,
+      "sha": "31233022421039a37fb1a46d80c7101cee2054dfe5ba2666ab3904db9fe5b445",
+      "links": 1
+    },
+    "8388985": {
+      "length": 8388985,
+      "attrs": 32,
+      "mtime": 1798100447142670200,
+      "sha": "e06fb35bdf14600b43e2c5f3cda10355f048a346886cf78cf68d94942bc78d8f",
+      "links": 1
+    },
+    "hole0": {
+      "length": 0,
+      "attrs": 544,
+      "mtime": 1798100447143668800,
+      "sha": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "links": 1
+    },
+    "hole1073750013": {
+      "length": 1073750013,
+      "attrs": 32,
+      "mtime": 1798100447162185400,
+      "sha": "8f524caab059c5690fe77964f7c4534c14d50438ea22014bc0c002c1d2339f76",
+      "links": 1
+    },
+    "长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长\\ΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩΩ\\尾": {
+      "length": 3,
+      "attrs": 32,
+      "mtime": 1798100447143668800,
+      "sha": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+      "links": 1
+    }
+  },
+  "overwrite": {
+    "exit": 0,
+    "raw": {
+      "fs": "ReFS",
+      "cluster_size": 4096,
+      "supports_block_refcounting": true,
+      "threads": 1,
+      "dirs": 0,
+      "total_files": 1,
+      "cloned_files": 1,
+      "empty_files": 0,
+      "fallback_files": 0,
+      "failed_files": 0,
+      "skipped_reparse": 0,
+      "logical_bytes": 4097,
+      "fallback_bytes": 0,
+      "elapsed_ms": 0.83,
+      "fallback_error_codes": {},
+      "fail_samples": []
+    },
+    "error": ""
+  },
+  "overwritten": true,
+  "existing": {
+    "exit": 1,
+    "raw": {
+      "schema": 1,
+      "exit": 1,
+      "os": 0
+    },
+    "error": "invalid input parameter\n"
+  },
+  "sameOld": {
+    "exit": 1,
+    "raw": {
+      "fs": "ReFS",
+      "cluster_size": 4096,
+      "supports_block_refcounting": true,
+      "threads": 1,
+      "dirs": 0,
+      "total_files": 1,
+      "cloned_files": 0,
+      "empty_files": 0,
+      "fallback_files": 0,
+      "failed_files": 1,
+      "skipped_reparse": 0,
+      "logical_bytes": 0,
+      "fallback_bytes": 0,
+      "elapsed_ms": 0.43,
+      "fallback_error_codes": {},
+      "fail_samples": [
+        "err=32: Create dst failed for \"\\\\\\\\?\\\\R:\\\\files-162045-2ce163\\\\src\\\\file\""
+      ]
+    },
+    "error": ""
+  },
+  "nestedOld": {
+    "exit": 0,
+    "raw": {
+      "fs": "ReFS",
+      "cluster_size": 4096,
+      "supports_block_refcounting": true,
+      "threads": 1,
+      "dirs": 1,
+      "total_files": 1,
+      "cloned_files": 1,
+      "empty_files": 0,
+      "fallback_files": 0,
+      "failed_files": 0,
+      "skipped_reparse": 0,
+      "logical_bytes": 4097,
+      "fallback_bytes": 0,
+      "elapsed_ms": 0.81,
+      "fallback_error_codes": {},
+      "fail_samples": []
+    },
+    "error": ""
+  },
+  "nestedCreated": true,
+  "cross": {
+    "exit": 1,
+    "raw": {
+      "fs": "ReFS",
+      "cluster_size": 4096,
+      "supports_block_refcounting": true,
+      "threads": 1,
+      "dirs": 0,
+      "total_files": 1,
+      "cloned_files": 0,
+      "empty_files": 0,
+      "fallback_files": 0,
+      "failed_files": 1,
+      "skipped_reparse": 0,
+      "logical_bytes": 0,
+      "fallback_bytes": 0,
+      "elapsed_ms": 0.67,
+      "fallback_error_codes": {},
+      "fail_samples": [
+        "err=1: FSCTL_DUPLICATE_EXTENTS_TO_FILE error 1"
+      ]
+    },
+    "error": ""
+  },
+  "cancel": {
+    "exit": 130,
+    "raw": {
+      "schema": 1,
+      "exit": 130,
+      "os": 0
+    },
+    "error": "operation interrupted\n"
+  },
+  "guard": [
+    "conflict",
+    "conflict",
+    "unsupported",
+    "unsupported",
+    "conflict"
+  ],
+  "specialOld": {
+    "exit": 1,
+    "raw": {
+      "fs": "ReFS",
+      "cluster_size": 4096,
+      "supports_block_refcounting": true,
+      "threads": 5,
+      "dirs": 1,
+      "total_files": 5,
+      "cloned_files": 4,
+      "empty_files": 0,
+      "fallback_files": 0,
+      "failed_files": 1,
+      "skipped_reparse": 1,
+      "logical_bytes": 16388,
+      "fallback_bytes": 0,
+      "elapsed_ms": 1.44,
+      "fallback_error_codes": {},
+      "fail_samples": [
+        "err=50: FSCTL_DUPLICATE_EXTENTS_TO_FILE error 50"
+      ]
+    },
+    "error": ""
+  },
+  "specialSource": {
+    "acl": {
+      "length": 4097,
+      "attrs": 32,
+      "mtime": 1798100452648003600,
+      "sha": "3b934aa11b28aa5ffdc4c82b5cc8c21f9245f7548e256fb61d84a4326caa26a3",
+      "links": 1
+    },
+    "ads": {
+      "length": 4097,
+      "attrs": 32,
+      "mtime": 1798100451248758300,
+      "sha": "3b934aa11b28aa5ffdc4c82b5cc8c21f9245f7548e256fb61d84a4326caa26a3",
+      "links": 1
+    },
+    "hardlink": {
+      "length": 4097,
+      "attrs": 32,
+      "mtime": 1798100450097256400,
+      "sha": "3b934aa11b28aa5ffdc4c82b5cc8c21f9245f7548e256fb61d84a4326caa26a3",
+      "links": 2
+    },
+    "integrity": {
+      "length": 4097,
+      "attrs": 32800,
+      "mtime": 1798100451249758700,
+      "sha": "3b934aa11b28aa5ffdc4c82b5cc8c21f9245f7548e256fb61d84a4326caa26a3",
+      "links": 1
+    },
+    "readonly": {
+      "length": 4097,
+      "attrs": 33,
+      "mtime": 1798100451249758700,
+      "sha": "3b934aa11b28aa5ffdc4c82b5cc8c21f9245f7548e256fb61d84a4326caa26a3",
+      "links": 1
+    },
+    "symlink": {
+      "length": 4097,
+      "attrs": 32,
+      "mtime": 1798100450097256400,
+      "sha": "3b934aa11b28aa5ffdc4c82b5cc8c21f9245f7548e256fb61d84a4326caa26a3",
+      "links": 2
+    }
+  },
+  "specialResult": {
+    "acl": {
+      "length": 4097,
+      "attrs": 32,
+      "mtime": 1798100452648003600,
+      "sha": "3b934aa11b28aa5ffdc4c82b5cc8c21f9245f7548e256fb61d84a4326caa26a3",
+      "links": 1
+    },
+    "ads": {
+      "length": 4097,
+      "attrs": 32,
+      "mtime": 1798100451248758300,
+      "sha": "3b934aa11b28aa5ffdc4c82b5cc8c21f9245f7548e256fb61d84a4326caa26a3",
+      "links": 1
+    },
+    "hardlink": {
+      "length": 4097,
+      "attrs": 32,
+      "mtime": 1798100450097256400,
+      "sha": "3b934aa11b28aa5ffdc4c82b5cc8c21f9245f7548e256fb61d84a4326caa26a3",
+      "links": 1
+    },
+    "readonly": {
+      "length": 4097,
+      "attrs": 32,
+      "mtime": 1798100451249758700,
+      "sha": "3b934aa11b28aa5ffdc4c82b5cc8c21f9245f7548e256fb61d84a4326caa26a3",
+      "links": 1
+    }
+  },
+  "adsRetained": false,
+  "R:\\files-162045-2ce163\\special\\acl": "True",
+  "R:\\files-162045-2ce163\\loss\\acl": "False",
+  "specialPolicy": [
+    {
+      "file": "acl",
+      "reason": "acl"
+    },
+    {
+      "file": "ads",
+      "reason": "ads"
+    },
+    {
+      "file": "hardlink",
+      "reason": "hardlink"
+    },
+    {
+      "file": "integrity",
+      "reason": "integrity"
+    },
+    {
+      "file": "readonly",
+      "reason": "readonly"
+    },
+    {
+      "file": "symlink",
+      "reason": "reparse"
+    }
+  ],
+  "strictPaths": [
+    {
+      "exit": 1,
+      "raw": {
+        "schema": 1,
+        "exit": 1,
+        "os": 0
+      },
+      "error": "invalid input parameter\n"
+    },
+    {
+      "exit": 1,
+      "raw": {
+        "schema": 1,
+        "exit": 1,
+        "os": 0
+      },
+      "error": "invalid input parameter\n"
+    },
+    {
+      "exit": 1,
+      "raw": {
+        "schema": 1,
+        "exit": 1,
+        "os": 0
+      },
+      "error": "unsupported\n"
+    },
+    {
+      "exit": 1,
+      "raw": {
+        "schema": 1,
+        "exit": 1,
+        "os": 0
+      },
+      "error": "invalid input parameter\n"
+    }
+  ]
+}

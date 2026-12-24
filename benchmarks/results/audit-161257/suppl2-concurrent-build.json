@@ -1,0 +1,91 @@
+{
+  "base_build_exit_code": 0,
+  "mid_build_snapshots": [
+    {
+      "tag": "t6s",
+      "base_still_running": true,
+      "cargo_lock_state": "not_found",
+      "debug_lock_state": "locked_by_cargo",
+      "clone_exit_code": 1,
+      "clone_elapsed_ms": 1164.77,
+      "clone_stats": {
+        "fs": "ReFS",
+        "cluster_size": 4096,
+        "supports_block_refcounting": true,
+        "threads": 8,
+        "dirs": 319,
+        "total_files": 836,
+        "cloned_files": 802,
+        "empty_files": 23,
+        "fallback_files": 0,
+        "failed_files": 11,
+        "skipped_reparse": 0,
+        "logical_bytes": 205315383,
+        "fallback_bytes": 0,
+        "elapsed_ms": 786.54,
+        "fallback_error_codes": {},
+        "fail_samples": [
+          "err=2: GetFileAttributesW failed for \"R:\\\\refs-poc\\\\suppl\\\\race\\\\race-base\\\\ext\\\\yug-git-native\\\\target\\\\debug\\\\deps\\\\encoding_rs-80125797899d80a7.encoding_rs.aaa834ad06c36559-cgu.00.rcgu.o\"",
+          "err=2: GetFileAttributesW failed for \"R:\\\\refs-poc\\\\suppl\\\\race\\\\race-base\\\\ext\\\\yug-git-native\\\\target\\\\debug\\\\deps\\\\encoding_rs-80125797899d80a7.encoding_rs.aaa834ad06c36559-cgu.01.rcgu.o\"",
+          "err=2: GetFileAttributesW failed for \"R:\\\\refs-poc\\\\suppl\\\\race\\\\race-base\\\\ext\\\\yug-git-native\\\\target\\\\debug\\\\deps\\\\encoding_rs-80125797899d80a7.encoding_rs.aaa834ad06c36559-cgu.02.rcgu.o\"",
+          "err=2: GetFileAttributesW failed for \"R:\\\\refs-poc\\\\suppl\\\\race\\\\race-base\\\\ext\\\\yug-git-native\\\\target\\\\debug\\\\deps\\\\encoding_rs-80125797899d80a7.encoding_rs.aaa834ad06c36559-cgu.03.rcgu.o\"",
+          "err=2: GetFileAttributesW failed for \"R:\\\\refs-poc\\\\suppl\\\\race\\\\race-base\\\\ext\\\\yug-git-native\\\\target\\\\debug\\\\deps\\\\encoding_rs-80125797899d80a7.encoding_rs.aaa834ad06c36559-cgu.04.rcgu.o\"",
+          "err=2: GetFileAttributesW failed for \"R:\\\\refs-poc\\\\suppl\\\\race\\\\race-base\\\\ext\\\\yug-git-native\\\\target\\\\debug\\\\deps\\\\encoding_rs-80125797899d80a7.encoding_rs.aaa834ad06c36559-cgu.05.rcgu.o\"",
+          "err=2: GetFileAttributesW failed for \"R:\\\\refs-poc\\\\suppl\\\\race\\\\race-base\\\\ext\\\\yug-git-native\\\\target\\\\debug\\\\deps\\\\encoding_rs-80125797899d80a7.encoding_rs.aaa834ad06c36559-cgu.06.rcgu.o\"",
+          "err=2: GetFileAttributesW failed for \"R:\\\\refs-poc\\\\suppl\\\\race\\\\race-base\\\\ext\\\\yug-git-native\\\\target\\\\debug\\\\deps\\\\encoding_rs-80125797899d80a7.encoding_rs.aaa834ad06c36559-cgu.07.rcgu.o\"",
+          "err=2: GetFileAttributesW failed for \"R:\\\\refs-poc\\\\suppl\\\\race\\\\race-base\\\\ext\\\\yug-git-native\\\\target\\\\debug\\\\deps\\\\encoding_rs-80125797899d80a7.encoding_rs.aaa834ad06c36559-cgu.08.rcgu.o\"",
+          "err=2: GetFileAttributesW failed for \"R:\\\\refs-poc\\\\suppl\\\\race\\\\race-base\\\\ext\\\\yug-git-native\\\\target\\\\debug\\\\deps\\\\encoding_rs-80125797899d80a7.encoding_rs.aaa834ad06c36559-cgu.09.rcgu.o\""
+        ]
+      },
+      "clone_raw_stderr": [],
+      "wt_path": "R:\\refs-poc\\suppl\\race\\wt-t6s"
+    },
+    {
+      "tag": "t18s",
+      "base_still_running": true,
+      "cargo_lock_state": "not_found",
+      "debug_lock_state": "locked_by_cargo",
+      "clone_exit_code": 1,
+      "clone_elapsed_ms": 672.29,
+      "clone_stats": {
+        "fs": "ReFS",
+        "cluster_size": 4096,
+        "supports_block_refcounting": true,
+        "threads": 8,
+        "dirs": 321,
+        "total_files": 1560,
+        "cloned_files": 1527,
+        "empty_files": 31,
+        "fallback_files": 0,
+        "failed_files": 2,
+        "skipped_reparse": 0,
+        "logical_bytes": 562740812,
+        "fallback_bytes": 0,
+        "elapsed_ms": 470.21,
+        "fallback_error_codes": {},
+        "fail_samples": [
+          "err=3: GetFileAttributesW failed for \"R:\\\\refs-poc\\\\suppl\\\\race\\\\race-base\\\\ext\\\\yug-git-native\\\\target\\\\debug\\\\deps\\\\rmetaIhO6kK\\\\full.rmeta\"",
+          "err=3: GetFileAttributesW failed for \"R:\\\\refs-poc\\\\suppl\\\\race\\\\race-base\\\\ext\\\\yug-git-native\\\\target\\\\debug\\\\deps\\\\rmetaNI0eU1\\\\full.rmeta\""
+        ]
+      },
+      "clone_raw_stderr": [],
+      "wt_path": "R:\\refs-poc\\suppl\\race\\wt-t18s"
+    }
+  ],
+  "post_clone_builds": [
+    {
+      "tag": "t6s",
+      "build_exit_code": 0,
+      "build_elapsed_s": 60.91,
+      "compiling_crates": 100,
+      "error_lines": []
+    },
+    {
+      "tag": "t18s",
+      "build_exit_code": 0,
+      "build_elapsed_s": 40.73,
+      "compiling_crates": 16,
+      "error_lines": []
+    }
+  ]
+}

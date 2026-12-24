@@ -1,0 +1,914 @@
+[
+  {
+    "stage": "idle",
+    "start": {
+      "ns": 1798101273865844500,
+      "space": {
+        "C": 151042256896,
+        "D": 323415556096,
+        "R": 52563009536,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190609,
+      "host": 801501584384,
+      "virtual": 97161952768
+    },
+    "commands": [],
+    "result": null,
+    "seconds": 1.0000794000225142,
+    "end": {
+      "ns": 1798101275181732000,
+      "space": {
+        "C": 151042256896,
+        "D": 323415556096,
+        "R": 52576940032,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190617,
+      "host": 801505737728,
+      "virtual": 97165630976
+    },
+    "settled": {
+      "ns": 1798101275734016800,
+      "space": {
+        "C": 151042256896,
+        "D": 323415556096,
+        "R": 52576940032,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190617,
+      "host": 801505750016,
+      "virtual": 97165630976
+    }
+  },
+  {
+    "stage": "A.create",
+    "start": {
+      "ns": 1798101275738039900,
+      "space": {
+        "C": 151042256896,
+        "D": 323415547904,
+        "R": 52576940032,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190617,
+      "host": 801505754112,
+      "virtual": 97165630976
+    },
+    "commands": [],
+    "result": {},
+    "seconds": 0.18341709999367595,
+    "end": {
+      "ns": 1798101275923832100,
+      "space": {
+        "C": 151042256896,
+        "D": 323415547904,
+        "R": 52554510336,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190618,
+      "host": 801505954816,
+      "virtual": 97165934080
+    },
+    "settled": {
+      "ns": 1798101276290537500,
+      "space": {
+        "C": 151042256896,
+        "D": 323415547904,
+        "R": 52557004800,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190623,
+      "host": 801508686848,
+      "virtual": 97168408064
+    }
+  },
+  {
+    "stage": "A.install",
+    "start": {
+      "ns": 1798101276298376800,
+      "space": {
+        "C": 151042256896,
+        "D": 323415547904,
+        "R": 52556840960,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190623,
+      "host": 801508736000,
+      "virtual": 97168457216
+    },
+    "commands": [
+      {
+        "argv": [
+          "node",
+          "C:\\Users\\EDY\\AppData\\Local\\node\\corepack\\v1\\pnpm\\10.27.0\\bin\\pnpm.cjs",
+          "install",
+          "--store-dir",
+          "R:\\pnpm-163430-79ed52\\external-store",
+          "--offline",
+          "--ignore-scripts",
+          "--package-import-method=hardlink",
+          "--no-frozen-lockfile"
+        ],
+        "cwd": "R:\\pnpm-163430-79ed52\\A\\fixture\\packages",
+        "seconds": 0.442767400003504,
+        "exit": 0,
+        "output": "Scope: all 3 workspace projects\nProgress: resolved 0, reused 0, downloaded 1, added 0\nPackages: +1\n+\nProgress: resolved 1, reused 0, downloaded 1, added 1, done\n\nDone in 400ms using pnpm v10.27.0\n",
+        "cpuMs": 109.375,
+        "peakWS": 137007104,
+        "read": 8329816,
+        "write": 885673
+      }
+    ],
+    "result": "Scope: all 3 workspace projects\nProgress: resolved 0, reused 0, downloaded 1, added 0\nPackages: +1\n+\nProgress: resolved 1, reused 0, downloaded 1, added 1, done\n\nDone in 400ms using pnpm v10.27.0",
+    "seconds": 0.44308910000836477,
+    "end": {
+      "ns": 1798101276824593400,
+      "space": {
+        "C": 151042256896,
+        "D": 323415547904,
+        "R": 52444856320,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190640,
+      "host": 801517726720,
+      "virtual": 97177210368
+    },
+    "settled": {
+      "ns": 1798101277531879300,
+      "space": {
+        "C": 151042248704,
+        "D": 323415547904,
+        "R": 52444659712,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190659,
+      "host": 801527147520,
+      "virtual": 97186270720
+    }
+  },
+  {
+    "stage": "A.repeat",
+    "start": {
+      "ns": 1798101277535889300,
+      "space": {
+        "C": 151042248704,
+        "D": 323415547904,
+        "R": 52444659712,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190659,
+      "host": 801527147520,
+      "virtual": 97186270720
+    },
+    "commands": [
+      {
+        "argv": [
+          "node",
+          "C:\\Users\\EDY\\AppData\\Local\\node\\corepack\\v1\\pnpm\\10.27.0\\bin\\pnpm.cjs",
+          "install",
+          "--store-dir",
+          "R:\\pnpm-163430-79ed52\\external-store",
+          "--offline",
+          "--ignore-scripts",
+          "--package-import-method=hardlink",
+          "--frozen-lockfile"
+        ],
+        "cwd": "R:\\pnpm-163430-79ed52\\A\\fixture\\packages",
+        "seconds": 0.3660049000172876,
+        "exit": 0,
+        "output": "Scope: all 3 workspace projects\nLockfile is up to date, resolution step is skipped\nAlready up to date\n\nDone in 319ms using pnpm v10.27.0\n",
+        "cpuMs": 46.875,
+        "peakWS": 117321728,
+        "read": 8836113,
+        "write": 2392
+      }
+    ],
+    "result": "Scope: all 3 workspace projects\nLockfile is up to date, resolution step is skipped\nAlready up to date\n\nDone in 319ms using pnpm v10.27.0",
+    "seconds": 0.3663261999608949,
+    "end": {
+      "ns": 1798101277905473500,
+      "space": {
+        "C": 151042117632,
+        "D": 323415547904,
+        "R": 52548636672,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190659,
+      "host": 801527335936,
+      "virtual": 97186446848
+    },
+    "settled": {
+      "ns": 1798101278259561300,
+      "space": {
+        "C": 151042035712,
+        "D": 323415547904,
+        "R": 52548636672,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190659,
+      "host": 801527573504,
+      "virtual": 97186446848
+    }
+  },
+  {
+    "stage": "A.run",
+    "start": {
+      "ns": 1798101278294225500,
+      "space": {
+        "C": 151042035712,
+        "D": 323415539712,
+        "R": 52548030464,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190660,
+      "host": 801527622656,
+      "virtual": 97186483712
+    },
+    "commands": [
+      {
+        "argv": [
+          "node",
+          "-p",
+          "require('local-ui')+'-'+require('local-data')"
+        ],
+        "cwd": "R:\\pnpm-163430-79ed52\\A\\fixture\\packages\\apps\\site",
+        "seconds": 0.04030289995716885,
+        "exit": 0,
+        "output": "seed-data\n",
+        "cpuMs": 0.0,
+        "peakWS": 51884032,
+        "read": 383,
+        "write": 10
+      }
+    ],
+    "result": "seed-data",
+    "seconds": 0.04045650002080947,
+    "end": {
+      "ns": 1798101278421688000,
+      "space": {
+        "C": 151042035712,
+        "D": 323415539712,
+        "R": 52548030464,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190660,
+      "host": 801527835648,
+      "virtual": 97186483712
+    },
+    "settled": {
+      "ns": 1798101278775508200,
+      "space": {
+        "C": 151042035712,
+        "D": 323415539712,
+        "R": 52551675904,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190665,
+      "host": 801530403840,
+      "virtual": 97186967040
+    }
+  },
+  {
+    "stage": "B.create",
+    "start": {
+      "ns": 1798101278801302800,
+      "space": {
+        "C": 151042035712,
+        "D": 323415539712,
+        "R": 52551675904,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190665,
+      "host": 801530596352,
+      "virtual": 97186967040
+    },
+    "commands": [],
+    "result": {},
+    "seconds": 0.17098659998737276,
+    "end": {
+      "ns": 1798101278975211300,
+      "space": {
+        "C": 151042035712,
+        "D": 323415539712,
+        "R": 52529590272,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190665,
+      "host": 801530596352,
+      "virtual": 97186967040
+    },
+    "settled": {
+      "ns": 1798101279328308400,
+      "space": {
+        "C": 151042035712,
+        "D": 323415539712,
+        "R": 52529590272,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190677,
+      "host": 801536703488,
+      "virtual": 97193074176
+    }
+  },
+  {
+    "stage": "B.install",
+    "start": {
+      "ns": 1798101279334837700,
+      "space": {
+        "C": 151042035712,
+        "D": 323415535616,
+        "R": 52528496640,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190677,
+      "host": 801536703488,
+      "virtual": 97193074176
+    },
+    "commands": [
+      {
+        "argv": [
+          "node",
+          "C:\\Users\\EDY\\AppData\\Local\\node\\corepack\\v1\\pnpm\\10.27.0\\bin\\pnpm.cjs",
+          "install",
+          "--store-dir",
+          "R:\\pnpm-163430-79ed52\\external-store",
+          "--offline",
+          "--ignore-scripts",
+          "--package-import-method=hardlink",
+          "--frozen-lockfile"
+        ],
+        "cwd": "R:\\pnpm-163430-79ed52\\B\\fixture\\packages",
+        "seconds": 0.34339300001738593,
+        "exit": 0,
+        "output": "Scope: all 3 workspace projects\nLockfile is up to date, resolution step is skipped\nProgress: resolved 1, reused 0, downloaded 0, added 0\nPackages: +1\n+\nProgress: resolved 1, reused 1, downloaded 0, added 1, done\n\nDone in 299ms using pnpm v10.27.0\n",
+        "cpuMs": 62.5,
+        "peakWS": 134017024,
+        "read": 9212717,
+        "write": 2502
+      }
+    ],
+    "result": "Scope: all 3 workspace projects\nLockfile is up to date, resolution step is skipped\nProgress: resolved 1, reused 0, downloaded 0, added 0\nPackages: +1\n+\nProgress: resolved 1, reused 1, downloaded 0, added 1, done\n\nDone in 299ms using pnpm v10.27.0",
+    "seconds": 0.34345899999607354,
+    "end": {
+      "ns": 1798101279681101400,
+      "space": {
+        "C": 151041781760,
+        "D": 323415535616,
+        "R": 52525322240,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190682,
+      "host": 801539173376,
+      "virtual": 97194757632
+    },
+    "settled": {
+      "ns": 1798101280034253100,
+      "space": {
+        "C": 151041626112,
+        "D": 323415535616,
+        "R": 52526096384,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190687,
+      "host": 801541647360,
+      "virtual": 97196912128
+    }
+  },
+  {
+    "stage": "B.run",
+    "start": {
+      "ns": 1798101280381522700,
+      "space": {
+        "C": 151041626112,
+        "D": 323415535616,
+        "R": 52526075904,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190687,
+      "host": 801541667840,
+      "virtual": 97196920320
+    },
+    "commands": [
+      {
+        "argv": [
+          "node",
+          "-p",
+          "require('local-ui')+'-'+require('local-data')"
+        ],
+        "cwd": "R:\\pnpm-163430-79ed52\\B\\fixture\\packages\\apps\\site",
+        "seconds": 0.04068310000002384,
+        "exit": 0,
+        "output": "B-data\n",
+        "cpuMs": 15.625,
+        "peakWS": 51916800,
+        "read": 380,
+        "write": 7
+      }
+    ],
+    "result": "B-data",
+    "seconds": 0.04075340001145378,
+    "end": {
+      "ns": 1798101280426148200,
+      "space": {
+        "C": 151041626112,
+        "D": 323415535616,
+        "R": 52525961216,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190687,
+      "host": 801541778432,
+      "virtual": 97197030912
+    },
+    "settled": {
+      "ns": 1798101280934675000,
+      "space": {
+        "C": 151041626112,
+        "D": 323415535616,
+        "R": 52525961216,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190687,
+      "host": 801541778432,
+      "virtual": 97197030912
+    }
+  },
+  {
+    "stage": "C.create",
+    "start": {
+      "ns": 1798101280938933500,
+      "space": {
+        "C": 151041626112,
+        "D": 323415535616,
+        "R": 52525961216,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190687,
+      "host": 801541778432,
+      "virtual": 97197030912
+    },
+    "commands": [],
+    "result": {},
+    "seconds": 0.15779680002015084,
+    "end": {
+      "ns": 1798101281099237900,
+      "space": {
+        "C": 151041097728,
+        "D": 323415535616,
+        "R": 52524716032,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190690,
+      "host": 801543187456,
+      "virtual": 97198325248
+    },
+    "settled": {
+      "ns": 1798101281497844200,
+      "space": {
+        "C": 151041368064,
+        "D": 323415535616,
+        "R": 52525699072,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190703,
+      "host": 801549712384,
+      "virtual": 97199787520
+    }
+  },
+  {
+    "stage": "C.reject",
+    "start": {
+      "ns": 1798101281784550700,
+      "space": {
+        "C": 151041314816,
+        "D": 323415531520,
+        "R": 52525572096,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190703,
+      "host": 801549818880,
+      "virtual": 97199808000
+    },
+    "commands": [],
+    "result": {
+      "exit": 1,
+      "error": "unsupported\n",
+      "published": false
+    },
+    "seconds": 0.012252599990461022,
+    "end": {
+      "ns": 1798101281818145000,
+      "space": {
+        "C": 151041298432,
+        "D": 323415531520,
+        "R": 52525539328,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190704,
+      "host": 801550121984,
+      "virtual": 97199844864
+    },
+    "settled": {
+      "ns": 1798101282199877200,
+      "space": {
+        "C": 151038287872,
+        "D": 323415531520,
+        "R": 52529537024,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190717,
+      "host": 801557011456,
+      "virtual": 97206607360
+    }
+  },
+  {
+    "stage": "C.install",
+    "start": {
+      "ns": 1798101282282009700,
+      "space": {
+        "C": 151036035072,
+        "D": 323415531520,
+        "R": 52529537024,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190717,
+      "host": 801557019648,
+      "virtual": 97206607360
+    },
+    "commands": [
+      {
+        "argv": [
+          "node",
+          "C:\\Users\\EDY\\AppData\\Local\\node\\corepack\\v1\\pnpm\\10.27.0\\bin\\pnpm.cjs",
+          "install",
+          "--store-dir",
+          "R:\\pnpm-163430-79ed52\\external-store",
+          "--offline",
+          "--ignore-scripts",
+          "--package-import-method=hardlink",
+          "--frozen-lockfile"
+        ],
+        "cwd": "R:\\pnpm-163430-79ed52\\C\\fixture\\packages",
+        "seconds": 0.40960299997823313,
+        "exit": 0,
+        "output": "Scope: all 3 workspace projects\nLockfile is up to date, resolution step is skipped\nProgress: resolved 1, reused 0, downloaded 0, added 0\nPackages: +1\n+\nProgress: resolved 1, reused 1, downloaded 0, added 1, done\n\nDone in 360ms using pnpm v10.27.0\n",
+        "cpuMs": 46.875,
+        "peakWS": 134148096,
+        "read": 9212717,
+        "write": 2502
+      }
+    ],
+    "result": "Scope: all 3 workspace projects\nLockfile is up to date, resolution step is skipped\nProgress: resolved 1, reused 0, downloaded 0, added 0\nPackages: +1\n+\nProgress: resolved 1, reused 1, downloaded 0, added 1, done\n\nDone in 360ms using pnpm v10.27.0",
+    "seconds": 0.40972419996978715,
+    "end": {
+      "ns": 1798101282694927400,
+      "space": {
+        "C": 151032610816,
+        "D": 323415531520,
+        "R": 52525887488,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190718,
+      "host": 801557253120,
+      "virtual": 97206705664
+    },
+    "settled": {
+      "ns": 1798101283048233400,
+      "space": {
+        "C": 151032594432,
+        "D": 323415531520,
+        "R": 52526755840,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190744,
+      "host": 801570835456,
+      "virtual": 97208483328
+    }
+  },
+  {
+    "stage": "C.run",
+    "start": {
+      "ns": 1798101283053234400,
+      "space": {
+        "C": 151032594432,
+        "D": 323415531520,
+        "R": 52526735360,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190744,
+      "host": 801570843648,
+      "virtual": 97208491520
+    },
+    "commands": [
+      {
+        "argv": [
+          "node",
+          "-p",
+          "require('local-ui')+'-'+require('local-data')"
+        ],
+        "cwd": "R:\\pnpm-163430-79ed52\\C\\fixture\\packages\\apps\\site",
+        "seconds": 0.042276700027287006,
+        "exit": 0,
+        "output": "C-data\n",
+        "cpuMs": 0.0,
+        "peakWS": 51834880,
+        "read": 380,
+        "write": 7
+      }
+    ],
+    "result": "C-data",
+    "seconds": 0.04234599997289479,
+    "end": {
+      "ns": 1798101283098409600,
+      "space": {
+        "C": 151032594432,
+        "D": 323415531520,
+        "R": 52526620672,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190744,
+      "host": 801570946048,
+      "virtual": 97208577536
+    },
+    "settled": {
+      "ns": 1798101283731361200,
+      "space": {
+        "C": 151032328192,
+        "D": 323415531520,
+        "R": 52526620672,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190744,
+      "host": 801571015680,
+      "virtual": 97208577536
+    }
+  },
+  {
+    "stage": "D.create",
+    "start": {
+      "ns": 1798101283782470400,
+      "space": {
+        "C": 151032328192,
+        "D": 323415527424,
+        "R": 52526620672,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190744,
+      "host": 801571015680,
+      "virtual": 97208577536
+    },
+    "commands": [],
+    "result": {},
+    "seconds": 0.22142240003449842,
+    "end": {
+      "ns": 1798101284006644800,
+      "space": {
+        "C": 151032266752,
+        "D": 323415527424,
+        "R": 52516069376,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190747,
+      "host": 801572572160,
+      "virtual": 97209863680
+    },
+    "settled": {
+      "ns": 1798101284446057600,
+      "space": {
+        "C": 151031996416,
+        "D": 323415527424,
+        "R": 52525252608,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190755,
+      "host": 801576586240,
+      "virtual": 97212206592
+    }
+  },
+  {
+    "stage": "D.reject",
+    "start": {
+      "ns": 1798101284452661700,
+      "space": {
+        "C": 151031996416,
+        "D": 323415527424,
+        "R": 52525125632,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190756,
+      "host": 801577118720,
+      "virtual": 97212739072
+    },
+    "commands": [],
+    "result": {
+      "exit": 1,
+      "error": "unsupported\n",
+      "published": false
+    },
+    "seconds": 0.008588199969381094,
+    "end": {
+      "ns": 1798101284676306800,
+      "space": {
+        "C": 151031951360,
+        "D": 323415527424,
+        "R": 52529385472,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190767,
+      "host": 801583078400,
+      "virtual": 97218711040
+    },
+    "settled": {
+      "ns": 1798101285033285300,
+      "space": {
+        "C": 151031951360,
+        "D": 323415527424,
+        "R": 52528205824,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190768,
+      "host": 801583094784,
+      "virtual": 97218715136
+    }
+  },
+  {
+    "stage": "D.install",
+    "start": {
+      "ns": 1798101285036992900,
+      "space": {
+        "C": 151031951360,
+        "D": 323415527424,
+        "R": 52528205824,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190768,
+      "host": 801583094784,
+      "virtual": 97218715136
+    },
+    "commands": [
+      {
+        "argv": [
+          "node",
+          "C:\\Users\\EDY\\AppData\\Local\\node\\corepack\\v1\\pnpm\\10.27.0\\bin\\pnpm.cjs",
+          "install",
+          "--store-dir",
+          "R:\\pnpm-163430-79ed52\\external-store",
+          "--offline",
+          "--ignore-scripts",
+          "--package-import-method=hardlink",
+          "--frozen-lockfile"
+        ],
+        "cwd": "R:\\pnpm-163430-79ed52\\D\\fixture\\packages",
+        "seconds": 0.31773459998657927,
+        "exit": 0,
+        "output": "Scope: all 3 workspace projects\nLockfile is up to date, resolution step is skipped\nProgress: resolved 1, reused 0, downloaded 0, added 0\nPackages: +1\n+\nProgress: resolved 1, reused 1, downloaded 0, added 1, done\n\nDone in 278ms using pnpm v10.27.0\n",
+        "cpuMs": 125.0,
+        "peakWS": 133926912,
+        "read": 9212717,
+        "write": 2502
+      }
+    ],
+    "result": "Scope: all 3 workspace projects\nLockfile is up to date, resolution step is skipped\nProgress: resolved 1, reused 0, downloaded 0, added 0\nPackages: +1\n+\nProgress: resolved 1, reused 1, downloaded 0, added 1, done\n\nDone in 278ms using pnpm v10.27.0",
+    "seconds": 0.3178120999946259,
+    "end": {
+      "ns": 1798101285357589600,
+      "space": {
+        "C": 151031930880,
+        "D": 323415527424,
+        "R": 52524408832,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190768,
+      "host": 801583283200,
+      "virtual": 97218801152
+    },
+    "settled": {
+      "ns": 1798101285710260800,
+      "space": {
+        "C": 151031930880,
+        "D": 323415527424,
+        "R": 52524310528,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190771,
+      "host": 801584528384,
+      "virtual": 97219333632
+    }
+  },
+  {
+    "stage": "D.run",
+    "start": {
+      "ns": 1798101285714370200,
+      "space": {
+        "C": 151031930880,
+        "D": 323415523328,
+        "R": 52524290048,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190771,
+      "host": 801584544768,
+      "virtual": 97219350016
+    },
+    "commands": [
+      {
+        "argv": [
+          "node",
+          "-p",
+          "require('local-ui')+'-'+require('local-data')"
+        ],
+        "cwd": "R:\\pnpm-163430-79ed52\\D\\fixture\\packages\\apps\\site",
+        "seconds": 0.03999439999461174,
+        "exit": 0,
+        "output": "D-data\n",
+        "cpuMs": 15.625,
+        "peakWS": 51879936,
+        "read": 380,
+        "write": 7
+      }
+    ],
+    "result": "D-data",
+    "seconds": 0.04005340003641322,
+    "end": {
+      "ns": 1798101285821014900,
+      "space": {
+        "C": 151031930880,
+        "D": 323415523328,
+        "R": 52524175360,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190771,
+      "host": 801584630784,
+      "virtual": 97219436032
+    },
+    "settled": {
+      "ns": 1798101286531905000,
+      "space": {
+        "C": 151031758848,
+        "D": 323415523328,
+        "R": 52524175360,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190771,
+      "host": 801584655360,
+      "virtual": 97219436032
+    }
+  },
+  {
+    "stage": "A.verify",
+    "start": {
+      "ns": 1798101286535257700,
+      "space": {
+        "C": 151031758848,
+        "D": 323415523328,
+        "R": 52524175360,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190771,
+      "host": 801584655360,
+      "virtual": 97219436032
+    },
+    "commands": [
+      {
+        "argv": [
+          "node",
+          "-p",
+          "require('local-ui')+'-'+require('local-data')"
+        ],
+        "cwd": "R:\\pnpm-163430-79ed52\\A\\fixture\\packages\\apps\\site",
+        "seconds": 0.03457729995716363,
+        "exit": 0,
+        "output": "seed-data\n",
+        "cpuMs": 0.0,
+        "peakWS": 51826688,
+        "read": 383,
+        "write": 10
+      }
+    ],
+    "result": "seed-data",
+    "seconds": 0.03468849998898804,
+    "end": {
+      "ns": 1798101286572262200,
+      "space": {
+        "C": 151031758848,
+        "D": 323415523328,
+        "R": 52527304704,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190771,
+      "host": 801584692224,
+      "virtual": 97219440128
+    },
+    "settled": {
+      "ns": 1798101287130814400,
+      "space": {
+        "C": 151031697408,
+        "D": 323415523328,
+        "R": 52527308800,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49190773,
+      "host": 801585863680,
+      "virtual": 97219591680
+    }
+  }
+]

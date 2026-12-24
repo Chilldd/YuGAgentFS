@@ -1,0 +1,41 @@
+{
+  "before": {
+    "C": 151023562752,
+    "D": 324090986496,
+    "R": 52210020352,
+    "hostSize": 96573849600
+  },
+  "cargo": "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
+  "wrapper": "",
+  "git": 0.10642540000844747,
+  "create": 0.1064291000366211,
+  "created": {
+    "C": 151023562752,
+    "D": 324090986496,
+    "R": 52188864512,
+    "hostSize": 96573849600
+  },
+  "args": [
+    "C:\\Users\\EDY\\.cargo\\bin\\cargo.EXE",
+    "build",
+    "--locked",
+    "--offline",
+    "--manifest-path",
+    "native\\core\\Cargo.toml",
+    "--message-format=json",
+    "-v"
+  ],
+  "seconds": 0.0696487000095658,
+  "exit": 0,
+  "after": {
+    "C": 151023554560,
+    "D": 324090982400,
+    "R": 52187922432,
+    "hostSize": 96573849600
+  },
+  "units": 35,
+  "rebuilt": [],
+  "target": 177,
+  "shared": 120613155,
+  "fingerprints": {}
+}

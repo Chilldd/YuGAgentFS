@@ -1,0 +1,74 @@
+[
+  {
+    "path": "frontend/node_modules/react/x",
+    "expected": "cow",
+    "actual": "cow"
+  },
+  {
+    "path": "frontend/node_modules/.vite/a",
+    "expected": "exclude",
+    "actual": "exclude"
+  },
+  {
+    "path": "frontend/node_modules/.env.dev",
+    "expected": "deny",
+    "actual": "deny"
+  },
+  {
+    "path": "frontend/node_modules/.npmrc",
+    "expected": "deny",
+    "actual": "deny"
+  },
+  {
+    "path": "FRONTEND/NODE_MODULES/Tracked",
+    "expected": "tracked",
+    "actual": "tracked"
+  },
+  {
+    "path": "frontend/node_modules",
+    "expected": "tracked",
+    "actual": "tracked"
+  },
+  {
+    "path": "frontend/node_modules/a/.git/config",
+    "expected": "deny",
+    "actual": "deny"
+  },
+  {
+    "path": "frontend/node_modules2/a",
+    "expected": "unknown",
+    "actual": "unknown"
+  },
+  {
+    "path": "backend/Api/obj/project.assets.json",
+    "expected": "restore",
+    "actual": "restore"
+  },
+  {
+    "path": "tools/custom-target/a",
+    "expected": "cow",
+    "actual": "cow"
+  },
+  {
+    "path": "tools/target/a",
+    "expected": "unknown",
+    "actual": "unknown"
+  },
+  {
+    "tasks": [
+      "web"
+    ],
+    "path": "tools/custom-target/a",
+    "expected": "unknown",
+    "actual": "unknown"
+  },
+  {
+    "tasks": [
+      "rust",
+      "docs"
+    ],
+    "path": "tools/custom-target/a",
+    "expected": "conflict",
+    "actual": "conflict"
+  }
+]

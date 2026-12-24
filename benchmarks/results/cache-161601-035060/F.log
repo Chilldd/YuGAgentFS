@@ -1,0 +1,30 @@
+       Fresh windows-link v0.2.1
+       Fresh unicode-ident v1.0.27
+       Fresh cfg-if v1.0.5
+       Fresh bitflags v2.13.2
+       Fresh fastrand v2.5.0
+       Fresh itoa v1.0.19
+       Fresh once_cell v1.21.4
+       Fresh log v0.4.35
+       Fresh windows-sys v0.61.2
+       Fresh proc-macro2 v1.0.107
+       Fresh notify-types v2.3.1
+       Fresh memchr v2.8.4
+       Fresh quote v1.0.47
+       Fresh winapi-util v0.1.11
+       Fresh serde_core v1.0.230
+       Fresh libc v0.2.191
+       Fresh getrandom v0.4.4
+       Fresh zmij v1.0.23
+       Fresh syn v3.0.10
+       Fresh same-file v1.0.6
+       Fresh tempfile v3.27.0
+       Fresh serde_json v1.0.157
+       Fresh walkdir v2.5.1
+       Fresh serde_derive v1.0.230
+       Fresh serde v1.0.230
+       Fresh notify v8.2.2
+       Dirty yug-git-core v0.1.0 (R:\cache-161601-035060\F\native\core): the file `src\commit\snapshot.rs` has changed (13442573782.697596000s, 12s after last build at 13442573770.049221900s)
+   Compiling yug-git-core v0.1.0 (R:\cache-161601-035060\F\native\core)
+     Running `C:\Users\EDY\.cargo\bin\sccache.EXE C:\Users\EDY\.rustup\toolchains\1.97.0-x86_64-pc-windows-msvc\bin\rustc.exe --crate-name yug_git_core --edition=2021 src\lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type lib --emit=dep-info,metadata,link -C embed-bitcode=no -C debuginfo=2 --check-cfg cfg(docsrs,test) --check-cfg "cfg(feature, values())" -C metadata=ff3a04cb5989aeab -C extra-filename=-aa91410fca46d62f --out-dir R:\cache-161601-035060\F\native\core\target\debug\deps -C incremental=R:\cache-161601-035060\F\native\core\target\debug\incremental -L dependency=R:\cache-161601-035060\F\native\core\target\debug\deps --extern notify=R:\cache-161601-035060\F\native\core\target\debug\deps\libnotify-53e35581a3470422.rmeta --extern serde=R:\cache-161601-035060\F\native\core\target\debug\deps\libserde-c715ecd5cb19c80c.rmeta --extern serde_json=R:\cache-161601-035060\F\native\core\target\debug\deps\libserde_json-0bab313a9066a848.rmeta --extern tempfile=R:\cache-161601-035060\F\native\core\target\debug\deps\libtempfile-eb60989088c17cc3.rmeta`
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 11.90s

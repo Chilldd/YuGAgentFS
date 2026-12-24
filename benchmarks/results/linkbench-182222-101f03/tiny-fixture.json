@@ -1,0 +1,21 @@
+{
+  "packages": 1,
+  "extraFiles": 0,
+  "bytesPerExtra": 0,
+  "files": 5,
+  "logical": 2362,
+  "junctions": {
+    "node_modules\\.pnpm\\node_modules\\local-data-0": "node_modules\\.pnpm\\local-data-0@file+apps+site+local-data-0.tgz\\node_modules\\local-data-0",
+    "node_modules\\.pnpm\\node_modules\\local-ui": "libs\\ui",
+    "node_modules\\.pnpm\\node_modules\\site": "apps\\site",
+    "apps\\site\\node_modules\\local-data-0": "node_modules\\.pnpm\\local-data-0@file+apps+site+local-data-0.tgz\\node_modules\\local-data-0",
+    "apps\\site\\node_modules\\local-ui": "libs\\ui"
+  },
+  "prepMs": 3.2771999831311405,
+  "storeFile": "v10\\files\\2a\\a0b329d5fdbda3f11d8dc10604fd65f1812d551d3c9fa067355efcaf2b330ac0cebfc26c35b605d8eb20b2cdd5b93356da9e08098f89421117a6fbebc11892",
+  "lockHash": "fb8776c6103e4981ed2ac5aa59e166685807fae49cd948fd8989dad21c3c4467",
+  "seedPaths": [
+    "node_modules\\.modules.yaml",
+    "node_modules\\.pnpm-workspace-state-v1.json"
+  ]
+}

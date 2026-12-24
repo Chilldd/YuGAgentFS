@@ -1,0 +1,29 @@
+{
+  "before": 0,
+  "during": {
+    "debug\\.cargo-lock": 32
+  },
+  "external": {
+    "exit": 0,
+    "stats": {
+      "fs": "ReFS",
+      "cluster_size": 4096,
+      "supports_block_refcounting": true,
+      "threads": 8,
+      "dirs": 15,
+      "total_files": 37,
+      "cloned_files": 33,
+      "empty_files": 4,
+      "fallback_files": 0,
+      "failed_files": 0,
+      "skipped_reparse": 0,
+      "logical_bytes": 3303299,
+      "fallback_bytes": 0,
+      "elapsed_ms": 4.64,
+      "fallback_error_codes": {},
+      "fail_samples": []
+    }
+  },
+  "cargoExit": 0,
+  "after": 0
+}

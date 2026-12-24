@@ -1,0 +1,238 @@
+{
+  "commit": "af51d362a49303d2afeee24e391f9751043af26d",
+  "build_cmd": "cargo build --locked --manifest-path ext/yug-git-native/Cargo.toml",
+  "steps": {
+    "A1_base_first_build": {
+      "label": "A1_base_first_build",
+      "exit_code": 0,
+      "elapsed_s": 7.18,
+      "compiling_crates": 2,
+      "compiling_sample": [
+        "Compiling yug-git-core v0.1.0 (R:\\refs-poc\\phase5\\repo-base\\native\\core)",
+        "Compiling yug-git-native v0.1.0 (R:\\refs-poc\\phase5\\repo-base\\ext\\yug-git-native)"
+      ],
+      "r_disk_delta_mb": -20.91,
+      "vhdx_delta_mb": 0.0,
+      "r_free_after_gb": 96.14,
+      "d_free_after_gb": 382.06,
+      "peak_system_mem_gb": 12.97,
+      "target_files": 3,
+      "target_logical_mb": 0.0
+    },
+    "A2_base_noop_rebuild": {
+      "label": "A2_base_noop_rebuild",
+      "exit_code": 0,
+      "elapsed_s": 1.21,
+      "compiling_crates": 0,
+      "compiling_sample": [],
+      "r_disk_delta_mb": 0.16,
+      "vhdx_delta_mb": 0.0,
+      "r_free_after_gb": 96.14,
+      "d_free_after_gb": 382.06,
+      "peak_system_mem_gb": 12.72,
+      "target_files": 3,
+      "target_logical_mb": 0.0
+    },
+    "B0_std_wt_create": {
+      "elapsed_ms": 79.75,
+      "r_disk_delta_mb": 19.5
+    },
+    "B1_std_wt_first_build": {
+      "label": "B1_std_wt_first_build",
+      "exit_code": 0,
+      "elapsed_s": 5.96,
+      "compiling_crates": 2,
+      "compiling_sample": [
+        "Compiling yug-git-core v0.1.0 (R:\\refs-poc\\phase5\\wt-standard\\native\\core)",
+        "Compiling yug-git-native v0.1.0 (R:\\refs-poc\\phase5\\wt-standard\\ext\\yug-git-native)"
+      ],
+      "r_disk_delta_mb": -11.4,
+      "vhdx_delta_mb": 0.0,
+      "r_free_after_gb": 96.13,
+      "d_free_after_gb": 382.06,
+      "peak_system_mem_gb": 13.2,
+      "target_files": 3,
+      "target_logical_mb": 0.0
+    },
+    "C0_normal_copy_create": {
+      "elapsed_ms": 47.11,
+      "r_disk_delta_mb": 41.35,
+      "vhdx_delta_mb": 0.0
+    },
+    "C1_normal_copy_first_build": {
+      "label": "C1_normal_copy_first_build",
+      "exit_code": 0,
+      "elapsed_s": 6.04,
+      "compiling_crates": 2,
+      "compiling_sample": [
+        "Compiling yug-git-core v0.1.0 (R:\\refs-poc\\phase5\\ws-normal-copy\\native\\core)",
+        "Compiling yug-git-native v0.1.0 (R:\\refs-poc\\phase5\\ws-normal-copy\\ext\\yug-git-native)"
+      ],
+      "r_disk_delta_mb": -12.34,
+      "vhdx_delta_mb": 0.0,
+      "r_free_after_gb": 96.1,
+      "d_free_after_gb": 382.06,
+      "peak_system_mem_gb": 13.2,
+      "target_files": 3,
+      "target_logical_mb": 0.0
+    },
+    "D0_lw_wt_create": {
+      "elapsed_ms": 87.73,
+      "r_disk_delta_mb": -15.2,
+      "vhdx_delta_mb": 0.0,
+      "clone_stats": {
+        "fs": "ReFS",
+        "cluster_size": 4096,
+        "supports_block_refcounting": true,
+        "threads": 8,
+        "dirs": 68,
+        "total_files": 355,
+        "cloned_files": 353,
+        "empty_files": 2,
+        "fallback_files": 0,
+        "failed_files": 0,
+        "skipped_reparse": 0,
+        "logical_bytes": 4435271,
+        "fallback_bytes": 0,
+        "elapsed_ms": 30.21,
+        "fallback_error_codes": {},
+        "fail_samples": []
+      }
+    },
+    "D1_lw_wt_first_build": {
+      "label": "D1_lw_wt_first_build",
+      "exit_code": 0,
+      "elapsed_s": 5.96,
+      "compiling_crates": 2,
+      "compiling_sample": [
+        "Compiling yug-git-core v0.1.0 (R:\\refs-poc\\phase5\\wt-lightweight\\native\\core)",
+        "Compiling yug-git-native v0.1.0 (R:\\refs-poc\\phase5\\wt-lightweight\\ext\\yug-git-native)"
+      ],
+      "r_disk_delta_mb": -0.95,
+      "vhdx_delta_mb": 0.0,
+      "r_free_after_gb": 96.12,
+      "d_free_after_gb": 382.06,
+      "peak_system_mem_gb": 13.09,
+      "target_files": 3,
+      "target_logical_mb": 0.0
+    },
+    "D2_lw_wt_noop_rebuild": {
+      "label": "D2_lw_wt_noop_rebuild",
+      "exit_code": 0,
+      "elapsed_s": 1.21,
+      "compiling_crates": 0,
+      "compiling_sample": [],
+      "r_disk_delta_mb": -0.09,
+      "vhdx_delta_mb": 0.0,
+      "r_free_after_gb": 96.12,
+      "d_free_after_gb": 382.06,
+      "peak_system_mem_gb": 12.74,
+      "target_files": 3,
+      "target_logical_mb": 0.0
+    },
+    "D3_lw_wt_incremental_build": {
+      "label": "D3_lw_wt_incremental_build",
+      "exit_code": 0,
+      "elapsed_s": 1.22,
+      "compiling_crates": 2,
+      "compiling_sample": [
+        "Compiling yug-git-core v0.1.0 (R:\\refs-poc\\phase5\\wt-lightweight\\native\\core)",
+        "Compiling yug-git-native v0.1.0 (R:\\refs-poc\\phase5\\wt-lightweight\\ext\\yug-git-native)"
+      ],
+      "r_disk_delta_mb": 0.06,
+      "vhdx_delta_mb": 0.0,
+      "r_free_after_gb": 96.12,
+      "d_free_after_gb": 382.06,
+      "peak_system_mem_gb": 12.82,
+      "target_files": 3,
+      "target_logical_mb": 0.0
+    },
+    "B2_std_wt_incremental_build": {
+      "label": "B2_std_wt_incremental_build",
+      "exit_code": 0,
+      "elapsed_s": 1.19,
+      "compiling_crates": 2,
+      "compiling_sample": [
+        "Compiling yug-git-core v0.1.0 (R:\\refs-poc\\phase5\\wt-standard\\native\\core)",
+        "Compiling yug-git-native v0.1.0 (R:\\refs-poc\\phase5\\wt-standard\\ext\\yug-git-native)"
+      ],
+      "r_disk_delta_mb": -0.01,
+      "vhdx_delta_mb": 0.0,
+      "r_free_after_gb": 96.12,
+      "d_free_after_gb": 382.06,
+      "peak_system_mem_gb": 12.84,
+      "target_files": 3,
+      "target_logical_mb": 0.0
+    },
+    "P0_three_lw_create": {
+      "per_workspace_ms": [
+        91.26,
+        85.37,
+        121.6
+      ],
+      "total_r_disk_delta_mb": 48.24,
+      "vhdx_delta_mb": 0.0
+    },
+    "P1_two_parallel_lw_builds": {
+      "wall_time_s": 8.89,
+      "r_disk_delta_mb": -40.41,
+      "peak_system_mem_gb": 13.3,
+      "d_free_after_gb": 382.06,
+      "jobs": [
+        {
+          "name": "wt-lw-p1",
+          "exit_code": 0,
+          "elapsed_s": 7.3,
+          "compiling_crates": 2,
+          "PSComputerName": "localhost",
+          "RunspaceId": "088e89ab-e36b-4fb8-be29-03139346f179",
+          "PSShowComputerName": false
+        },
+        {
+          "name": "wt-lw-p2",
+          "exit_code": 0,
+          "elapsed_s": 7.3,
+          "compiling_crates": 2,
+          "PSComputerName": "localhost",
+          "RunspaceId": "32e4239c-211a-4f39-9cce-cbedef51d7c4",
+          "PSShowComputerName": false
+        }
+      ]
+    },
+    "P2_three_parallel_lw_builds": {
+      "wall_time_s": 7.54,
+      "r_disk_delta_mb": 0.18,
+      "peak_system_mem_gb": 13.33,
+      "d_free_after_gb": 382.06,
+      "jobs": [
+        {
+          "name": "wt-lw-p1",
+          "exit_code": 0,
+          "elapsed_s": 2.24,
+          "compiling_crates": 2,
+          "PSComputerName": "localhost",
+          "RunspaceId": "6028402d-8098-4c73-94bd-5d06b928fc1f",
+          "PSShowComputerName": false
+        },
+        {
+          "name": "wt-lw-p2",
+          "exit_code": 0,
+          "elapsed_s": 2.24,
+          "compiling_crates": 2,
+          "PSComputerName": "localhost",
+          "RunspaceId": "f5e002fa-adff-471a-aa1c-c55bb452695b",
+          "PSShowComputerName": false
+        },
+        {
+          "name": "wt-lw-p3",
+          "exit_code": 0,
+          "elapsed_s": 6.55,
+          "compiling_crates": 2,
+          "PSComputerName": "localhost",
+          "RunspaceId": "85c30880-7c23-4642-977c-20eda671f484",
+          "PSShowComputerName": false
+        }
+      ]
+    }
+  }
+}

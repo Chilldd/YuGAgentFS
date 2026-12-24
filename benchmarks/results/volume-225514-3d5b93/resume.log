@@ -1,0 +1,8 @@
+after creator exit pid=30060 id=65A6D39E-FAEC-48F4-8404-6203DFFCA61B content OK
+mounts=["D:\\WorkSpace\\YuG\\yug-agents-fs\\benchmarks\\results\\volume-225514-3d5b93\\mount\\"]
+unmounted: host directory empty
+mounts=["D:\\WorkSpace\\YuG\\yug-agents-fs\\benchmarks\\results\\volume-225514-3d5b93\\mount\\"]
+reattached content OK
+unmount Ok(())
+detach WIN32_ERROR(0)
+host length=440401920

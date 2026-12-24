@@ -1,0 +1,159 @@
+[
+  {
+    "actual": true,
+    "data": {
+      "warnings": [],
+      "stats": {
+        "failed": 0,
+        "writtenBytes": 0,
+        "skipped": 0,
+        "clonedBytes": 101711872
+      },
+      "operation": "fixture",
+      "path": "R:\\recover-retry-162115-fd27d8\\task",
+      "schema": 1,
+      "exit": 0,
+      "state": "Ready",
+      "requested": "Lightweight",
+      "actual": "Lightweight"
+    },
+    "expect": true
+  },
+  {
+    "actual": true,
+    "data": {
+      "error": {
+        "kind": "Cancelled",
+        "stage": "Cloning"
+      },
+      "exit": 130,
+      "actual": null,
+      "schema": 1,
+      "requested": "Lightweight",
+      "state": "Cancelled",
+      "warnings": [],
+      "operation": "fixture"
+    },
+    "expect": true
+  },
+  {
+    "actual": false,
+    "data": {
+      "warnings": [],
+      "schema": 1,
+      "requested": "Lightweight",
+      "actual": null,
+      "state": "Cancelled",
+      "error": {
+        "kind": "Cancelled",
+        "stage": "Cloning"
+      },
+      "operation": "fixture",
+      "exit": 130,
+      "path": "partial"
+    },
+    "expect": false
+  },
+  {
+    "actual": false,
+    "data": {
+      "requested": "Lightweight",
+      "stats": {
+        "failed": 0,
+        "writtenBytes": 0,
+        "skipped": 0,
+        "clonedBytes": 0
+      },
+      "warnings": [],
+      "schema": 1,
+      "operation": "fixture",
+      "path": "R:\\recover-retry-162115-fd27d8\\task",
+      "exit": 0,
+      "state": "Ready",
+      "actual": "Standard"
+    },
+    "expect": false
+  },
+  {
+    "actual": false,
+    "data": {
+      "requested": "Lightweight",
+      "stats": {
+        "failed": 0,
+        "writtenBytes": 0,
+        "skipped": 0,
+        "clonedBytes": 101711872
+      },
+      "warnings": [],
+      "schema": 1,
+      "operation": "fixture",
+      "path": "R:\\recover-retry-162115-fd27d8\\task",
+      "exit": 1,
+      "state": "Ready",
+      "actual": "Lightweight"
+    },
+    "expect": false
+  },
+  {
+    "actual": false,
+    "data": {
+      "requested": "Lightweight",
+      "stats": {
+        "writtenBytes": 0,
+        "skipped": 0,
+        "clonedBytes": 1,
+        "failed": 1
+      },
+      "warnings": [],
+      "schema": 1,
+      "operation": "fixture",
+      "path": "R:\\recover-retry-162115-fd27d8\\task",
+      "exit": 0,
+      "state": "Ready",
+      "actual": "Lightweight"
+    },
+    "expect": false
+  },
+  {
+    "actual": false,
+    "data": {
+      "requested": "Auto",
+      "stats": {
+        "failed": 0,
+        "writtenBytes": 0,
+        "skipped": 0,
+        "clonedBytes": 0
+      },
+      "warnings": [],
+      "schema": 1,
+      "operation": "fixture",
+      "path": "R:\\recover-retry-162115-fd27d8\\task",
+      "exit": 0,
+      "state": "Ready",
+      "actual": "Standard"
+    },
+    "expect": false
+  },
+  {
+    "actual": true,
+    "data": {
+      "requested": "Auto",
+      "stats": {
+        "failed": 0,
+        "writtenBytes": 0,
+        "skipped": 0,
+        "clonedBytes": 0
+      },
+      "warnings": [
+        "unsupported"
+      ],
+      "schema": 1,
+      "operation": "fixture",
+      "path": "R:\\recover-retry-162115-fd27d8\\task",
+      "exit": 0,
+      "state": "Ready",
+      "actual": "Standard"
+    },
+    "expect": true
+  }
+]

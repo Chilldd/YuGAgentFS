@@ -1,0 +1,47 @@
+{
+  "tree": "19f551f5d61c057f1d84f040060bc9b1ffd576c2",
+  "source": {
+    "System.Text.Json.SourceGeneration\\System.Text.Json.SourceGeneration.JsonSourceGenerator\\Context.g.cs": "dab087abcd5e4bff6dbade692d5fe331b8157304d18ba5182b47d5081ccd9dae",
+    "System.Text.Json.SourceGeneration\\System.Text.Json.SourceGeneration.JsonSourceGenerator\\Context.GetJsonTypeInfo.g.cs": "d8d97a8c9e7014ddfc30ffa120f7d0cdfeb263ec40c22177fe869a214d3d1490",
+    "System.Text.Json.SourceGeneration\\System.Text.Json.SourceGeneration.JsonSourceGenerator\\Context.PropertyNames.g.cs": "f7f1b99a94793781dfda585a9fd9ce5486bd69d3eae4356c911671d25d84ed0d",
+    "System.Text.Json.SourceGeneration\\System.Text.Json.SourceGeneration.JsonSourceGenerator\\Context.String.g.cs": "6873a1d102aeee0891322b0091a1bbe952c7e3c08cf478af9afcfc6d99c6dc8d",
+    "System.Text.Json.SourceGeneration\\System.Text.Json.SourceGeneration.JsonSourceGenerator\\Context.Value.g.cs": "748d39448cf60d1c05f059cd2a4bba118be47afdcb0ca2e21d9fedfee2c3112b"
+  },
+  "before": {
+    "Domain": "R:\\generator-163448-119367\\A\\fixture\\backend\\Domain\\Domain.csproj",
+    "Api": "R:\\generator-163448-119367\\A\\fixture\\backend\\Api\\Api.csproj"
+  },
+  "target": {
+    "System.Text.Json.SourceGeneration\\System.Text.Json.SourceGeneration.JsonSourceGenerator\\Context.CurrentValue.g.cs": "1b7f9e19df9e1de59a74ec72aefc75dec6c7fabe2376b1cd2bc3849fcadd355e",
+    "System.Text.Json.SourceGeneration\\System.Text.Json.SourceGeneration.JsonSourceGenerator\\Context.g.cs": "dab087abcd5e4bff6dbade692d5fe331b8157304d18ba5182b47d5081ccd9dae",
+    "System.Text.Json.SourceGeneration\\System.Text.Json.SourceGeneration.JsonSourceGenerator\\Context.GetJsonTypeInfo.g.cs": "8ae2f7595e1661633feb783d8476c5989652615fd3e21e7d007f8c25a99f6a4a",
+    "System.Text.Json.SourceGeneration\\System.Text.Json.SourceGeneration.JsonSourceGenerator\\Context.PropertyNames.g.cs": "f7f1b99a94793781dfda585a9fd9ce5486bd69d3eae4356c911671d25d84ed0d",
+    "System.Text.Json.SourceGeneration\\System.Text.Json.SourceGeneration.JsonSourceGenerator\\Context.String.g.cs": "6873a1d102aeee0891322b0091a1bbe952c7e3c08cf478af9afcfc6d99c6dc8d",
+    "System.Text.Json.SourceGeneration\\System.Text.Json.SourceGeneration.JsonSourceGenerator\\Context.Value.g.cs": "748d39448cf60d1c05f059cd2a4bba118be47afdcb0ca2e21d9fedfee2c3112b"
+  },
+  "remaining": {
+    "System.Text.Json.SourceGeneration\\System.Text.Json.SourceGeneration.JsonSourceGenerator\\Context.CurrentValue.g.cs": "1b7f9e19df9e1de59a74ec72aefc75dec6c7fabe2376b1cd2bc3849fcadd355e",
+    "System.Text.Json.SourceGeneration\\System.Text.Json.SourceGeneration.JsonSourceGenerator\\Context.g.cs": "dab087abcd5e4bff6dbade692d5fe331b8157304d18ba5182b47d5081ccd9dae",
+    "System.Text.Json.SourceGeneration\\System.Text.Json.SourceGeneration.JsonSourceGenerator\\Context.GetJsonTypeInfo.g.cs": "8ae2f7595e1661633feb783d8476c5989652615fd3e21e7d007f8c25a99f6a4a",
+    "System.Text.Json.SourceGeneration\\System.Text.Json.SourceGeneration.JsonSourceGenerator\\Context.PropertyNames.g.cs": "f7f1b99a94793781dfda585a9fd9ce5486bd69d3eae4356c911671d25d84ed0d",
+    "System.Text.Json.SourceGeneration\\System.Text.Json.SourceGeneration.JsonSourceGenerator\\Context.String.g.cs": "6873a1d102aeee0891322b0091a1bbe952c7e3c08cf478af9afcfc6d99c6dc8d",
+    "System.Text.Json.SourceGeneration\\System.Text.Json.SourceGeneration.JsonSourceGenerator\\Context.Value.g.cs": "748d39448cf60d1c05f059cd2a4bba118be47afdcb0ca2e21d9fedfee2c3112b"
+  },
+  "result": {
+    "http": {
+      "marker": "api-new"
+    },
+    "assets": {
+      "Domain": "R:\\generator-163448-119367\\D\\fixture\\backend\\Domain\\Domain.csproj",
+      "Api": "R:\\generator-163448-119367\\D\\fixture\\backend\\Api\\Api.csproj"
+    },
+    "seedPaths": [
+      "Domain\\obj\\Debug\\net8.0\\Domain.csproj.FileListAbsolute.txt",
+      "Api\\obj\\Debug\\net8.0\\Api.csproj.FileListAbsolute.txt"
+    ],
+    "deps": [
+      "Newtonsoft.Json/13.0.3"
+    ]
+  },
+  "changedInA": []
+}

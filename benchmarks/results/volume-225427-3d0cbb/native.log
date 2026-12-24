@@ -1,0 +1,17 @@
+created D:\WorkSpace\YuG\yug-agents-fs\benchmarks\results\volume-225427-3d0cbb\test.vhdx bytes=4194304
+physical=2
+BusType=15
+Size=55834574848
+PartitionStyle=0
+Initialize rc=0 time=72.4728ms
+BusType=15
+Size=55834574848
+PartitionStyle=2
+CreatePartition rc=0 time=47.2107ms
+new volume \\?\Volume{7dc521ac-7d7a-4cc9-bf2c-119bfcc64dc0}\
+Format rc=0 time=2.6310712s
+fs=ReFS flags=5fc436cf cluster=4096
+clone=1048576 tail=33 compare/write/delete OK
+unmount Ok(())
+detach WIN32_ERROR(0)
+host length=406847488

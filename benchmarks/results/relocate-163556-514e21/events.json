@@ -1,0 +1,812 @@
+[
+  {
+    "stage": "idle",
+    "start": {
+      "ns": 1798101358972392400,
+      "space": {
+        "C": 151030153216,
+        "D": 323415363584,
+        "R": 52471959552,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191304,
+      "host": 801857727488,
+      "virtual": 97414655488
+    },
+    "commands": [],
+    "result": null,
+    "seconds": 1.0001117000356317,
+    "end": {
+      "ns": 1798101359975456000,
+      "space": {
+        "C": 151030145024,
+        "D": 323415363584,
+        "R": 52486959104,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191337,
+      "host": 801874353152,
+      "virtual": 97429982720
+    },
+    "settled": {
+      "ns": 1798101360328684400,
+      "space": {
+        "C": 151029936128,
+        "D": 323415363584,
+        "R": 52486959104,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191338,
+      "host": 801874766848,
+      "virtual": 97429982720
+    }
+  },
+  {
+    "stage": "A.create",
+    "start": {
+      "ns": 1798101360333518000,
+      "space": {
+        "C": 151029936128,
+        "D": 323415355392,
+        "R": 52486959104,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191338,
+      "host": 801874770944,
+      "virtual": 97429982720
+    },
+    "commands": [],
+    "result": {},
+    "seconds": 0.17118389997631311,
+    "end": {
+      "ns": 1798101360507673300,
+      "space": {
+        "C": 151029936128,
+        "D": 323415355392,
+        "R": 52558127104,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191344,
+      "host": 801878019072,
+      "virtual": 97432890880
+    },
+    "settled": {
+      "ns": 1798101361129771100,
+      "space": {
+        "C": 151029936128,
+        "D": 323415355392,
+        "R": 52561027072,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191357,
+      "host": 801884883968,
+      "virtual": 97439747584
+    }
+  },
+  {
+    "stage": "A.install",
+    "start": {
+      "ns": 1798101361380317400,
+      "space": {
+        "C": 151029915648,
+        "D": 323415355392,
+        "R": 52561027072,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191357,
+      "host": 801884883968,
+      "virtual": 97439747584
+    },
+    "commands": [
+      {
+        "argv": [
+          "node",
+          "C:\\nvm4w\\nodejs\\node_modules\\npm\\bin\\npm-cli.js",
+          "ci",
+          "--ignore-scripts",
+          "--no-fund",
+          "--no-audit"
+        ],
+        "cwd": "R:\\relocate-163556-514e21\\A\\fixture\\frontend",
+        "seconds": 3.8450501999468543,
+        "exit": 0,
+        "output": "\nadded 19 packages in 4s\n",
+        "cpuMs": 171.875,
+        "peakWS": 118005760,
+        "read": 3451503,
+        "write": 31659394
+      }
+    ],
+    "result": null,
+    "seconds": 3.845925099973101,
+    "end": {
+      "ns": 1798101365229097400,
+      "space": {
+        "C": 151028490240,
+        "D": 323415355392,
+        "R": 52499431424,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191415,
+      "host": 801914305536,
+      "virtual": 97466183168
+    },
+    "settled": {
+      "ns": 1798101365929963100,
+      "space": {
+        "C": 151028953088,
+        "D": 323415355392,
+        "R": 52500930560,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191425,
+      "host": 801919478784,
+      "virtual": 97468485120
+    }
+  },
+  {
+    "stage": "A.flush",
+    "start": {
+      "ns": 1798101366180191900,
+      "space": {
+        "C": 151028953088,
+        "D": 323415355392,
+        "R": 52500930560,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191425,
+      "host": 801919478784,
+      "virtual": 97468485120
+    },
+    "commands": [],
+    "result": 314,
+    "seconds": 0.2239621999906376,
+    "end": {
+      "ns": 1798101366406998700,
+      "space": {
+        "C": 151028953088,
+        "D": 323415355392,
+        "R": 52508090368,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191454,
+      "host": 801934134272,
+      "virtual": 97482837504
+    },
+    "settled": {
+      "ns": 1798101366761136900,
+      "space": {
+        "C": 151028989952,
+        "D": 323415355392,
+        "R": 52508008448,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191464,
+      "host": 801939282944,
+      "virtual": 97487883776
+    }
+  },
+  {
+    "stage": "quiet",
+    "start": {
+      "ns": 1798101366815778300,
+      "space": {
+        "C": 151028989952,
+        "D": 323415351296,
+        "R": 52508008448,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191464,
+      "host": 801939303424,
+      "virtual": 97487883776
+    },
+    "commands": [],
+    "result": null,
+    "seconds": 2.000213999999687,
+    "end": {
+      "ns": 1798101368819046200,
+      "space": {
+        "C": 151030177792,
+        "D": 323415351296,
+        "R": 52516704256,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191492,
+      "host": 801953811456,
+      "virtual": 97495481856
+    },
+    "settled": {
+      "ns": 1798101369172264400,
+      "space": {
+        "C": 151029989376,
+        "D": 323415351296,
+        "R": 52516704256,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191492,
+      "host": 801953815552,
+      "virtual": 97495481856
+    }
+  },
+  {
+    "stage": "B.createFlush",
+    "start": {
+      "ns": 1798101369175746500,
+      "space": {
+        "C": 151029989376,
+        "D": 323415351296,
+        "R": 52516704256,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191492,
+      "host": 801953815552,
+      "virtual": 97495481856
+    },
+    "commands": [],
+    "result": {},
+    "seconds": 0.16995450004469603,
+    "end": {
+      "ns": 1798101369348016900,
+      "space": {
+        "C": 151029415936,
+        "D": 323415351296,
+        "R": 52499730432,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191495,
+      "host": 801955146752,
+      "virtual": 97496813056
+    },
+    "settled": {
+      "ns": 1798101369929488800,
+      "space": {
+        "C": 151029415936,
+        "D": 323415351296,
+        "R": 52499730432,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191495,
+      "host": 801955249152,
+      "virtual": 97496813056
+    }
+  },
+  {
+    "stage": "B.wait",
+    "start": {
+      "ns": 1798101369933257900,
+      "space": {
+        "C": 151029415936,
+        "D": 323415351296,
+        "R": 52499730432,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191495,
+      "host": 801955249152,
+      "virtual": 97496813056
+    },
+    "commands": [],
+    "result": null,
+    "seconds": 1.0011678999871947,
+    "end": {
+      "ns": 1798101370936910500,
+      "space": {
+        "C": 151029116928,
+        "D": 323415351296,
+        "R": 52500733952,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191500,
+      "host": 801957755904,
+      "virtual": 97498508800
+    },
+    "settled": {
+      "ns": 1798101371290416500,
+      "space": {
+        "C": 151028789248,
+        "D": 323415351296,
+        "R": 52500733952,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191500,
+      "host": 801957772288,
+      "virtual": 97498508800
+    }
+  },
+  {
+    "stage": "C.createFlush",
+    "start": {
+      "ns": 1798101371294537000,
+      "space": {
+        "C": 151028789248,
+        "D": 323415351296,
+        "R": 52500733952,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191500,
+      "host": 801957772288,
+      "virtual": 97498508800
+    },
+    "commands": [
+      {
+        "argv": [
+          "R:\\relocate-163556-514e21\\cli.exe",
+          "rw",
+          "R:\\relocate-163556-514e21\\A\\fixture\\frontend\\node_modules",
+          "R:\\relocate-163556-514e21\\C\\fixture\\frontend\\node_modules",
+          "8",
+          "R:\\relocate-163556-514e21\\cancel"
+        ],
+        "cwd": "R:\\relocate-163556-514e21\\C",
+        "seconds": 0.03676660003839061,
+        "exit": 0,
+        "output": "{\"schema\":1,\"files\":314,\"written\":27284486}\n",
+        "cpuMs": 15.625,
+        "peakWS": 7397376,
+        "read": 27284486,
+        "write": 27284530
+      }
+    ],
+    "result": {
+      "frontend\\node_modules": {
+        "schema": 1,
+        "files": 314,
+        "written": 27284486
+      }
+    },
+    "seconds": 0.6614776999922469,
+    "end": {
+      "ns": 1798101371958497500,
+      "space": {
+        "C": 151028785152,
+        "D": 323415351296,
+        "R": 52469022720,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191571,
+      "host": 801994488832,
+      "virtual": 97532550656
+    },
+    "settled": {
+      "ns": 1798101372311539600,
+      "space": {
+        "C": 151028785152,
+        "D": 323415351296,
+        "R": 52452966400,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191596,
+      "host": 802007084032,
+      "virtual": 97545145856
+    }
+  },
+  {
+    "stage": "C.wait",
+    "start": {
+      "ns": 1798101372393047200,
+      "space": {
+        "C": 151028785152,
+        "D": 323415347200,
+        "R": 52452966400,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191596,
+      "host": 802007084032,
+      "virtual": 97545145856
+    },
+    "commands": [],
+    "result": null,
+    "seconds": 1.000443400000222,
+    "end": {
+      "ns": 1798101373397176400,
+      "space": {
+        "C": 151028850688,
+        "D": 323415347200,
+        "R": 52460208128,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191602,
+      "host": 802009971712,
+      "virtual": 97547230720
+    },
+    "settled": {
+      "ns": 1798101373750475900,
+      "space": {
+        "C": 151028850688,
+        "D": 323415347200,
+        "R": 52460208128,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191602,
+      "host": 802010070016,
+      "virtual": 97547329024
+    }
+  },
+  {
+    "stage": "D.createFlush",
+    "start": {
+      "ns": 1798101373754772100,
+      "space": {
+        "C": 151028850688,
+        "D": 323415347200,
+        "R": 52460208128,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191602,
+      "host": 802010070016,
+      "virtual": 97547329024
+    },
+    "commands": [
+      {
+        "argv": [
+          "R:\\relocate-163556-514e21\\cli.exe",
+          "cow",
+          "R:\\relocate-163556-514e21\\A\\fixture\\frontend\\node_modules",
+          "R:\\relocate-163556-514e21\\D\\fixture\\frontend\\node_modules",
+          "8",
+          "R:\\relocate-163556-514e21\\cancel"
+        ],
+        "cwd": "R:\\relocate-163556-514e21\\D",
+        "seconds": 0.01721030002227053,
+        "exit": 0,
+        "output": "{\"schema\":1,\"files\":314,\"written\":427014}\n",
+        "cpuMs": 15.625,
+        "peakWS": 3756032,
+        "read": 427014,
+        "write": 427056
+      }
+    ],
+    "result": {
+      "frontend\\node_modules": {
+        "schema": 1,
+        "files": 314,
+        "written": 427014
+      }
+    },
+    "seconds": 0.6959950000164099,
+    "end": {
+      "ns": 1798101374453255700,
+      "space": {
+        "C": 151028862976,
+        "D": 323415347200,
+        "R": 52441001984,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191625,
+      "host": 802021813248,
+      "virtual": 97555877376
+    },
+    "settled": {
+      "ns": 1798101374807162500,
+      "space": {
+        "C": 151028862976,
+        "D": 323415347200,
+        "R": 52441001984,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191625,
+      "host": 802021829632,
+      "virtual": 97555877376
+    }
+  },
+  {
+    "stage": "D.wait",
+    "start": {
+      "ns": 1798101374919924800,
+      "space": {
+        "C": 151028862976,
+        "D": 323415347200,
+        "R": 52441001984,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191625,
+      "host": 802021829632,
+      "virtual": 97555877376
+    },
+    "commands": [],
+    "result": null,
+    "seconds": 1.0001630999613553,
+    "end": {
+      "ns": 1798101375922865000,
+      "space": {
+        "C": 151028862976,
+        "D": 323415347200,
+        "R": 52451848192,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191638,
+      "host": 802028702720,
+      "virtual": 97562394112
+    },
+    "settled": {
+      "ns": 1798101376277475200,
+      "space": {
+        "C": 151028862976,
+        "D": 323415347200,
+        "R": 52451848192,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191638,
+      "host": 802028751872,
+      "virtual": 97562443264
+    }
+  },
+  {
+    "stage": "D.relock",
+    "start": {
+      "ns": 1798101376281595600,
+      "space": {
+        "C": 151028862976,
+        "D": 323415343104,
+        "R": 52452237312,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191638,
+      "host": 802028751872,
+      "virtual": 97562443264
+    },
+    "commands": [
+      {
+        "argv": [
+          "node",
+          "C:\\nvm4w\\nodejs\\node_modules\\npm\\bin\\npm-cli.js",
+          "install",
+          "--package-lock-only",
+          "--ignore-scripts",
+          "--offline",
+          "--no-fund",
+          "--no-audit"
+        ],
+        "cwd": "R:\\relocate-163556-514e21\\D\\fixture\\frontend",
+        "seconds": 0.4223609000327997,
+        "exit": 0,
+        "output": "\nup to date in 326ms\n",
+        "cpuMs": 93.75,
+        "peakWS": 86888448,
+        "read": 4349015,
+        "write": 53008
+      }
+    ],
+    "result": "up to date in 326ms",
+    "seconds": 0.4224442000268027,
+    "end": {
+      "ns": 1798101376801085700,
+      "space": {
+        "C": 151028862976,
+        "D": 323415343104,
+        "R": 52451098624,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191640,
+      "host": 802029612032,
+      "virtual": 97562885632
+    },
+    "settled": {
+      "ns": 1798101377164456700,
+      "space": {
+        "C": 151028862976,
+        "D": 323415343104,
+        "R": 52452098048,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191641,
+      "host": 802029972480,
+      "virtual": 97563090432
+    }
+  },
+  {
+    "stage": "D.stale",
+    "start": {
+      "ns": 1798101377441723300,
+      "space": {
+        "C": 151028862976,
+        "D": 323415343104,
+        "R": 52450709504,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191641,
+      "host": 802030078976,
+      "virtual": 97563172352
+    },
+    "commands": [
+      {
+        "argv": [
+          "node",
+          "R:\\relocate-163556-514e21\\D\\fixture\\frontend\\node_modules\\vite\\bin\\vite.js",
+          "build",
+          "--outDir",
+          "custom-web"
+        ],
+        "cwd": "R:\\relocate-163556-514e21\\D\\fixture\\frontend",
+        "seconds": 0.4942502999911085,
+        "exit": 0,
+        "output": "\u001b[36mvite v6.4.1 \u001b[32mbuilding for production...\u001b[36m\u001b[39m\ntransforming...\n\u001b[32m✓\u001b[39m 16 modules transformed.\nrendering chunks...\ncomputing gzip size...\n\u001b[2mcustom-web/\u001b[22m\u001b[32mindex.html                \u001b[39m\u001b[1m\u001b[2m 0.10 kB\u001b[22m\u001b[1m\u001b[22m\u001b[2m │ gzip:  0.11 kB\u001b[22m\n\u001b[2mcustom-web/\u001b[22m\u001b[36massets/index-C_Nj3Dzs.js  \u001b[39m\u001b[1m\u001b[2m78.07 kB\u001b[22m\u001b[1m\u001b[22m\u001b[2m │ gzip: 25.49 kB\u001b[22m\n\u001b[32m✓ built in 232ms\u001b[39m\n",
+        "cpuMs": 109.375,
+        "peakWS": 135946240,
+        "read": 3654066,
+        "write": 1246121
+      },
+      {
+        "argv": [
+          "node",
+          "R:\\relocate-163556-514e21\\D\\fixture\\frontend\\node_modules\\vite\\bin\\vite.js",
+          "build",
+          "--ssr",
+          "app.jsx",
+          "--outDir",
+          "server"
+        ],
+        "cwd": "R:\\relocate-163556-514e21\\D\\fixture\\frontend",
+        "seconds": 0.27100439998321235,
+        "exit": 0,
+        "output": "\u001b[36mvite v6.4.1 \u001b[32mbuilding SSR bundle for production...\u001b[36m\u001b[39m\ntransforming...\n\u001b[32m✓\u001b[39m 1 modules transformed.\nrendering chunks...\n\u001b[2mserver/\u001b[22m\u001b[36mapp.js  \u001b[39m\u001b[1m\u001b[2m0.30 kB\u001b[22m\u001b[1m\u001b[22m\n\u001b[32m✓ built in 48ms\u001b[39m\n",
+        "cpuMs": 31.25,
+        "peakWS": 82587648,
+        "read": 3906891,
+        "write": 1969
+      },
+      {
+        "argv": [
+          "node",
+          "--input-type=module",
+          "-e",
+          "import html from './server/app.js'; console.log(html)"
+        ],
+        "cwd": "R:\\relocate-163556-514e21\\D\\fixture\\frontend",
+        "seconds": 0.04970680002588779,
+        "exit": 0,
+        "output": "<strong>front-seed</strong>\n",
+        "cpuMs": 0.0,
+        "peakWS": 55230464,
+        "read": 582293,
+        "write": 28
+      }
+    ],
+    "result": "<strong>front-seed</strong>",
+    "seconds": 0.8155333999893628,
+    "end": {
+      "ns": 1798101378260432700,
+      "space": {
+        "C": 151028858880,
+        "D": 323415343104,
+        "R": 52447428608,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191646,
+      "host": 802032421888,
+      "virtual": 97565294080
+    },
+    "settled": {
+      "ns": 1798101378730284300,
+      "space": {
+        "C": 151028793344,
+        "D": 323415343104,
+        "R": 52447428608,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191646,
+      "host": 802032454656,
+      "virtual": 97565294080
+    }
+  },
+  {
+    "stage": "clean.ci",
+    "start": {
+      "ns": 1798101378930423900,
+      "space": {
+        "C": 151028793344,
+        "D": 323415339008,
+        "R": 52435578880,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191648,
+      "host": 802033904640,
+      "virtual": 97566723584
+    },
+    "commands": [
+      {
+        "argv": [
+          "node",
+          "C:\\nvm4w\\nodejs\\node_modules\\npm\\bin\\npm-cli.js",
+          "ci",
+          "--ignore-scripts",
+          "--no-fund",
+          "--no-audit",
+          "--offline"
+        ],
+        "cwd": "R:\\relocate-163556-514e21\\older\\fixture\\frontend",
+        "seconds": 0.5527136999880895,
+        "exit": 0,
+        "output": "\nadded 17 packages in 470ms\n",
+        "cpuMs": 78.125,
+        "peakWS": 126545920,
+        "read": 12641345,
+        "write": 19235393
+      }
+    ],
+    "result": null,
+    "seconds": 0.5530000000144355,
+    "end": {
+      "ns": 1798101379566186000,
+      "space": {
+        "C": 151028695040,
+        "D": 323415330816,
+        "R": 52406202368,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191679,
+      "host": 802049608704,
+      "virtual": 97580748288
+    },
+    "settled": {
+      "ns": 1798101379920396700,
+      "space": {
+        "C": 151028760576,
+        "D": 323415330816,
+        "R": 52406202368,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191679,
+      "host": 802049670144,
+      "virtual": 97580748288
+    }
+  },
+  {
+    "stage": "clean.build",
+    "start": {
+      "ns": 1798101379924537700,
+      "space": {
+        "C": 151028760576,
+        "D": 323415330816,
+        "R": 52406202368,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191679,
+      "host": 802049670144,
+      "virtual": 97580748288
+    },
+    "commands": [
+      {
+        "argv": [
+          "node",
+          "R:\\relocate-163556-514e21\\older\\fixture\\frontend\\node_modules\\vite\\bin\\vite.js",
+          "build",
+          "--outDir",
+          "custom-web"
+        ],
+        "cwd": "R:\\relocate-163556-514e21\\older\\fixture\\frontend",
+        "seconds": 0.3478627000004053,
+        "exit": 1,
+        "output": "\u001b[36mvite v6.4.1 \u001b[32mbuilding for production...\u001b[36m\u001b[39m\ntransforming...\n\u001b[32m✓\u001b[39m 2 modules transformed.\n\u001b[31m✗\u001b[39m Build failed in 63ms\n\u001b[31merror during build:\n\u001b[31m[vite]: Rollup failed to resolve import \"react-dom/server\" from \"R:/relocate-163556-514e21/older/fixture/frontend/app.jsx\".\nThis is most likely unintended because it can break your application at runtime.\nIf you do want to externalize this module explicitly add it to\n`build.rollupOptions.external`\u001b[31m\n    at viteLog (file:///R:/relocate-163556-514e21/older/fixture/frontend/node_modules/vite/dist/node/chunks/dep-D4NMHUTW.js:46374:15)\n    at onRollupLog (file:///R:/relocate-163556-514e21/older/fixture/frontend/node_modules/vite/dist/node/chunks/dep-D4NMHUTW.js:46424:5)\n    at onLog (file:///R:/relocate-163556-514e21/older/fixture/frontend/node_modules/vite/dist/node/chunks/dep-D4NMHUTW.js:46072:7)\n    at file:///R:/relocate-163556-514e21/older/fixture/frontend/node_modules/rollup/dist/es/shared/node-entry.js:23289:32\n    at Object.logger [as onLog] (file:///R:/relocate-163556-514e21/older/fixture/frontend/node_modules/rollup/dist/es/shared/node-entry.js:25324:9)\n    at ModuleLoader.handleInvalidResolvedId (file:///R:/relocate-163556-514e21/older/fixture/frontend/node_modules/rollup/dist/es/shared/node-entry.js:24043:26)\n    at file:///R:/relocate-163556-514e21/older/fixture/frontend/node_modules/rollup/dist/es/shared/node-entry.js:24001:26\n    at async Promise.all (index 1)\u001b[39m\n",
+        "cpuMs": 93.75,
+        "peakWS": 85196800,
+        "read": 3309340,
+        "write": 1083076
+      }
+    ],
+    "seconds": 0.34794539998983964,
+    "end": {
+      "ns": 1798101380275039300,
+      "space": {
+        "C": 151028674560,
+        "D": 323415330816,
+        "R": 52422590464,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191706,
+      "host": 802063481856,
+      "virtual": 97594490368
+    },
+    "settled": {
+      "ns": 1798101380721561500,
+      "space": {
+        "C": 151028494336,
+        "D": 323415330816,
+        "R": 52422295552,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191720,
+      "host": 802070510592,
+      "virtual": 97601048064
+    }
+  }
+]

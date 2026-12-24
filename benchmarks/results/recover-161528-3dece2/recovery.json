@@ -1,0 +1,121 @@
+{
+  "cases": {
+    "Creating": {
+      "exit": 1,
+      "actions": [
+        "Retry",
+        "Retry",
+        "Retry"
+      ],
+      "journal": {
+        "state": "Retry",
+        "name": "killCreating",
+        "commit": "af51d362a49303d2afeee24e391f9751043af26d"
+      }
+    },
+    "Registered": {
+      "exit": 1,
+      "actions": [
+        "KeepForReview",
+        "KeepForReview",
+        "KeepForReview"
+      ],
+      "journal": {
+        "state": "Registered",
+        "name": "killRegistered",
+        "commit": "af51d362a49303d2afeee24e391f9751043af26d"
+      }
+    },
+    "Cloning": {
+      "exit": 1,
+      "actions": [
+        "KeepForReview",
+        "KeepForReview",
+        "KeepForReview"
+      ],
+      "journal": {
+        "state": "Cloning",
+        "name": "killCloning",
+        "commit": "af51d362a49303d2afeee24e391f9751043af26d"
+      }
+    },
+    "Validated": {
+      "exit": 1,
+      "actions": [
+        "KeepForReview",
+        "KeepForReview",
+        "KeepForReview"
+      ],
+      "journal": {
+        "state": "Validated",
+        "name": "killValidated",
+        "commit": "af51d362a49303d2afeee24e391f9751043af26d"
+      }
+    },
+    "Published": {
+      "exit": 1,
+      "actions": [
+        "KeepForReview",
+        "KeepForReview",
+        "KeepForReview"
+      ],
+      "journal": {
+        "state": "Published",
+        "name": "killPublished",
+        "commit": "af51d362a49303d2afeee24e391f9751043af26d"
+      }
+    },
+    "Ready": {
+      "exit": 1,
+      "actions": [
+        "KeepReady",
+        "KeepReady",
+        "KeepReady"
+      ],
+      "journal": {
+        "state": "Ready",
+        "name": "killReady",
+        "commit": "af51d362a49303d2afeee24e391f9751043af26d"
+      }
+    }
+  },
+  "external": "af51d362a49303d2afeee24e391f9751043af26d",
+  "leaseAfter": 0,
+  "race": {
+    "before": 0,
+    "during": {
+      "debug\\.cargo-lock": 32
+    },
+    "external": {
+      "exit": 0,
+      "stats": {
+        "fs": "ReFS",
+        "cluster_size": 4096,
+        "supports_block_refcounting": true,
+        "threads": 8,
+        "dirs": 15,
+        "total_files": 37,
+        "cloned_files": 33,
+        "empty_files": 4,
+        "fallback_files": 0,
+        "failed_files": 0,
+        "skipped_reparse": 0,
+        "logical_bytes": 3303299,
+        "fallback_bytes": 0,
+        "elapsed_ms": 4.64,
+        "fallback_error_codes": {},
+        "fail_samples": []
+      }
+    },
+    "cargoExit": 0,
+    "after": 0,
+    "same": 3,
+    "writer": 32,
+    "peers": [
+      0,
+      0,
+      0
+    ]
+  },
+  "worktrees": "worktree R:/recover-161528-3dece2/repo\nHEAD af51d362a49303d2afeee24e391f9751043af26d\ndetached\n\nworktree R:/recover-161528-3dece2/external\nHEAD af51d362a49303d2afeee24e391f9751043af26d\nbranch refs/heads/master\n\nworktree R:/recover-161528-3dece2/killCloning\nHEAD af51d362a49303d2afeee24e391f9751043af26d\ndetached\n\nworktree R:/recover-161528-3dece2/killPublished\nHEAD af51d362a49303d2afeee24e391f9751043af26d\ndetached\n\nworktree R:/recover-161528-3dece2/killReady\nHEAD af51d362a49303d2afeee24e391f9751043af26d\ndetached\n\nworktree R:/recover-161528-3dece2/killRegistered\nHEAD af51d362a49303d2afeee24e391f9751043af26d\ndetached\n\nworktree R:/recover-161528-3dece2/killValidated\nHEAD af51d362a49303d2afeee24e391f9751043af26d\ndetached\n\nworktree R:/recover-161528-3dece2/peer0\nHEAD af51d362a49303d2afeee24e391f9751043af26d\ndetached\n\nworktree R:/recover-161528-3dece2/peer1\nHEAD af51d362a49303d2afeee24e391f9751043af26d\ndetached\n\nworktree R:/recover-161528-3dece2/peer2\nHEAD af51d362a49303d2afeee24e391f9751043af26d\ndetached"
+}

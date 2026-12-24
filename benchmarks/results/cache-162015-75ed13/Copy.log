@@ -1,0 +1,30 @@
+       Fresh windows-link v0.2.1
+       Fresh windows-sys v0.61.2
+       Fresh unicode-ident v1.0.27
+       Fresh bitflags v2.13.2
+       Fresh cfg-if v1.0.5
+       Fresh log v0.4.35
+       Fresh itoa v1.0.19
+       Fresh fastrand v2.5.0
+       Fresh memchr v2.8.4
+       Fresh winapi-util v0.1.11
+       Fresh notify-types v2.3.1
+       Fresh once_cell v1.21.4
+       Fresh proc-macro2 v1.0.107
+       Fresh same-file v1.0.6
+       Fresh serde_core v1.0.230
+       Fresh getrandom v0.4.4
+       Fresh libc v0.2.191
+       Fresh zmij v1.0.23
+       Fresh quote v1.0.47
+       Fresh walkdir v2.5.1
+       Fresh tempfile v3.27.0
+       Fresh serde_json v1.0.157
+       Fresh syn v3.0.10
+       Fresh notify v8.2.2
+       Fresh serde_derive v1.0.230
+       Fresh serde v1.0.230
+       Dirty yug-git-core v0.1.0 (R:\cache-162015-75ed13\Copy\native\core): the file `src\changes\discard.rs` has changed (13442574037.368338900s, 17s after last build at 13442574020.902655000s)
+   Compiling yug-git-core v0.1.0 (R:\cache-162015-75ed13\Copy\native\core)
+     Running `C:\Users\EDY\.rustup\toolchains\1.97.0-x86_64-pc-windows-msvc\bin\rustc.exe --crate-name yug_git_core --edition=2021 src\lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type lib --emit=dep-info,metadata,link -C embed-bitcode=no -C debuginfo=2 --check-cfg cfg(docsrs,test) --check-cfg "cfg(feature, values())" -C metadata=ff3a04cb5989aeab -C extra-filename=-aa91410fca46d62f --out-dir R:\cache-162015-75ed13\Copy\native\core\target\debug\deps -C incremental=R:\cache-162015-75ed13\Copy\native\core\target\debug\incremental -L dependency=R:\cache-162015-75ed13\Copy\native\core\target\debug\deps --extern notify=R:\cache-162015-75ed13\Copy\native\core\target\debug\deps\libnotify-53e35581a3470422.rmeta --extern serde=R:\cache-162015-75ed13\Copy\native\core\target\debug\deps\libserde-c715ecd5cb19c80c.rmeta --extern serde_json=R:\cache-162015-75ed13\Copy\native\core\target\debug\deps\libserde_json-0bab313a9066a848.rmeta --extern tempfile=R:\cache-162015-75ed13\Copy\native\core\target\debug\deps\libtempfile-eb60989088c17cc3.rmeta`
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.04s

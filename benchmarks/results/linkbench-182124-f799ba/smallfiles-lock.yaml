@@ -1,0 +1,453 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .: {}
+
+  apps/site:
+    dependencies:
+      local-data-0:
+        specifier: file:./local-data-0.tgz
+        version: file:apps/site/local-data-0.tgz
+      local-data-1:
+        specifier: file:./local-data-1.tgz
+        version: file:apps/site/local-data-1.tgz
+      local-data-10:
+        specifier: file:./local-data-10.tgz
+        version: file:apps/site/local-data-10.tgz
+      local-data-11:
+        specifier: file:./local-data-11.tgz
+        version: file:apps/site/local-data-11.tgz
+      local-data-12:
+        specifier: file:./local-data-12.tgz
+        version: file:apps/site/local-data-12.tgz
+      local-data-13:
+        specifier: file:./local-data-13.tgz
+        version: file:apps/site/local-data-13.tgz
+      local-data-14:
+        specifier: file:./local-data-14.tgz
+        version: file:apps/site/local-data-14.tgz
+      local-data-15:
+        specifier: file:./local-data-15.tgz
+        version: file:apps/site/local-data-15.tgz
+      local-data-16:
+        specifier: file:./local-data-16.tgz
+        version: file:apps/site/local-data-16.tgz
+      local-data-17:
+        specifier: file:./local-data-17.tgz
+        version: file:apps/site/local-data-17.tgz
+      local-data-18:
+        specifier: file:./local-data-18.tgz
+        version: file:apps/site/local-data-18.tgz
+      local-data-19:
+        specifier: file:./local-data-19.tgz
+        version: file:apps/site/local-data-19.tgz
+      local-data-2:
+        specifier: file:./local-data-2.tgz
+        version: file:apps/site/local-data-2.tgz
+      local-data-20:
+        specifier: file:./local-data-20.tgz
+        version: file:apps/site/local-data-20.tgz
+      local-data-21:
+        specifier: file:./local-data-21.tgz
+        version: file:apps/site/local-data-21.tgz
+      local-data-22:
+        specifier: file:./local-data-22.tgz
+        version: file:apps/site/local-data-22.tgz
+      local-data-23:
+        specifier: file:./local-data-23.tgz
+        version: file:apps/site/local-data-23.tgz
+      local-data-24:
+        specifier: file:./local-data-24.tgz
+        version: file:apps/site/local-data-24.tgz
+      local-data-25:
+        specifier: file:./local-data-25.tgz
+        version: file:apps/site/local-data-25.tgz
+      local-data-26:
+        specifier: file:./local-data-26.tgz
+        version: file:apps/site/local-data-26.tgz
+      local-data-27:
+        specifier: file:./local-data-27.tgz
+        version: file:apps/site/local-data-27.tgz
+      local-data-28:
+        specifier: file:./local-data-28.tgz
+        version: file:apps/site/local-data-28.tgz
+      local-data-29:
+        specifier: file:./local-data-29.tgz
+        version: file:apps/site/local-data-29.tgz
+      local-data-3:
+        specifier: file:./local-data-3.tgz
+        version: file:apps/site/local-data-3.tgz
+      local-data-30:
+        specifier: file:./local-data-30.tgz
+        version: file:apps/site/local-data-30.tgz
+      local-data-31:
+        specifier: file:./local-data-31.tgz
+        version: file:apps/site/local-data-31.tgz
+      local-data-32:
+        specifier: file:./local-data-32.tgz
+        version: file:apps/site/local-data-32.tgz
+      local-data-33:
+        specifier: file:./local-data-33.tgz
+        version: file:apps/site/local-data-33.tgz
+      local-data-34:
+        specifier: file:./local-data-34.tgz
+        version: file:apps/site/local-data-34.tgz
+      local-data-35:
+        specifier: file:./local-data-35.tgz
+        version: file:apps/site/local-data-35.tgz
+      local-data-36:
+        specifier: file:./local-data-36.tgz
+        version: file:apps/site/local-data-36.tgz
+      local-data-37:
+        specifier: file:./local-data-37.tgz
+        version: file:apps/site/local-data-37.tgz
+      local-data-38:
+        specifier: file:./local-data-38.tgz
+        version: file:apps/site/local-data-38.tgz
+      local-data-39:
+        specifier: file:./local-data-39.tgz
+        version: file:apps/site/local-data-39.tgz
+      local-data-4:
+        specifier: file:./local-data-4.tgz
+        version: file:apps/site/local-data-4.tgz
+      local-data-40:
+        specifier: file:./local-data-40.tgz
+        version: file:apps/site/local-data-40.tgz
+      local-data-41:
+        specifier: file:./local-data-41.tgz
+        version: file:apps/site/local-data-41.tgz
+      local-data-42:
+        specifier: file:./local-data-42.tgz
+        version: file:apps/site/local-data-42.tgz
+      local-data-43:
+        specifier: file:./local-data-43.tgz
+        version: file:apps/site/local-data-43.tgz
+      local-data-44:
+        specifier: file:./local-data-44.tgz
+        version: file:apps/site/local-data-44.tgz
+      local-data-45:
+        specifier: file:./local-data-45.tgz
+        version: file:apps/site/local-data-45.tgz
+      local-data-46:
+        specifier: file:./local-data-46.tgz
+        version: file:apps/site/local-data-46.tgz
+      local-data-47:
+        specifier: file:./local-data-47.tgz
+        version: file:apps/site/local-data-47.tgz
+      local-data-5:
+        specifier: file:./local-data-5.tgz
+        version: file:apps/site/local-data-5.tgz
+      local-data-6:
+        specifier: file:./local-data-6.tgz
+        version: file:apps/site/local-data-6.tgz
+      local-data-7:
+        specifier: file:./local-data-7.tgz
+        version: file:apps/site/local-data-7.tgz
+      local-data-8:
+        specifier: file:./local-data-8.tgz
+        version: file:apps/site/local-data-8.tgz
+      local-data-9:
+        specifier: file:./local-data-9.tgz
+        version: file:apps/site/local-data-9.tgz
+      local-ui:
+        specifier: workspace:*
+        version: link:../../libs/ui
+
+  libs/ui: {}
+
+packages:
+
+  local-data-0@file:apps/site/local-data-0.tgz:
+    resolution: {integrity: sha512-tPCFMwFq96nWeQZzYG3OWU9K0sIeEwLLB6BrzkjeEd1vGiV2uZ7ceFqPgBptt+jUXQqcYCg7HyTewORoVXMKvQ==, tarball: file:apps/site/local-data-0.tgz}
+    version: 1.0.0
+
+  local-data-10@file:apps/site/local-data-10.tgz:
+    resolution: {integrity: sha512-h3PBoYiPbSvRLicxxSNCgXfjTnvaVTHdp2nur1kKwFUHNIoPrNi0njW6TB7Ee/YdC92JBTV/IBXM7CO/HeJEPg==, tarball: file:apps/site/local-data-10.tgz}
+    version: 1.0.0
+
+  local-data-11@file:apps/site/local-data-11.tgz:
+    resolution: {integrity: sha512-x0jFLA/aGGfjPSojgNxJOZRkpAhwDuh7q3AH2J1hWp4627fIFlRI00eOXUWKMdmSNjk2s7jMWflKRBiorL65ZQ==, tarball: file:apps/site/local-data-11.tgz}
+    version: 1.0.0
+
+  local-data-12@file:apps/site/local-data-12.tgz:
+    resolution: {integrity: sha512-hMEb11zDtCJAdbihb7MEX4Xovq1/I2BD8RMp19euvfEuzN6ut58f0p8foWu89AASs1G2OzYRXyq2Wne5CI1mgA==, tarball: file:apps/site/local-data-12.tgz}
+    version: 1.0.0
+
+  local-data-13@file:apps/site/local-data-13.tgz:
+    resolution: {integrity: sha512-8Y0PgxXxEVicB9yo0ekUtD+XvaAJvi0X2lA0P/hFCFBdJSqHE/KgeEkZ8tfQdrsKFapjgbtNmzoUF0R9MtgUjQ==, tarball: file:apps/site/local-data-13.tgz}
+    version: 1.0.0
+
+  local-data-14@file:apps/site/local-data-14.tgz:
+    resolution: {integrity: sha512-8BkAsMIEwBstLjNjyiRtyAHAnZT5LJcm2f636B1eJfJIubgE+ymBFGCYwlno5/BPC9qiBemIBwWHG0cF+v2//g==, tarball: file:apps/site/local-data-14.tgz}
+    version: 1.0.0
+
+  local-data-15@file:apps/site/local-data-15.tgz:
+    resolution: {integrity: sha512-4XMF+QnzlqjZVlk7Kpjck4E1EYPNRQG6mceY+ZRM1J2hE3RCe7xDqM0wfQTuvx7fZPOWVkv4z6E2geEjzIleag==, tarball: file:apps/site/local-data-15.tgz}
+    version: 1.0.0
+
+  local-data-16@file:apps/site/local-data-16.tgz:
+    resolution: {integrity: sha512-Yh8GBBNaYQsQzRbbs/NIfcoQZmcNFupf/FchXOt1CPbGxQUF7U8sofHIRqQq1BuqA/sR1d4YS8Ya+3Rb7Q0LOA==, tarball: file:apps/site/local-data-16.tgz}
+    version: 1.0.0
+
+  local-data-17@file:apps/site/local-data-17.tgz:
+    resolution: {integrity: sha512-0vpVvOGK3PjpbFCb92XCaJKDc1zE5P1J5cWYTwlFRty/9vMMioXMnYof+93xC6llTsF1ETaUxpSCs08ymPZbzA==, tarball: file:apps/site/local-data-17.tgz}
+    version: 1.0.0
+
+  local-data-18@file:apps/site/local-data-18.tgz:
+    resolution: {integrity: sha512-lGomjZWDjC6/kTqhsaq1YRoInOfWhv9l++rsKgxfCbZ0hU3a4xeAkwyjqg9itg9hQUCuBJ98HubKoUbd1kbJxQ==, tarball: file:apps/site/local-data-18.tgz}
+    version: 1.0.0
+
+  local-data-19@file:apps/site/local-data-19.tgz:
+    resolution: {integrity: sha512-iNy+yk3jjwqJP1Z/IhUHtZJg1toB7yWwqdDICeNeT7RsOBLnZpVf5161Kc86HTF8W5E6L+dOsfZIwNA7icALJg==, tarball: file:apps/site/local-data-19.tgz}
+    version: 1.0.0
+
+  local-data-1@file:apps/site/local-data-1.tgz:
+    resolution: {integrity: sha512-YrQs8dFnY4qXwyB2Jqx1/nshytyiaGLWvuITdQnNrrZrCv1KZ+SnuVVM9l6AvOjPy7xC6aXA7qPlP+CijqWUdg==, tarball: file:apps/site/local-data-1.tgz}
+    version: 1.0.0
+
+  local-data-20@file:apps/site/local-data-20.tgz:
+    resolution: {integrity: sha512-elGoNVAG0WwiM1OyrcExq3VSiMIvuH43oS97ZQMeC1tyxuiveDdxKzaO4doC31nlkl89h0fsJ3ZxHk2WXIJAQw==, tarball: file:apps/site/local-data-20.tgz}
+    version: 1.0.0
+
+  local-data-21@file:apps/site/local-data-21.tgz:
+    resolution: {integrity: sha512-f9Fx/IdUNsdru7cM5ecYZi47nezF5U1dg0113ou/BnqF94Ru8GrHn5x/fQWDwprVv1NRek/ntuBBY8ZLe12Wlw==, tarball: file:apps/site/local-data-21.tgz}
+    version: 1.0.0
+
+  local-data-22@file:apps/site/local-data-22.tgz:
+    resolution: {integrity: sha512-oNOENfuRs17YZfqTdoGjv5PQUEHFwrXVm8QZbIFS7lmoXHS78fgflz8S5wcQXK9m7OCFYEUcAKWDHedf7l3nBg==, tarball: file:apps/site/local-data-22.tgz}
+    version: 1.0.0
+
+  local-data-23@file:apps/site/local-data-23.tgz:
+    resolution: {integrity: sha512-bV6ez061YiXfNcN9xEjW7gmuYcYLFxcy4Q6p3wYD7zhhRjCrjMBEPe34nWC5cf36fMDyRxK6XMG9FSv+yrMQyg==, tarball: file:apps/site/local-data-23.tgz}
+    version: 1.0.0
+
+  local-data-24@file:apps/site/local-data-24.tgz:
+    resolution: {integrity: sha512-7lmAW9kSSs4wO92lLVOZmgTdDEkJ//5kOiX1mY8KvcH+AqsSkqAn8QtXSTTJlbjobgcMgylAgFFC+YZTTQ8sCA==, tarball: file:apps/site/local-data-24.tgz}
+    version: 1.0.0
+
+  local-data-25@file:apps/site/local-data-25.tgz:
+    resolution: {integrity: sha512-GOLLkM7LDdHqma80tUzN/XHPl1zvbm+2UUngHoKLdABBY7GPJOiZYY0vSmhT3uHH/+n7R2vb1hvYo199wf0gXw==, tarball: file:apps/site/local-data-25.tgz}
+    version: 1.0.0
+
+  local-data-26@file:apps/site/local-data-26.tgz:
+    resolution: {integrity: sha512-qa8aF+JiDphhFgmLn1jB7Mv9a8ojjEyszH0aqd8cejIplJiWdQ0dfygWJ3Oackob62TOjwbr/xFuudE0o+dqDQ==, tarball: file:apps/site/local-data-26.tgz}
+    version: 1.0.0
+
+  local-data-27@file:apps/site/local-data-27.tgz:
+    resolution: {integrity: sha512-a5JNkYbmTAxtUNZ0hBfKldDFK+KOEkLTK9Cq34lCiIx3Ik5mz90EkYODRq33CBIBZtd+vovfOn9thiwLMqe8HQ==, tarball: file:apps/site/local-data-27.tgz}
+    version: 1.0.0
+
+  local-data-28@file:apps/site/local-data-28.tgz:
+    resolution: {integrity: sha512-Q2RDY8KzLcn4foXZe/vQS0A1YjryJzZFTObdZt0uRXfsLH61Jt5SO97/O1Bfrt7pRT67rtvGUiRzQUDfKgCQOQ==, tarball: file:apps/site/local-data-28.tgz}
+    version: 1.0.0
+
+  local-data-29@file:apps/site/local-data-29.tgz:
+    resolution: {integrity: sha512-xqpIztNtzyt6IoIzl/Ob+zlcHK7iNZxGZTfzsMJ0J5+Gva8cmVukQ8Dg+qEJcYjhb14Vmzv8SLl9pA2cZJKPhA==, tarball: file:apps/site/local-data-29.tgz}
+    version: 1.0.0
+
+  local-data-2@file:apps/site/local-data-2.tgz:
+    resolution: {integrity: sha512-8h7FDVhu6KLv8KBZHUtcaLPU9x9Voi+PRT/N+xjyTlF8IxxhxwqgRSrB0ozjHGrBpmya66AxiM31sI0hn/4e8w==, tarball: file:apps/site/local-data-2.tgz}
+    version: 1.0.0
+
+  local-data-30@file:apps/site/local-data-30.tgz:
+    resolution: {integrity: sha512-IEvn1Zg2/PRKzkxhEKOdrjLHzMKKzkzJGe7lU8TISKJxnX5nfBVYjRqt6580hsrGMZMZ4YnpeC2aK+Nu+akd1A==, tarball: file:apps/site/local-data-30.tgz}
+    version: 1.0.0
+
+  local-data-31@file:apps/site/local-data-31.tgz:
+    resolution: {integrity: sha512-+pibESaTIjDFUNRBbq+uE0r1x4X/0d11GE+BBh24q9RyP/d5bLWea0Kk2wKJI5OHjOYkWLmBM1sf2lrWynfhxQ==, tarball: file:apps/site/local-data-31.tgz}
+    version: 1.0.0
+
+  local-data-32@file:apps/site/local-data-32.tgz:
+    resolution: {integrity: sha512-FnfmatiTS3/y9sEWF9VOSknVYB5JWrZ1C8/K3z7vK16wYCzmt9KxacXTfYGf4lI7+1y3viIalqhyRsEJleqhYw==, tarball: file:apps/site/local-data-32.tgz}
+    version: 1.0.0
+
+  local-data-33@file:apps/site/local-data-33.tgz:
+    resolution: {integrity: sha512-yDFrJRZrXdK2xgaRnXi9y62U61EqR366XhrqqDyKTVVnGCrTMfTW+4acMu8L8ywMVWI6+oKsGQW/o3svFQ8meA==, tarball: file:apps/site/local-data-33.tgz}
+    version: 1.0.0
+
+  local-data-34@file:apps/site/local-data-34.tgz:
+    resolution: {integrity: sha512-E/UQb3u7sRgEU6v0/sLtCFJumDb90cHOP/NkhxhBwYjXuyterU19cDxbG7FsAHgmyajrvdBRpB5yFYRr1Tj0vQ==, tarball: file:apps/site/local-data-34.tgz}
+    version: 1.0.0
+
+  local-data-35@file:apps/site/local-data-35.tgz:
+    resolution: {integrity: sha512-AG/s2FXenHJa/mqfRHpvqfBj9DusEY7N6oDnP7Qa7TazxEiUzUt66F3WuIJFUFrcfQPQIv9S7LtAc5tJ92hWdQ==, tarball: file:apps/site/local-data-35.tgz}
+    version: 1.0.0
+
+  local-data-36@file:apps/site/local-data-36.tgz:
+    resolution: {integrity: sha512-SkQ8QaiG3ijRu0up9yAJzF6O/DyeI8Jyv+Q0QDxGDUEtXxF++DoD6Ke2cZ2rT5HCF/hHycrOD2hpmatAT5AONQ==, tarball: file:apps/site/local-data-36.tgz}
+    version: 1.0.0
+
+  local-data-37@file:apps/site/local-data-37.tgz:
+    resolution: {integrity: sha512-r4XkfW/1yRtkt7F8oSEkXyVUf58FODRK2H9UCPQmq33Q12zT1DgmvxyyD0dbZuaLexLBJgkKyAz4IP7cC/CTTw==, tarball: file:apps/site/local-data-37.tgz}
+    version: 1.0.0
+
+  local-data-38@file:apps/site/local-data-38.tgz:
+    resolution: {integrity: sha512-xfoM3nQVCXkJUtLQeDoHyelRYdQy6B6m1MxeqnW2rqb28BIQ+XuE8iDb7dYTt3bUrryalRwweze/3EsciTmoJQ==, tarball: file:apps/site/local-data-38.tgz}
+    version: 1.0.0
+
+  local-data-39@file:apps/site/local-data-39.tgz:
+    resolution: {integrity: sha512-IM0DlWTI26ilEUP/EXhb0/u/a3MnkGPuUl8bIKOeQLzyrMa+RqUDoJtYuurq0Iobw6botOcKieifor7PPMC5cw==, tarball: file:apps/site/local-data-39.tgz}
+    version: 1.0.0
+
+  local-data-3@file:apps/site/local-data-3.tgz:
+    resolution: {integrity: sha512-UD5YJNJaYjdAfAyM7wLsVLs8NclrZHLF3WT0F1pr+JNWZjlgY0xJQKq7vucSqq/Kbk9oiVCdmKW4+ijq4Ud03Q==, tarball: file:apps/site/local-data-3.tgz}
+    version: 1.0.0
+
+  local-data-40@file:apps/site/local-data-40.tgz:
+    resolution: {integrity: sha512-O2uVosweHmxqw4OTqbftfHfAElasA0AiyF4NtqAmXoGmkHCNWhPc4X3DKTMPf6TiIH74bIPFCBVAk/iMrgP9zQ==, tarball: file:apps/site/local-data-40.tgz}
+    version: 1.0.0
+
+  local-data-41@file:apps/site/local-data-41.tgz:
+    resolution: {integrity: sha512-5ofjxPZddIHlUkk8N2A240rjIpmPqvWklCgHK4cnaC4BOoZAQCXJpo6uv0Dk8OsaRtJZu2fLeQlsvg++pMm5FA==, tarball: file:apps/site/local-data-41.tgz}
+    version: 1.0.0
+
+  local-data-42@file:apps/site/local-data-42.tgz:
+    resolution: {integrity: sha512-lsJb+ql1Hp0lyt6/bKw45xfnAiSJrJ5K71+4NEfmNoiUwZv0Zi1L6BZqShooNWAA5KeXkWoIYhmVbS1Rwj/CeQ==, tarball: file:apps/site/local-data-42.tgz}
+    version: 1.0.0
+
+  local-data-43@file:apps/site/local-data-43.tgz:
+    resolution: {integrity: sha512-JofjkPsGz0qxUoNZGWrOd2AyX1ODeMBndm6s+yTg6ybr/oRomakiQo6PC9CBNDZGs3GCo6eimDt+JiX09J0+KA==, tarball: file:apps/site/local-data-43.tgz}
+    version: 1.0.0
+
+  local-data-44@file:apps/site/local-data-44.tgz:
+    resolution: {integrity: sha512-AUkiocAcgBGo4+BR8Xq7IRHA4uk4Sn7PGBFE1FYRXpJVz0KDtmV5ZV1FS0J6avcMipLNkzrPdyL7XyIuG3MJEA==, tarball: file:apps/site/local-data-44.tgz}
+    version: 1.0.0
+
+  local-data-45@file:apps/site/local-data-45.tgz:
+    resolution: {integrity: sha512-OwINtaBDfClwtGmpzTY/xN0xK7Ly2UPFOSv450fqP/Ae/Fwnl7ZZcAO0fl4DGiSIjlowOS37Z+Cw2tkoarp+vg==, tarball: file:apps/site/local-data-45.tgz}
+    version: 1.0.0
+
+  local-data-46@file:apps/site/local-data-46.tgz:
+    resolution: {integrity: sha512-Q2cF5cFrVG5BlDq5pVCEivq84iYG8pBv1s8TM/YvPLBI7Lm9K6NmdkY5JB6UtOguIxTa7yny65jv1FPCJhoKaA==, tarball: file:apps/site/local-data-46.tgz}
+    version: 1.0.0
+
+  local-data-47@file:apps/site/local-data-47.tgz:
+    resolution: {integrity: sha512-FKxaAwi3Q2cZUv4FXjnmoO66fAqMZ65tAUX0BkTqASEZfub8FfjbV6BJU7N41CH2befZPaRcUogZCJDr3BBrKw==, tarball: file:apps/site/local-data-47.tgz}
+    version: 1.0.0
+
+  local-data-4@file:apps/site/local-data-4.tgz:
+    resolution: {integrity: sha512-a5AU7127U3l86vYuMwn5/nAKiPdEWyGvs9hhogip3f3UeUtj512Am8sFk0ahPnSPuRuCXfCOr7cQ05AawFj7lw==, tarball: file:apps/site/local-data-4.tgz}
+    version: 1.0.0
+
+  local-data-5@file:apps/site/local-data-5.tgz:
+    resolution: {integrity: sha512-Sh5aAeIHTcSSG4+UNOisMoLkqdWic6mgmGZ7NMrsmNrxSsaPyk8zUcLsyHXtH4ozvOGAduZN7xpzhGHuIlHIbA==, tarball: file:apps/site/local-data-5.tgz}
+    version: 1.0.0
+
+  local-data-6@file:apps/site/local-data-6.tgz:
+    resolution: {integrity: sha512-9Qn2hNGiFCEgVNfALBfrPASqsDrOPx9qkZOlhZme4h66oXGOq9M2JyfskROletWuT0kbweaaodgAx+TuObPZ1g==, tarball: file:apps/site/local-data-6.tgz}
+    version: 1.0.0
+
+  local-data-7@file:apps/site/local-data-7.tgz:
+    resolution: {integrity: sha512-IHO8dT3ALBzlz5h53vG69BwOqqNo48qaXAB8JXjyB9OvPujudAL5D3EGrBES0Y+JTECMmhAUqIHxGAKRkaC+xg==, tarball: file:apps/site/local-data-7.tgz}
+    version: 1.0.0
+
+  local-data-8@file:apps/site/local-data-8.tgz:
+    resolution: {integrity: sha512-Jv1imgiLefeS54B9KRQ/nTSTWXENpBtkmfMzJHYH9+7r+r5S68h9nTPXq92sD/X7FkBCmv/GQGghJ+yVRpUO1g==, tarball: file:apps/site/local-data-8.tgz}
+    version: 1.0.0
+
+  local-data-9@file:apps/site/local-data-9.tgz:
+    resolution: {integrity: sha512-FYgngKdK/9dmlYau7B/nhFGPNCpwTbBpX7QycnMUlRL5fWvJTzLdNdrZS3FOikAuTWHV3TYc9m2uSrywhHHlTg==, tarball: file:apps/site/local-data-9.tgz}
+    version: 1.0.0
+
+snapshots:
+
+  local-data-0@file:apps/site/local-data-0.tgz: {}
+
+  local-data-10@file:apps/site/local-data-10.tgz: {}
+
+  local-data-11@file:apps/site/local-data-11.tgz: {}
+
+  local-data-12@file:apps/site/local-data-12.tgz: {}
+
+  local-data-13@file:apps/site/local-data-13.tgz: {}
+
+  local-data-14@file:apps/site/local-data-14.tgz: {}
+
+  local-data-15@file:apps/site/local-data-15.tgz: {}
+
+  local-data-16@file:apps/site/local-data-16.tgz: {}
+
+  local-data-17@file:apps/site/local-data-17.tgz: {}
+
+  local-data-18@file:apps/site/local-data-18.tgz: {}
+
+  local-data-19@file:apps/site/local-data-19.tgz: {}
+
+  local-data-1@file:apps/site/local-data-1.tgz: {}
+
+  local-data-20@file:apps/site/local-data-20.tgz: {}
+
+  local-data-21@file:apps/site/local-data-21.tgz: {}
+
+  local-data-22@file:apps/site/local-data-22.tgz: {}
+
+  local-data-23@file:apps/site/local-data-23.tgz: {}
+
+  local-data-24@file:apps/site/local-data-24.tgz: {}
+
+  local-data-25@file:apps/site/local-data-25.tgz: {}
+
+  local-data-26@file:apps/site/local-data-26.tgz: {}
+
+  local-data-27@file:apps/site/local-data-27.tgz: {}
+
+  local-data-28@file:apps/site/local-data-28.tgz: {}
+
+  local-data-29@file:apps/site/local-data-29.tgz: {}
+
+  local-data-2@file:apps/site/local-data-2.tgz: {}
+
+  local-data-30@file:apps/site/local-data-30.tgz: {}
+
+  local-data-31@file:apps/site/local-data-31.tgz: {}
+
+  local-data-32@file:apps/site/local-data-32.tgz: {}
+
+  local-data-33@file:apps/site/local-data-33.tgz: {}
+
+  local-data-34@file:apps/site/local-data-34.tgz: {}
+
+  local-data-35@file:apps/site/local-data-35.tgz: {}
+
+  local-data-36@file:apps/site/local-data-36.tgz: {}
+
+  local-data-37@file:apps/site/local-data-37.tgz: {}
+
+  local-data-38@file:apps/site/local-data-38.tgz: {}
+
+  local-data-39@file:apps/site/local-data-39.tgz: {}
+
+  local-data-3@file:apps/site/local-data-3.tgz: {}
+
+  local-data-40@file:apps/site/local-data-40.tgz: {}
+
+  local-data-41@file:apps/site/local-data-41.tgz: {}
+
+  local-data-42@file:apps/site/local-data-42.tgz: {}
+
+  local-data-43@file:apps/site/local-data-43.tgz: {}
+
+  local-data-44@file:apps/site/local-data-44.tgz: {}
+
+  local-data-45@file:apps/site/local-data-45.tgz: {}
+
+  local-data-46@file:apps/site/local-data-46.tgz: {}
+
+  local-data-47@file:apps/site/local-data-47.tgz: {}
+
+  local-data-4@file:apps/site/local-data-4.tgz: {}
+
+  local-data-5@file:apps/site/local-data-5.tgz: {}
+
+  local-data-6@file:apps/site/local-data-6.tgz: {}
+
+  local-data-7@file:apps/site/local-data-7.tgz: {}
+
+  local-data-8@file:apps/site/local-data-8.tgz: {}
+
+  local-data-9@file:apps/site/local-data-9.tgz: {}

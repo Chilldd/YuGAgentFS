@@ -1,0 +1,1844 @@
+[
+  {
+    "stage": "idle",
+    "start": {
+      "ns": 1798101311544890600,
+      "space": {
+        "C": 151031906304,
+        "D": 323415465984,
+        "R": 52563103744,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191013,
+      "host": 801708612608,
+      "virtual": 97303031296
+    },
+    "commands": [],
+    "result": null,
+    "seconds": 1.000389399996493,
+    "end": {
+      "ns": 1798101312781103900,
+      "space": {
+        "C": 151031750656,
+        "D": 323415465984,
+        "R": 52574097408,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191044,
+      "host": 801724365824,
+      "virtual": 97316158976
+    },
+    "settled": {
+      "ns": 1798101313330872700,
+      "space": {
+        "C": 151031750656,
+        "D": 323415465984,
+        "R": 52573507584,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191045,
+      "host": 801724967936,
+      "virtual": 97316740608
+    }
+  },
+  {
+    "stage": "A.create",
+    "start": {
+      "ns": 1798101313384522800,
+      "space": {
+        "C": 151031750656,
+        "D": 323415457792,
+        "R": 52573507584,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191045,
+      "host": 801724984320,
+      "virtual": 97316740608
+    },
+    "commands": [],
+    "result": {},
+    "seconds": 0.15350680000847206,
+    "end": {
+      "ns": 1798101313541459100,
+      "space": {
+        "C": 151031750656,
+        "D": 323415457792,
+        "R": 52551241728,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191045,
+      "host": 801724984320,
+      "virtual": 97316740608
+    },
+    "settled": {
+      "ns": 1798101313894128400,
+      "space": {
+        "C": 151031721984,
+        "D": 323415457792,
+        "R": 52551241728,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191046,
+      "host": 801725307904,
+      "virtual": 97316740608
+    }
+  },
+  {
+    "stage": "A.restore",
+    "start": {
+      "ns": 1798101313897674100,
+      "space": {
+        "C": 151031721984,
+        "D": 323415457792,
+        "R": 52551241728,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191046,
+      "host": 801725307904,
+      "virtual": 97316740608
+    },
+    "commands": [
+      {
+        "argv": [
+          "dotnet",
+          "restore",
+          "Projects.sln",
+          "--nologo",
+          "-v",
+          "q",
+          "-m:1",
+          "--source",
+          "R:\\net7-163508-812988\\feed",
+          "-p:NuGetAudit=false"
+        ],
+        "cwd": "R:\\net7-163508-812988\\A\\fixture\\backend",
+        "seconds": 0.9365277999895625,
+        "exit": 0,
+        "output": "验证工作负载时遇到问题。有关详细信息，请运行 \"dotnet workload update\"。\r\nC:\\Program Files\\dotnet\\sdk\\9.0.306\\Sdks\\Microsoft.NET.Sdk\\targets\\Microsoft.NET.EolTargetFrameworks.targets(32,5): warning NETSDK1138: 目标框架“net7.0”不受支持，将来不会收到安全更新。有关支持策略的详细信息，请参阅 https://aka.ms/dotnet-core-support。 [R:\\net7-163508-812988\\A\\fixture\\backend\\Api\\Api.csproj]\r\n",
+        "cpuMs": 250.0,
+        "peakWS": 115736576,
+        "read": 14992539,
+        "write": 2462610
+      }
+    ],
+    "result": {
+      "Domain": "R:\\net7-163508-812988\\A\\fixture\\backend\\Domain\\Domain.csproj",
+      "Api": "R:\\net7-163508-812988\\A\\fixture\\backend\\Api\\Api.csproj"
+    },
+    "seconds": 0.9370632999925874,
+    "end": {
+      "ns": 1798101314837679000,
+      "space": {
+        "C": 151031660544,
+        "D": 323415449600,
+        "R": 52539973632,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191094,
+      "host": 801749986304,
+      "virtual": 97339411968
+    },
+    "settled": {
+      "ns": 1798101315200904600,
+      "space": {
+        "C": 151031660544,
+        "D": 323415449600,
+        "R": 52539973632,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191094,
+      "host": 801749998592,
+      "virtual": 97339411968
+    }
+  },
+  {
+    "stage": "A.api",
+    "start": {
+      "ns": 1798101315204440200,
+      "space": {
+        "C": 151031660544,
+        "D": 323415445504,
+        "R": 52539973632,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191094,
+      "host": 801749998592,
+      "virtual": 97339411968
+    },
+    "commands": [
+      {
+        "argv": [
+          "dotnet",
+          "build",
+          "Projects.sln",
+          "--nologo",
+          "-v",
+          "q",
+          "--no-restore",
+          "-m:1",
+          "-p:UseSharedCompilation=false",
+          "-p:EmitCompilerGeneratedFiles=true"
+        ],
+        "cwd": "R:\\net7-163508-812988\\A\\fixture\\backend",
+        "seconds": 3.4918447000090964,
+        "exit": 0,
+        "output": "C:\\Program Files\\dotnet\\sdk\\9.0.306\\Sdks\\Microsoft.NET.Sdk\\targets\\Microsoft.NET.EolTargetFrameworks.targets(32,5): warning NETSDK1138: 目标框架“net7.0”不受支持，将来不会收到安全更新。有关支持策略的详细信息，请参阅 https://aka.ms/dotnet-core-support。 [R:\\net7-163508-812988\\A\\fixture\\backend\\Api\\Api.csproj]\r\n\r\n\r\n\r\nC:\\Program Files\\dotnet\\sdk\\9.0.306\\Sdks\\Microsoft.NET.Sdk\\targets\\Microsoft.NET.EolTargetFrameworks.targets(32,5): warning NETSDK1138: 目标框架“net7.0”不受支持，将来不会收到安全更新。有关支持策略的详细信息，请参阅 https://aka.ms/dotnet-core-support。 [R:\\net7-163508-812988\\A\\fixture\\backend\\Api\\Api.csproj]\r\n    1 个警告\r\n    0 个错误\r\n\r\n已用时间 00:00:03.34\r\n",
+        "cpuMs": 390.625,
+        "peakWS": 134574080,
+        "read": 5952034,
+        "write": 1177347
+      },
+      {
+        "argv": [
+          "dotnet",
+          "R:\\net7-163508-812988\\A\\fixture\\backend\\Api\\bin\\Debug\\net7.0\\Api.dll"
+        ],
+        "cwd": "R:\\net7-163508-812988\\A\\fixture\\backend",
+        "seconds": 0.48744739999528974,
+        "exit": 0,
+        "output": "{\"marker\":\"api-seed\"}\r\n",
+        "cpuMs": 125.0,
+        "peakWS": 52297728,
+        "read": 61864,
+        "write": 23
+      }
+    ],
+    "result": {
+      "http": {
+        "marker": "api-seed"
+      },
+      "assets": {
+        "Domain": "R:\\net7-163508-812988\\A\\fixture\\backend\\Domain\\Domain.csproj",
+        "Api": "R:\\net7-163508-812988\\A\\fixture\\backend\\Api\\Api.csproj"
+      },
+      "seedPaths": [
+        "Domain\\obj\\Domain.csproj.nuget.dgspec.json",
+        "Domain\\obj\\project.assets.json",
+        "Domain\\obj\\project.nuget.cache",
+        "Domain\\obj\\Debug\\net7.0\\Domain.csproj.FileListAbsolute.txt",
+        "Domain\\obj\\Debug\\net7.0\\Domain.dll",
+        "Domain\\obj\\Debug\\net7.0\\Domain.GeneratedMSBuildEditorConfig.editorconfig",
+        "Domain\\bin\\Debug\\net7.0\\Domain.dll",
+        "Api\\obj\\Api.csproj.nuget.dgspec.json",
+        "Api\\obj\\project.assets.json",
+        "Api\\obj\\project.nuget.cache",
+        "Api\\obj\\Debug\\net7.0\\Api.csproj.AssemblyReference.cache",
+        "Api\\obj\\Debug\\net7.0\\Api.csproj.FileListAbsolute.txt",
+        "Api\\obj\\Debug\\net7.0\\Api.dll",
+        "Api\\obj\\Debug\\net7.0\\Api.GeneratedMSBuildEditorConfig.editorconfig",
+        "Api\\bin\\Debug\\net7.0\\Api.dll",
+        "Api\\bin\\Debug\\net7.0\\Domain.dll"
+      ],
+      "deps": [
+        "Newtonsoft.Json/13.0.3"
+      ]
+    },
+    "seconds": 3.9856524000060745,
+    "end": {
+      "ns": 1798101319192519000,
+      "space": {
+        "C": 151031468032,
+        "D": 323415437312,
+        "R": 52547182592,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191104,
+      "host": 801755286528,
+      "virtual": 97343057408
+    },
+    "settled": {
+      "ns": 1798101319730580100,
+      "space": {
+        "C": 151031390208,
+        "D": 323415437312,
+        "R": 52547158016,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191108,
+      "host": 801757035520,
+      "virtual": 97343213056
+    }
+  },
+  {
+    "stage": "A.repeatRestore",
+    "start": {
+      "ns": 1798101319780956600,
+      "space": {
+        "C": 151031390208,
+        "D": 323415433216,
+        "R": 52547158016,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191108,
+      "host": 801757035520,
+      "virtual": 97343213056
+    },
+    "commands": [
+      {
+        "argv": [
+          "dotnet",
+          "restore",
+          "Projects.sln",
+          "--nologo",
+          "-v",
+          "q",
+          "-m:1",
+          "--source",
+          "R:\\net7-163508-812988\\feed",
+          "-p:NuGetAudit=false"
+        ],
+        "cwd": "R:\\net7-163508-812988\\A\\fixture\\backend",
+        "seconds": 0.6414237000280991,
+        "exit": 0,
+        "output": "C:\\Program Files\\dotnet\\sdk\\9.0.306\\Sdks\\Microsoft.NET.Sdk\\targets\\Microsoft.NET.EolTargetFrameworks.targets(32,5): warning NETSDK1138: 目标框架“net7.0”不受支持，将来不会收到安全更新。有关支持策略的详细信息，请参阅 https://aka.ms/dotnet-core-support。 [R:\\net7-163508-812988\\A\\fixture\\backend\\Api\\Api.csproj]\r\n",
+        "cpuMs": 218.75,
+        "peakWS": 102535168,
+        "read": 2222796,
+        "write": 350
+      }
+    ],
+    "result": {
+      "Domain": "R:\\net7-163508-812988\\A\\fixture\\backend\\Domain\\Domain.csproj",
+      "Api": "R:\\net7-163508-812988\\A\\fixture\\backend\\Api\\Api.csproj"
+    },
+    "seconds": 0.6416798999998719,
+    "end": {
+      "ns": 1798101320425384100,
+      "space": {
+        "C": 151031365632,
+        "D": 323415433216,
+        "R": 52547158016,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191108,
+      "host": 801757375488,
+      "virtual": 97343262208
+    },
+    "settled": {
+      "ns": 1798101320778875300,
+      "space": {
+        "C": 151031365632,
+        "D": 323415433216,
+        "R": 52547158016,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191108,
+      "host": 801757387776,
+      "virtual": 97343262208
+    }
+  },
+  {
+    "stage": "A.repeatApi",
+    "start": {
+      "ns": 1798101320783468300,
+      "space": {
+        "C": 151031365632,
+        "D": 323415433216,
+        "R": 52547158016,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191108,
+      "host": 801757387776,
+      "virtual": 97343262208
+    },
+    "commands": [
+      {
+        "argv": [
+          "dotnet",
+          "build",
+          "Projects.sln",
+          "--nologo",
+          "-v",
+          "q",
+          "--no-restore",
+          "-m:1",
+          "-p:UseSharedCompilation=false",
+          "-p:EmitCompilerGeneratedFiles=true"
+        ],
+        "cwd": "R:\\net7-163508-812988\\A\\fixture\\backend",
+        "seconds": 0.8289374000160024,
+        "exit": 0,
+        "output": "C:\\Program Files\\dotnet\\sdk\\9.0.306\\Sdks\\Microsoft.NET.Sdk\\targets\\Microsoft.NET.EolTargetFrameworks.targets(32,5): warning NETSDK1138: 目标框架“net7.0”不受支持，将来不会收到安全更新。有关支持策略的详细信息，请参阅 https://aka.ms/dotnet-core-support。 [R:\\net7-163508-812988\\A\\fixture\\backend\\Api\\Api.csproj]\r\n\r\n\r\n\r\nC:\\Program Files\\dotnet\\sdk\\9.0.306\\Sdks\\Microsoft.NET.Sdk\\targets\\Microsoft.NET.EolTargetFrameworks.targets(32,5): warning NETSDK1138: 目标框架“net7.0”不受支持，将来不会收到安全更新。有关支持策略的详细信息，请参阅 https://aka.ms/dotnet-core-support。 [R:\\net7-163508-812988\\A\\fixture\\backend\\Api\\Api.csproj]\r\n    1 个警告\r\n    0 个错误\r\n\r\n已用时间 00:00:00.69\r\n",
+        "cpuMs": 203.125,
+        "peakWS": 115826688,
+        "read": 3096255,
+        "write": 768
+      },
+      {
+        "argv": [
+          "dotnet",
+          "R:\\net7-163508-812988\\A\\fixture\\backend\\Api\\bin\\Debug\\net7.0\\Api.dll"
+        ],
+        "cwd": "R:\\net7-163508-812988\\A\\fixture\\backend",
+        "seconds": 0.2845757000031881,
+        "exit": 0,
+        "output": "{\"marker\":\"api-seed\"}\r\n",
+        "cpuMs": 62.5,
+        "peakWS": 52350976,
+        "read": 61864,
+        "write": 23
+      }
+    ],
+    "result": {
+      "http": {
+        "marker": "api-seed"
+      },
+      "assets": {
+        "Domain": "R:\\net7-163508-812988\\A\\fixture\\backend\\Domain\\Domain.csproj",
+        "Api": "R:\\net7-163508-812988\\A\\fixture\\backend\\Api\\Api.csproj"
+      },
+      "seedPaths": [
+        "Domain\\obj\\Domain.csproj.nuget.dgspec.json",
+        "Domain\\obj\\project.assets.json",
+        "Domain\\obj\\project.nuget.cache",
+        "Domain\\obj\\Debug\\net7.0\\Domain.csproj.FileListAbsolute.txt",
+        "Domain\\obj\\Debug\\net7.0\\Domain.dll",
+        "Domain\\obj\\Debug\\net7.0\\Domain.GeneratedMSBuildEditorConfig.editorconfig",
+        "Domain\\bin\\Debug\\net7.0\\Domain.dll",
+        "Api\\obj\\Api.csproj.nuget.dgspec.json",
+        "Api\\obj\\project.assets.json",
+        "Api\\obj\\project.nuget.cache",
+        "Api\\obj\\Debug\\net7.0\\Api.csproj.AssemblyReference.cache",
+        "Api\\obj\\Debug\\net7.0\\Api.csproj.FileListAbsolute.txt",
+        "Api\\obj\\Debug\\net7.0\\Api.dll",
+        "Api\\obj\\Debug\\net7.0\\Api.GeneratedMSBuildEditorConfig.editorconfig",
+        "Api\\bin\\Debug\\net7.0\\Api.dll",
+        "Api\\bin\\Debug\\net7.0\\Domain.dll"
+      ],
+      "deps": [
+        "Newtonsoft.Json/13.0.3"
+      ]
+    },
+    "seconds": 1.1197220000321977,
+    "end": {
+      "ns": 1798101321905454100,
+      "space": {
+        "C": 151031349248,
+        "D": 323415433216,
+        "R": 52547170304,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191113,
+      "host": 801759529984,
+      "virtual": 97344708096
+    },
+    "settled": {
+      "ns": 1798101322258870000,
+      "space": {
+        "C": 151031345152,
+        "D": 323415433216,
+        "R": 52547170304,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191114,
+      "host": 801760640000,
+      "virtual": 97344970240
+    }
+  },
+  {
+    "stage": "B.create",
+    "start": {
+      "ns": 1798101322294009600,
+      "space": {
+        "C": 151031345152,
+        "D": 323415429120,
+        "R": 52549574656,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191115,
+      "host": 801760852992,
+      "virtual": 97345179136
+    },
+    "commands": [],
+    "result": {},
+    "seconds": 0.17011040000943467,
+    "end": {
+      "ns": 1798101322466976100,
+      "space": {
+        "C": 151031345152,
+        "D": 323415429120,
+        "R": 52540628992,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191118,
+      "host": 801762184192,
+      "virtual": 97346485760
+    },
+    "settled": {
+      "ns": 1798101322820923300,
+      "space": {
+        "C": 151031345152,
+        "D": 323415429120,
+        "R": 52540628992,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191118,
+      "host": 801762184192,
+      "virtual": 97346485760
+    }
+  },
+  {
+    "stage": "B.restore",
+    "start": {
+      "ns": 1798101322824322400,
+      "space": {
+        "C": 151031345152,
+        "D": 323415429120,
+        "R": 52540628992,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191118,
+      "host": 801762184192,
+      "virtual": 97346485760
+    },
+    "commands": [
+      {
+        "argv": [
+          "dotnet",
+          "restore",
+          "Projects.sln",
+          "--nologo",
+          "-v",
+          "q",
+          "-m:1",
+          "--source",
+          "R:\\net7-163508-812988\\feed",
+          "-p:NuGetAudit=false"
+        ],
+        "cwd": "R:\\net7-163508-812988\\B\\fixture\\backend",
+        "seconds": 0.7613689999561757,
+        "exit": 0,
+        "output": "C:\\Program Files\\dotnet\\sdk\\9.0.306\\Sdks\\Microsoft.NET.Sdk\\targets\\Microsoft.NET.EolTargetFrameworks.targets(32,5): warning NETSDK1138: 目标框架“net7.0”不受支持，将来不会收到安全更新。有关支持策略的详细信息，请参阅 https://aka.ms/dotnet-core-support。 [R:\\net7-163508-812988\\B\\fixture\\backend\\Api\\Api.csproj]\r\n",
+        "cpuMs": 156.25,
+        "peakWS": 106831872,
+        "read": 2224744,
+        "write": 20075
+      }
+    ],
+    "result": {
+      "Domain": "R:\\net7-163508-812988\\B\\fixture\\backend\\Domain\\Domain.csproj",
+      "Api": "R:\\net7-163508-812988\\B\\fixture\\backend\\Api\\Api.csproj"
+    },
+    "seconds": 0.7616911999648437,
+    "end": {
+      "ns": 1798101323588331500,
+      "space": {
+        "C": 151031332864,
+        "D": 323415429120,
+        "R": 52539711488,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191128,
+      "host": 801767451648,
+      "virtual": 97351704064
+    },
+    "settled": {
+      "ns": 1798101323941850600,
+      "space": {
+        "C": 151031332864,
+        "D": 323415429120,
+        "R": 52540678144,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191132,
+      "host": 801769638912,
+      "virtual": 97353563648
+    }
+  },
+  {
+    "stage": "B.api",
+    "start": {
+      "ns": 1798101323945558500,
+      "space": {
+        "C": 151031332864,
+        "D": 323415425024,
+        "R": 52540678144,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191132,
+      "host": 801769638912,
+      "virtual": 97353563648
+    },
+    "commands": [
+      {
+        "argv": [
+          "dotnet",
+          "build",
+          "Projects.sln",
+          "--nologo",
+          "-v",
+          "q",
+          "--no-restore",
+          "-m:1",
+          "-p:UseSharedCompilation=false",
+          "-p:EmitCompilerGeneratedFiles=true"
+        ],
+        "cwd": "R:\\net7-163508-812988\\B\\fixture\\backend",
+        "seconds": 3.240756400045939,
+        "exit": 0,
+        "output": "C:\\Program Files\\dotnet\\sdk\\9.0.306\\Sdks\\Microsoft.NET.Sdk\\targets\\Microsoft.NET.EolTargetFrameworks.targets(32,5): warning NETSDK1138: 目标框架“net7.0”不受支持，将来不会收到安全更新。有关支持策略的详细信息，请参阅 https://aka.ms/dotnet-core-support。 [R:\\net7-163508-812988\\B\\fixture\\backend\\Api\\Api.csproj]\r\n\r\n\r\n\r\nC:\\Program Files\\dotnet\\sdk\\9.0.306\\Sdks\\Microsoft.NET.Sdk\\targets\\Microsoft.NET.EolTargetFrameworks.targets(32,5): warning NETSDK1138: 目标框架“net7.0”不受支持，将来不会收到安全更新。有关支持策略的详细信息，请参阅 https://aka.ms/dotnet-core-support。 [R:\\net7-163508-812988\\B\\fixture\\backend\\Api\\Api.csproj]\r\n    1 个警告\r\n    0 个错误\r\n\r\n已用时间 00:00:03.09\r\n",
+        "cpuMs": 390.625,
+        "peakWS": 134873088,
+        "read": 5952034,
+        "write": 1177357
+      },
+      {
+        "argv": [
+          "dotnet",
+          "R:\\net7-163508-812988\\B\\fixture\\backend\\Api\\bin\\Debug\\net7.0\\Api.dll"
+        ],
+        "cwd": "R:\\net7-163508-812988\\B\\fixture\\backend",
+        "seconds": 0.3092977000051178,
+        "exit": 0,
+        "output": "{\"marker\":\"api-seed\"}\r\n",
+        "cpuMs": 46.875,
+        "peakWS": 52326400,
+        "read": 61864,
+        "write": 23
+      }
+    ],
+    "result": {
+      "http": {
+        "marker": "api-seed"
+      },
+      "assets": {
+        "Domain": "R:\\net7-163508-812988\\B\\fixture\\backend\\Domain\\Domain.csproj",
+        "Api": "R:\\net7-163508-812988\\B\\fixture\\backend\\Api\\Api.csproj"
+      },
+      "seedPaths": [],
+      "deps": [
+        "Newtonsoft.Json/13.0.3"
+      ]
+    },
+    "seconds": 3.558961900009308,
+    "end": {
+      "ns": 1798101327507394600,
+      "space": {
+        "C": 151031246848,
+        "D": 323415420928,
+        "R": 52552015872,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191139,
+      "host": 801772891136,
+      "virtual": 97355468288
+    },
+    "settled": {
+      "ns": 1798101328090896700,
+      "space": {
+        "C": 151031246848,
+        "D": 323415420928,
+        "R": 52552560640,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191139,
+      "host": 801773227008,
+      "virtual": 97355755008
+    }
+  },
+  {
+    "stage": "B.incrementApi",
+    "start": {
+      "ns": 1798101328094653900,
+      "space": {
+        "C": 151031246848,
+        "D": 323415416832,
+        "R": 52552556544,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191139,
+      "host": 801773227008,
+      "virtual": 97355755008
+    },
+    "commands": [
+      {
+        "argv": [
+          "dotnet",
+          "build",
+          "Projects.sln",
+          "--nologo",
+          "-v",
+          "q",
+          "--no-restore",
+          "-m:1",
+          "-p:UseSharedCompilation=false",
+          "-p:EmitCompilerGeneratedFiles=true"
+        ],
+        "cwd": "R:\\net7-163508-812988\\B\\fixture\\backend",
+        "seconds": 1.79704929998843,
+        "exit": 0,
+        "output": "C:\\Program Files\\dotnet\\sdk\\9.0.306\\Sdks\\Microsoft.NET.Sdk\\targets\\Microsoft.NET.EolTargetFrameworks.targets(32,5): warning NETSDK1138: 目标框架“net7.0”不受支持，将来不会收到安全更新。有关支持策略的详细信息，请参阅 https://aka.ms/dotnet-core-support。 [R:\\net7-163508-812988\\B\\fixture\\backend\\Api\\Api.csproj]\r\n\r\n\r\n\r\nC:\\Program Files\\dotnet\\sdk\\9.0.306\\Sdks\\Microsoft.NET.Sdk\\targets\\Microsoft.NET.EolTargetFrameworks.targets(32,5): warning NETSDK1138: 目标框架“net7.0”不受支持，将来不会收到安全更新。有关支持策略的详细信息，请参阅 https://aka.ms/dotnet-core-support。 [R:\\net7-163508-812988\\B\\fixture\\backend\\Api\\Api.csproj]\r\n    1 个警告\r\n    0 个错误\r\n\r\n已用时间 00:00:01.65\r\n",
+        "cpuMs": 218.75,
+        "peakWS": 119164928,
+        "read": 3135647,
+        "write": 53865
+      },
+      {
+        "argv": [
+          "dotnet",
+          "R:\\net7-163508-812988\\B\\fixture\\backend\\Api\\bin\\Debug\\net7.0\\Api.dll"
+        ],
+        "cwd": "R:\\net7-163508-812988\\B\\fixture\\backend",
+        "seconds": 0.2795270999777131,
+        "exit": 0,
+        "output": "{\"marker\":\"api-B\"}\r\n",
+        "cpuMs": 62.5,
+        "peakWS": 52584448,
+        "read": 61864,
+        "write": 20
+      }
+    ],
+    "result": {
+      "http": {
+        "marker": "api-B"
+      },
+      "assets": {
+        "Domain": "R:\\net7-163508-812988\\B\\fixture\\backend\\Domain\\Domain.csproj",
+        "Api": "R:\\net7-163508-812988\\B\\fixture\\backend\\Api\\Api.csproj"
+      },
+      "seedPaths": [],
+      "deps": [
+        "Newtonsoft.Json/13.0.3"
+      ]
+    },
+    "seconds": 2.082083399989642,
+    "end": {
+      "ns": 1798101330179721200,
+      "space": {
+        "C": 151031115776,
+        "D": 323415416832,
+        "R": 52553248768,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191142,
+      "host": 801774504960,
+      "virtual": 97356500480
+    },
+    "settled": {
+      "ns": 1798101330532978100,
+      "space": {
+        "C": 151031246848,
+        "D": 323415416832,
+        "R": 52553330688,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191143,
+      "host": 801775254528,
+      "virtual": 97356799488
+    }
+  },
+  {
+    "stage": "C.create",
+    "start": {
+      "ns": 1798101330730053800,
+      "space": {
+        "C": 151031246848,
+        "D": 323415416832,
+        "R": 52553330688,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191143,
+      "host": 801775254528,
+      "virtual": 97356799488
+    },
+    "commands": [
+      {
+        "argv": [
+          "R:\\net7-163508-812988\\cli.exe",
+          "rw",
+          "R:\\net7-163508-812988\\A\\fixture\\backend\\Domain\\bin",
+          "R:\\net7-163508-812988\\C\\fixture\\backend\\Domain\\bin",
+          "8",
+          "R:\\net7-163508-812988\\cancel"
+        ],
+        "cwd": "R:\\net7-163508-812988\\C",
+        "seconds": 0.0073154999990947545,
+        "exit": 0,
+        "output": "{\"schema\":1,\"files\":3,\"written\":17062}\n",
+        "cpuMs": 0.0,
+        "peakWS": 3895296,
+        "read": 17062,
+        "write": 17101
+      },
+      {
+        "argv": [
+          "R:\\net7-163508-812988\\cli.exe",
+          "rw",
+          "R:\\net7-163508-812988\\A\\fixture\\backend\\Domain\\obj",
+          "R:\\net7-163508-812988\\C\\fixture\\backend\\Domain\\obj",
+          "8",
+          "R:\\net7-163508-812988\\cancel"
+        ],
+        "cwd": "R:\\net7-163508-812988\\C",
+        "seconds": 0.006288799981120974,
+        "exit": 0,
+        "output": "{\"schema\":1,\"files\":17,\"written\":39077}\n",
+        "cpuMs": 0.0,
+        "peakWS": 3641344,
+        "read": 39077,
+        "write": 39117
+      },
+      {
+        "argv": [
+          "R:\\net7-163508-812988\\cli.exe",
+          "rw",
+          "R:\\net7-163508-812988\\A\\fixture\\backend\\Api\\bin",
+          "R:\\net7-163508-812988\\C\\fixture\\backend\\Api\\bin",
+          "8",
+          "R:\\net7-163508-812988\\cancel"
+        ],
+        "cwd": "R:\\net7-163508-812988\\C",
+        "seconds": 0.006553499959409237,
+        "exit": 0,
+        "output": "{\"schema\":1,\"files\":9,\"written\":917791}\n",
+        "cpuMs": 0.0,
+        "peakWS": 4190208,
+        "read": 917791,
+        "write": 917831
+      },
+      {
+        "argv": [
+          "R:\\net7-163508-812988\\cli.exe",
+          "rw",
+          "R:\\net7-163508-812988\\A\\fixture\\backend\\Api\\obj",
+          "R:\\net7-163508-812988\\C\\fixture\\backend\\Api\\obj",
+          "8",
+          "R:\\net7-163508-812988\\cancel"
+        ],
+        "cwd": "R:\\net7-163508-812988\\C",
+        "seconds": 0.006396399985533208,
+        "exit": 0,
+        "output": "{\"schema\":1,\"files\":27,\"written\":219577}\n",
+        "cpuMs": 0.0,
+        "peakWS": 3821568,
+        "read": 219577,
+        "write": 219618
+      }
+    ],
+    "result": {
+      "backend\\Domain\\bin": {
+        "schema": 1,
+        "files": 3,
+        "written": 17062
+      },
+      "backend\\Domain\\obj": {
+        "schema": 1,
+        "files": 17,
+        "written": 39077
+      },
+      "backend\\Api\\bin": {
+        "schema": 1,
+        "files": 9,
+        "written": 917791
+      },
+      "backend\\Api\\obj": {
+        "schema": 1,
+        "files": 27,
+        "written": 219577
+      }
+    },
+    "seconds": 0.18514449999202043,
+    "end": {
+      "ns": 1798101330918113300,
+      "space": {
+        "C": 151031242752,
+        "D": 323415416832,
+        "R": 52528050176,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191146,
+      "host": 801776880640,
+      "virtual": 97358405120
+    },
+    "settled": {
+      "ns": 1798101331367386500,
+      "space": {
+        "C": 151031242752,
+        "D": 323415416832,
+        "R": 52527755264,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191159,
+      "host": 801783495680,
+      "virtual": 97365040640
+    }
+  },
+  {
+    "stage": "C.restore",
+    "start": {
+      "ns": 1798101331391608700,
+      "space": {
+        "C": 151031242752,
+        "D": 323415412736,
+        "R": 52527755264,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191159,
+      "host": 801783528448,
+      "virtual": 97365040640
+    },
+    "commands": [
+      {
+        "argv": [
+          "dotnet",
+          "restore",
+          "Projects.sln",
+          "--nologo",
+          "-v",
+          "q",
+          "-m:1",
+          "--source",
+          "R:\\net7-163508-812988\\feed",
+          "-p:NuGetAudit=false"
+        ],
+        "cwd": "R:\\net7-163508-812988\\C\\fixture\\backend",
+        "seconds": 0.7625708000268787,
+        "exit": 0,
+        "output": "C:\\Program Files\\dotnet\\sdk\\9.0.306\\Sdks\\Microsoft.NET.Sdk\\targets\\Microsoft.NET.EolTargetFrameworks.targets(32,5): warning NETSDK1138: 目标框架“net7.0”不受支持，将来不会收到安全更新。有关支持策略的详细信息，请参阅 https://aka.ms/dotnet-core-support。 [R:\\net7-163508-812988\\C\\fixture\\backend\\Api\\Api.csproj]\r\n",
+        "cpuMs": 140.625,
+        "peakWS": 106663936,
+        "read": 2236960,
+        "write": 17167
+      }
+    ],
+    "result": {
+      "Domain": "R:\\net7-163508-812988\\C\\fixture\\backend\\Domain\\Domain.csproj",
+      "Api": "R:\\net7-163508-812988\\C\\fixture\\backend\\Api\\Api.csproj"
+    },
+    "seconds": 0.7628678000182845,
+    "end": {
+      "ns": 1798101332157363000,
+      "space": {
+        "C": 151031242752,
+        "D": 323415412736,
+        "R": 52528279552,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191164,
+      "host": 801786014720,
+      "virtual": 97367125504
+    },
+    "settled": {
+      "ns": 1798101332674553300,
+      "space": {
+        "C": 151031308288,
+        "D": 323415412736,
+        "R": 52545351680,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191165,
+      "host": 801786215424,
+      "virtual": 97367272960
+    }
+  },
+  {
+    "stage": "C.api",
+    "start": {
+      "ns": 1798101332679636800,
+      "space": {
+        "C": 151031308288,
+        "D": 323415408640,
+        "R": 52545351680,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191165,
+      "host": 801786215424,
+      "virtual": 97367272960
+    },
+    "commands": [
+      {
+        "argv": [
+          "dotnet",
+          "build",
+          "Projects.sln",
+          "--nologo",
+          "-v",
+          "q",
+          "--no-restore",
+          "-m:1",
+          "-p:UseSharedCompilation=false",
+          "-p:EmitCompilerGeneratedFiles=true"
+        ],
+        "cwd": "R:\\net7-163508-812988\\C\\fixture\\backend",
+        "seconds": 3.41290840000147,
+        "exit": 0,
+        "output": "C:\\Program Files\\dotnet\\sdk\\9.0.306\\Sdks\\Microsoft.NET.Sdk\\targets\\Microsoft.NET.EolTargetFrameworks.targets(32,5): warning NETSDK1138: 目标框架“net7.0”不受支持，将来不会收到安全更新。有关支持策略的详细信息，请参阅 https://aka.ms/dotnet-core-support。 [R:\\net7-163508-812988\\C\\fixture\\backend\\Api\\Api.csproj]\r\n\r\n\r\n\r\nC:\\Program Files\\dotnet\\sdk\\9.0.306\\Sdks\\Microsoft.NET.Sdk\\targets\\Microsoft.NET.EolTargetFrameworks.targets(32,5): warning NETSDK1138: 目标框架“net7.0”不受支持，将来不会收到安全更新。有关支持策略的详细信息，请参阅 https://aka.ms/dotnet-core-support。 [R:\\net7-163508-812988\\C\\fixture\\backend\\Api\\Api.csproj]\r\n    1 个警告\r\n    0 个错误\r\n\r\n已用时间 00:00:03.25\r\n",
+        "cpuMs": 468.75,
+        "peakWS": 138334208,
+        "read": 5244943,
+        "write": 453072
+      },
+      {
+        "argv": [
+          "dotnet",
+          "R:\\net7-163508-812988\\C\\fixture\\backend\\Api\\bin\\Debug\\net7.0\\Api.dll"
+        ],
+        "cwd": "R:\\net7-163508-812988\\C\\fixture\\backend",
+        "seconds": 0.28071099997032434,
+        "exit": 0,
+        "output": "{\"marker\":\"api-seed\"}\r\n",
+        "cpuMs": 46.875,
+        "peakWS": 52207616,
+        "read": 61864,
+        "write": 23
+      }
+    ],
+    "result": {
+      "http": {
+        "marker": "api-seed"
+      },
+      "assets": {
+        "Domain": "R:\\net7-163508-812988\\C\\fixture\\backend\\Domain\\Domain.csproj",
+        "Api": "R:\\net7-163508-812988\\C\\fixture\\backend\\Api\\Api.csproj"
+      },
+      "seedPaths": [
+        "Domain\\obj\\Debug\\net7.0\\Domain.csproj.FileListAbsolute.txt",
+        "Api\\obj\\Debug\\net7.0\\Api.csproj.FileListAbsolute.txt"
+      ],
+      "deps": [
+        "Newtonsoft.Json/13.0.3"
+      ]
+    },
+    "seconds": 3.6989432999980636,
+    "end": {
+      "ns": 1798101336381334700,
+      "space": {
+        "C": 151029850112,
+        "D": 323415408640,
+        "R": 52544614400,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191176,
+      "host": 801792048128,
+      "virtual": 97368395264
+    },
+    "settled": {
+      "ns": 1798101336799746100,
+      "space": {
+        "C": 151029841920,
+        "D": 323415408640,
+        "R": 52544614400,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191177,
+      "host": 801792302080,
+      "virtual": 97368641024
+    }
+  },
+  {
+    "stage": "C.incrementApi",
+    "start": {
+      "ns": 1798101336803695100,
+      "space": {
+        "C": 151029841920,
+        "D": 323415404544,
+        "R": 52544610304,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191177,
+      "host": 801792302080,
+      "virtual": 97368641024
+    },
+    "commands": [
+      {
+        "argv": [
+          "dotnet",
+          "build",
+          "Projects.sln",
+          "--nologo",
+          "-v",
+          "q",
+          "--no-restore",
+          "-m:1",
+          "-p:UseSharedCompilation=false",
+          "-p:EmitCompilerGeneratedFiles=true"
+        ],
+        "cwd": "R:\\net7-163508-812988\\C\\fixture\\backend",
+        "seconds": 1.9038379999692552,
+        "exit": 0,
+        "output": "C:\\Program Files\\dotnet\\sdk\\9.0.306\\Sdks\\Microsoft.NET.Sdk\\targets\\Microsoft.NET.EolTargetFrameworks.targets(32,5): warning NETSDK1138: 目标框架“net7.0”不受支持，将来不会收到安全更新。有关支持策略的详细信息，请参阅 https://aka.ms/dotnet-core-support。 [R:\\net7-163508-812988\\C\\fixture\\backend\\Api\\Api.csproj]\r\n\r\n\r\n\r\nC:\\Program Files\\dotnet\\sdk\\9.0.306\\Sdks\\Microsoft.NET.Sdk\\targets\\Microsoft.NET.EolTargetFrameworks.targets(32,5): warning NETSDK1138: 目标框架“net7.0”不受支持，将来不会收到安全更新。有关支持策略的详细信息，请参阅 https://aka.ms/dotnet-core-support。 [R:\\net7-163508-812988\\C\\fixture\\backend\\Api\\Api.csproj]\r\n    1 个警告\r\n    0 个错误\r\n\r\n已用时间 00:00:01.75\r\n",
+        "cpuMs": 171.875,
+        "peakWS": 119386112,
+        "read": 3139246,
+        "write": 53865
+      },
+      {
+        "argv": [
+          "dotnet",
+          "R:\\net7-163508-812988\\C\\fixture\\backend\\Api\\bin\\Debug\\net7.0\\Api.dll"
+        ],
+        "cwd": "R:\\net7-163508-812988\\C\\fixture\\backend",
+        "seconds": 0.29087690002052113,
+        "exit": 0,
+        "output": "{\"marker\":\"api-C\"}\r\n",
+        "cpuMs": 31.25,
+        "peakWS": 52277248,
+        "read": 61864,
+        "write": 20
+      }
+    ],
+    "result": {
+      "http": {
+        "marker": "api-C"
+      },
+      "assets": {
+        "Domain": "R:\\net7-163508-812988\\C\\fixture\\backend\\Domain\\Domain.csproj",
+        "Api": "R:\\net7-163508-812988\\C\\fixture\\backend\\Api\\Api.csproj"
+      },
+      "seedPaths": [
+        "Domain\\obj\\Debug\\net7.0\\Domain.csproj.FileListAbsolute.txt",
+        "Api\\obj\\Debug\\net7.0\\Api.csproj.FileListAbsolute.txt"
+      ],
+      "deps": [
+        "Newtonsoft.Json/13.0.3"
+      ]
+    },
+    "seconds": 2.199788499972783,
+    "end": {
+      "ns": 1798101339006187700,
+      "space": {
+        "C": 151030992896,
+        "D": 323415404544,
+        "R": 52547276800,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191180,
+      "host": 801794292736,
+      "virtual": 97369615872
+    },
+    "settled": {
+      "ns": 1798101339359424700,
+      "space": {
+        "C": 151030992896,
+        "D": 323415404544,
+        "R": 52547276800,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191181,
+      "host": 801794337792,
+      "virtual": 97369648640
+    }
+  },
+  {
+    "stage": "D.create",
+    "start": {
+      "ns": 1798101339385401600,
+      "space": {
+        "C": 151030992896,
+        "D": 323415404544,
+        "R": 52547276800,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191181,
+      "host": 801794350080,
+      "virtual": 97369648640
+    },
+    "commands": [
+      {
+        "argv": [
+          "R:\\net7-163508-812988\\cli.exe",
+          "cow",
+          "R:\\net7-163508-812988\\A\\fixture\\backend\\Domain\\bin",
+          "R:\\net7-163508-812988\\D\\fixture\\backend\\Domain\\bin",
+          "8",
+          "R:\\net7-163508-812988\\cancel"
+        ],
+        "cwd": "R:\\net7-163508-812988\\D",
+        "seconds": 0.00841849995777011,
+        "exit": 0,
+        "output": "{\"schema\":1,\"files\":3,\"written\":4774}\n",
+        "cpuMs": 0.0,
+        "peakWS": 3592192,
+        "read": 4774,
+        "write": 4812
+      },
+      {
+        "argv": [
+          "R:\\net7-163508-812988\\cli.exe",
+          "cow",
+          "R:\\net7-163508-812988\\A\\fixture\\backend\\Domain\\obj",
+          "R:\\net7-163508-812988\\D\\fixture\\backend\\Domain\\obj",
+          "8",
+          "R:\\net7-163508-812988\\cancel"
+        ],
+        "cwd": "R:\\net7-163508-812988\\D",
+        "seconds": 0.007698300003539771,
+        "exit": 0,
+        "output": "{\"schema\":1,\"files\":17,\"written\":18597}\n",
+        "cpuMs": 0.0,
+        "peakWS": 3620864,
+        "read": 18597,
+        "write": 18637
+      },
+      {
+        "argv": [
+          "R:\\net7-163508-812988\\cli.exe",
+          "cow",
+          "R:\\net7-163508-812988\\A\\fixture\\backend\\Api\\bin",
+          "R:\\net7-163508-812988\\D\\fixture\\backend\\Api\\bin",
+          "8",
+          "R:\\net7-163508-812988\\cancel"
+        ],
+        "cwd": "R:\\net7-163508-812988\\D",
+        "seconds": 0.008262399991508573,
+        "exit": 0,
+        "output": "{\"schema\":1,\"files\":9,\"written\":12575}\n",
+        "cpuMs": 0.0,
+        "peakWS": 3612672,
+        "read": 12575,
+        "write": 12614
+      },
+      {
+        "argv": [
+          "R:\\net7-163508-812988\\cli.exe",
+          "cow",
+          "R:\\net7-163508-812988\\A\\fixture\\backend\\Api\\obj",
+          "R:\\net7-163508-812988\\D\\fixture\\backend\\Api\\obj",
+          "8",
+          "R:\\net7-163508-812988\\cancel"
+        ],
+        "cwd": "R:\\net7-163508-812988\\D",
+        "seconds": 0.008149000001139939,
+        "exit": 0,
+        "output": "{\"schema\":1,\"files\":27,\"written\":18873}\n",
+        "cpuMs": 0.0,
+        "peakWS": 3641344,
+        "read": 18873,
+        "write": 18913
+      }
+    ],
+    "result": {
+      "backend\\Domain\\bin": {
+        "schema": 1,
+        "files": 3,
+        "written": 4774
+      },
+      "backend\\Domain\\obj": {
+        "schema": 1,
+        "files": 17,
+        "written": 18597
+      },
+      "backend\\Api\\bin": {
+        "schema": 1,
+        "files": 9,
+        "written": 12575
+      },
+      "backend\\Api\\obj": {
+        "schema": 1,
+        "files": 27,
+        "written": 18873
+      }
+    },
+    "seconds": 0.22182670002803206,
+    "end": {
+      "ns": 1798101339610033300,
+      "space": {
+        "C": 151030931456,
+        "D": 323415400448,
+        "R": 52520300544,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191184,
+      "host": 801795931136,
+      "virtual": 97370979840
+    },
+    "settled": {
+      "ns": 1798101339963692200,
+      "space": {
+        "C": 151030927360,
+        "D": 323415400448,
+        "R": 52520300544,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191184,
+      "host": 801795980288,
+      "virtual": 97370979840
+    }
+  },
+  {
+    "stage": "D.restore",
+    "start": {
+      "ns": 1798101339984459400,
+      "space": {
+        "C": 151030927360,
+        "D": 323415396352,
+        "R": 52520300544,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191185,
+      "host": 801797073920,
+      "virtual": 97371692544
+    },
+    "commands": [
+      {
+        "argv": [
+          "dotnet",
+          "restore",
+          "Projects.sln",
+          "--nologo",
+          "-v",
+          "q",
+          "-m:1",
+          "--source",
+          "R:\\net7-163508-812988\\feed",
+          "-p:NuGetAudit=false"
+        ],
+        "cwd": "R:\\net7-163508-812988\\D\\fixture\\backend",
+        "seconds": 0.7836238999734633,
+        "exit": 0,
+        "output": "C:\\Program Files\\dotnet\\sdk\\9.0.306\\Sdks\\Microsoft.NET.Sdk\\targets\\Microsoft.NET.EolTargetFrameworks.targets(32,5): warning NETSDK1138: 目标框架“net7.0”不受支持，将来不会收到安全更新。有关支持策略的详细信息，请参阅 https://aka.ms/dotnet-core-support。 [R:\\net7-163508-812988\\D\\fixture\\backend\\Api\\Api.csproj]\r\n",
+        "cpuMs": 140.625,
+        "peakWS": 106676224,
+        "read": 2236960,
+        "write": 17167
+      }
+    ],
+    "result": {
+      "Domain": "R:\\net7-163508-812988\\D\\fixture\\backend\\Domain\\Domain.csproj",
+      "Api": "R:\\net7-163508-812988\\D\\fixture\\backend\\Api\\Api.csproj"
+    },
+    "seconds": 0.7839377999771386,
+    "end": {
+      "ns": 1798101340785534700,
+      "space": {
+        "C": 151030820864,
+        "D": 323415396352,
+        "R": 52529352704,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191202,
+      "host": 801805376512,
+      "virtual": 97379835392
+    },
+    "settled": {
+      "ns": 1798101341138699600,
+      "space": {
+        "C": 151030820864,
+        "D": 323415396352,
+        "R": 52529352704,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191202,
+      "host": 801805417472,
+      "virtual": 97379835392
+    }
+  },
+  {
+    "stage": "D.api",
+    "start": {
+      "ns": 1798101341180811500,
+      "space": {
+        "C": 151030820864,
+        "D": 323415392256,
+        "R": 52529352704,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191202,
+      "host": 801805417472,
+      "virtual": 97379835392
+    },
+    "commands": [
+      {
+        "argv": [
+          "dotnet",
+          "build",
+          "Projects.sln",
+          "--nologo",
+          "-v",
+          "q",
+          "--no-restore",
+          "-m:1",
+          "-p:UseSharedCompilation=false",
+          "-p:EmitCompilerGeneratedFiles=true"
+        ],
+        "cwd": "R:\\net7-163508-812988\\D\\fixture\\backend",
+        "seconds": 3.527254400018137,
+        "exit": 0,
+        "output": "C:\\Program Files\\dotnet\\sdk\\9.0.306\\Sdks\\Microsoft.NET.Sdk\\targets\\Microsoft.NET.EolTargetFrameworks.targets(32,5): warning NETSDK1138: 目标框架“net7.0”不受支持，将来不会收到安全更新。有关支持策略的详细信息，请参阅 https://aka.ms/dotnet-core-support。 [R:\\net7-163508-812988\\D\\fixture\\backend\\Api\\Api.csproj]\r\n\r\n\r\n\r\nC:\\Program Files\\dotnet\\sdk\\9.0.306\\Sdks\\Microsoft.NET.Sdk\\targets\\Microsoft.NET.EolTargetFrameworks.targets(32,5): warning NETSDK1138: 目标框架“net7.0”不受支持，将来不会收到安全更新。有关支持策略的详细信息，请参阅 https://aka.ms/dotnet-core-support。 [R:\\net7-163508-812988\\D\\fixture\\backend\\Api\\Api.csproj]\r\n    1 个警告\r\n    0 个错误\r\n\r\n已用时间 00:00:03.36\r\n",
+        "cpuMs": 437.5,
+        "peakWS": 138518528,
+        "read": 5244943,
+        "write": 453102
+      },
+      {
+        "argv": [
+          "dotnet",
+          "R:\\net7-163508-812988\\D\\fixture\\backend\\Api\\bin\\Debug\\net7.0\\Api.dll"
+        ],
+        "cwd": "R:\\net7-163508-812988\\D\\fixture\\backend",
+        "seconds": 0.28274619998410344,
+        "exit": 0,
+        "output": "{\"marker\":\"api-seed\"}\r\n",
+        "cpuMs": 125.0,
+        "peakWS": 52355072,
+        "read": 61864,
+        "write": 23
+      }
+    ],
+    "result": {
+      "http": {
+        "marker": "api-seed"
+      },
+      "assets": {
+        "Domain": "R:\\net7-163508-812988\\D\\fixture\\backend\\Domain\\Domain.csproj",
+        "Api": "R:\\net7-163508-812988\\D\\fixture\\backend\\Api\\Api.csproj"
+      },
+      "seedPaths": [
+        "Domain\\obj\\Debug\\net7.0\\Domain.csproj.FileListAbsolute.txt",
+        "Api\\obj\\Debug\\net7.0\\Api.csproj.FileListAbsolute.txt"
+      ],
+      "deps": [
+        "Newtonsoft.Json/13.0.3"
+      ]
+    },
+    "seconds": 3.815621099958662,
+    "end": {
+      "ns": 1798101344998779800,
+      "space": {
+        "C": 151030964224,
+        "D": 323415392256,
+        "R": 52529070080,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191214,
+      "host": 801811266560,
+      "virtual": 97381764608
+    },
+    "settled": {
+      "ns": 1798101345730113600,
+      "space": {
+        "C": 151030927360,
+        "D": 323415392256,
+        "R": 52529070080,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191214,
+      "host": 801811708928,
+      "virtual": 97381764608
+    }
+  },
+  {
+    "stage": "D.incrementApi",
+    "start": {
+      "ns": 1798101345734822900,
+      "space": {
+        "C": 151030927360,
+        "D": 323415388160,
+        "R": 52529065984,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191214,
+      "host": 801811708928,
+      "virtual": 97381764608
+    },
+    "commands": [
+      {
+        "argv": [
+          "dotnet",
+          "build",
+          "Projects.sln",
+          "--nologo",
+          "-v",
+          "q",
+          "--no-restore",
+          "-m:1",
+          "-p:UseSharedCompilation=false",
+          "-p:EmitCompilerGeneratedFiles=true"
+        ],
+        "cwd": "R:\\net7-163508-812988\\D\\fixture\\backend",
+        "seconds": 1.95993610000005,
+        "exit": 0,
+        "output": "C:\\Program Files\\dotnet\\sdk\\9.0.306\\Sdks\\Microsoft.NET.Sdk\\targets\\Microsoft.NET.EolTargetFrameworks.targets(32,5): warning NETSDK1138: 目标框架“net7.0”不受支持，将来不会收到安全更新。有关支持策略的详细信息，请参阅 https://aka.ms/dotnet-core-support。 [R:\\net7-163508-812988\\D\\fixture\\backend\\Api\\Api.csproj]\r\n\r\n\r\n\r\nC:\\Program Files\\dotnet\\sdk\\9.0.306\\Sdks\\Microsoft.NET.Sdk\\targets\\Microsoft.NET.EolTargetFrameworks.targets(32,5): warning NETSDK1138: 目标框架“net7.0”不受支持，将来不会收到安全更新。有关支持策略的详细信息，请参阅 https://aka.ms/dotnet-core-support。 [R:\\net7-163508-812988\\D\\fixture\\backend\\Api\\Api.csproj]\r\n    1 个警告\r\n    0 个错误\r\n\r\n已用时间 00:00:01.80\r\n",
+        "cpuMs": 203.125,
+        "peakWS": 119607296,
+        "read": 3139276,
+        "write": 53865
+      },
+      {
+        "argv": [
+          "dotnet",
+          "R:\\net7-163508-812988\\D\\fixture\\backend\\Api\\bin\\Debug\\net7.0\\Api.dll"
+        ],
+        "cwd": "R:\\net7-163508-812988\\D\\fixture\\backend",
+        "seconds": 0.3024260000092909,
+        "exit": 0,
+        "output": "{\"marker\":\"api-D\"}\r\n",
+        "cpuMs": 46.875,
+        "peakWS": 52224000,
+        "read": 61864,
+        "write": 20
+      }
+    ],
+    "result": {
+      "http": {
+        "marker": "api-D"
+      },
+      "assets": {
+        "Domain": "R:\\net7-163508-812988\\D\\fixture\\backend\\Domain\\Domain.csproj",
+        "Api": "R:\\net7-163508-812988\\D\\fixture\\backend\\Api\\Api.csproj"
+      },
+      "seedPaths": [
+        "Domain\\obj\\Debug\\net7.0\\Domain.csproj.FileListAbsolute.txt",
+        "Api\\obj\\Debug\\net7.0\\Api.csproj.FileListAbsolute.txt"
+      ],
+      "deps": [
+        "Newtonsoft.Json/13.0.3"
+      ]
+    },
+    "seconds": 2.267059599980712,
+    "end": {
+      "ns": 1798101348005854300,
+      "space": {
+        "C": 151030923264,
+        "D": 323415388160,
+        "R": 52538474496,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191219,
+      "host": 801814219776,
+      "virtual": 97383239168
+    },
+    "settled": {
+      "ns": 1798101348359047500,
+      "space": {
+        "C": 151030910976,
+        "D": 323415388160,
+        "R": 52538609664,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191220,
+      "host": 801814612992,
+      "virtual": 97383456256
+    }
+  },
+  {
+    "stage": "D.changeRestore",
+    "start": {
+      "ns": 1798101348369571000,
+      "space": {
+        "C": 151030910976,
+        "D": 323415388160,
+        "R": 52538589184,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191220,
+      "host": 801814617088,
+      "virtual": 97383460352
+    },
+    "commands": [
+      {
+        "argv": [
+          "dotnet",
+          "restore",
+          "Projects.sln",
+          "--nologo",
+          "-v",
+          "q",
+          "-m:1",
+          "--source",
+          "R:\\net7-163508-812988\\feed",
+          "-p:NuGetAudit=false"
+        ],
+        "cwd": "R:\\net7-163508-812988\\D\\fixture\\backend",
+        "seconds": 0.9649476999766193,
+        "exit": 0,
+        "output": "C:\\Program Files\\dotnet\\sdk\\9.0.306\\Sdks\\Microsoft.NET.Sdk\\targets\\Microsoft.NET.EolTargetFrameworks.targets(32,5): warning NETSDK1138: 目标框架“net7.0”不受支持，将来不会收到安全更新。有关支持策略的详细信息，请参阅 https://aka.ms/dotnet-core-support。 [R:\\net7-163508-812988\\D\\fixture\\backend\\Api\\Api.csproj]\r\n",
+        "cpuMs": 78.125,
+        "peakWS": 114909184,
+        "read": 14692861,
+        "write": 2502156
+      }
+    ],
+    "result": {
+      "Domain": "R:\\net7-163508-812988\\D\\fixture\\backend\\Domain\\Domain.csproj",
+      "Api": "R:\\net7-163508-812988\\D\\fixture\\backend\\Api\\Api.csproj"
+    },
+    "seconds": 0.9652693999814801,
+    "end": {
+      "ns": 1798101349337238500,
+      "space": {
+        "C": 151030845440,
+        "D": 323415388160,
+        "R": 52522840064,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191242,
+      "host": 801825840128,
+      "virtual": 97394503168
+    },
+    "settled": {
+      "ns": 1798101349690865600,
+      "space": {
+        "C": 151030755328,
+        "D": 323415388160,
+        "R": 52524847104,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191244,
+      "host": 801826946048,
+      "virtual": 97394961920
+    }
+  },
+  {
+    "stage": "D.changeBuild",
+    "start": {
+      "ns": 1798101349781091400,
+      "space": {
+        "C": 151030755328,
+        "D": 323415384064,
+        "R": 52524847104,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191244,
+      "host": 801826946048,
+      "virtual": 97394961920
+    },
+    "commands": [
+      {
+        "argv": [
+          "dotnet",
+          "build",
+          "Projects.sln",
+          "--nologo",
+          "-v",
+          "q",
+          "--no-restore",
+          "-m:1",
+          "-p:UseSharedCompilation=false",
+          "-p:EmitCompilerGeneratedFiles=true"
+        ],
+        "cwd": "R:\\net7-163508-812988\\D\\fixture\\backend",
+        "seconds": 3.415021600027103,
+        "exit": 0,
+        "output": "C:\\Program Files\\dotnet\\sdk\\9.0.306\\Sdks\\Microsoft.NET.Sdk\\targets\\Microsoft.NET.EolTargetFrameworks.targets(32,5): warning NETSDK1138: 目标框架“net7.0”不受支持，将来不会收到安全更新。有关支持策略的详细信息，请参阅 https://aka.ms/dotnet-core-support。 [R:\\net7-163508-812988\\D\\fixture\\backend\\Api\\Api.csproj]\r\n\r\n\r\n\r\nC:\\Program Files\\dotnet\\sdk\\9.0.306\\Sdks\\Microsoft.NET.Sdk\\targets\\Microsoft.NET.EolTargetFrameworks.targets(32,5): warning NETSDK1138: 目标框架“net7.0”不受支持，将来不会收到安全更新。有关支持策略的详细信息，请参阅 https://aka.ms/dotnet-core-support。 [R:\\net7-163508-812988\\D\\fixture\\backend\\Api\\Api.csproj]\r\n    1 个警告\r\n    0 个错误\r\n\r\n已用时间 00:00:03.25\r\n",
+        "cpuMs": 484.375,
+        "peakWS": 138100736,
+        "read": 5979118,
+        "write": 1166960
+      },
+      {
+        "argv": [
+          "dotnet",
+          "R:\\net7-163508-812988\\D\\fixture\\backend\\Api\\bin\\Debug\\net7.0\\Api.dll"
+        ],
+        "cwd": "R:\\net7-163508-812988\\D\\fixture\\backend",
+        "seconds": 0.30132259998936206,
+        "exit": 0,
+        "output": "{\"marker\":\"api-D\"}\r\n",
+        "cpuMs": 93.75,
+        "peakWS": 52240384,
+        "read": 61864,
+        "write": 20
+      }
+    ],
+    "result": {
+      "http": {
+        "marker": "api-D"
+      },
+      "assets": {
+        "Domain": "R:\\net7-163508-812988\\D\\fixture\\backend\\Domain\\Domain.csproj",
+        "Api": "R:\\net7-163508-812988\\D\\fixture\\backend\\Api\\Api.csproj"
+      },
+      "seedPaths": [
+        "Domain\\obj\\Debug\\net7.0\\Domain.csproj.FileListAbsolute.txt",
+        "Api\\obj\\Debug\\net7.0\\Api.csproj.FileListAbsolute.txt"
+      ],
+      "deps": [
+        "Newtonsoft.Json/13.0.4"
+      ]
+    },
+    "seconds": 3.721545399981551,
+    "end": {
+      "ns": 1798101353505562600,
+      "space": {
+        "C": 151030640640,
+        "D": 323415384064,
+        "R": 52522102784,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191257,
+      "host": 801833442304,
+      "virtual": 97398816256
+    },
+    "settled": {
+      "ns": 1798101353858819000,
+      "space": {
+        "C": 151030640640,
+        "D": 323415384064,
+        "R": 52522102784,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191257,
+      "host": 801833647104,
+      "virtual": 97398816256
+    }
+  },
+  {
+    "stage": "B.delete",
+    "start": {
+      "ns": 1798101353869318600,
+      "space": {
+        "C": 151030640640,
+        "D": 323415379968,
+        "R": 52522102784,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191257,
+      "host": 801833647104,
+      "virtual": 97398816256
+    },
+    "commands": [],
+    "result": "",
+    "seconds": 0.04734470002586022,
+    "end": {
+      "ns": 1798101353919574200,
+      "space": {
+        "C": 151030640640,
+        "D": 323415379968,
+        "R": 52501508096,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191262,
+      "host": 801835920384,
+      "virtual": 97401089536
+    },
+    "settled": {
+      "ns": 1798101354272578700,
+      "space": {
+        "C": 151030640640,
+        "D": 323415379968,
+        "R": 52501508096,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191263,
+      "host": 801836313600,
+      "virtual": 97401482752
+    }
+  },
+  {
+    "stage": "C.delete",
+    "start": {
+      "ns": 1798101354276656800,
+      "space": {
+        "C": 151030640640,
+        "D": 323415379968,
+        "R": 52501508096,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191263,
+      "host": 801836313600,
+      "virtual": 97401482752
+    },
+    "commands": [],
+    "result": "",
+    "seconds": 0.0468008000170812,
+    "end": {
+      "ns": 1798101354326154300,
+      "space": {
+        "C": 151030640640,
+        "D": 323415379968,
+        "R": 52481355776,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191267,
+      "host": 801838398464,
+      "virtual": 97403543040
+    },
+    "settled": {
+      "ns": 1798101354745361500,
+      "space": {
+        "C": 151030632448,
+        "D": 323415379968,
+        "R": 52481355776,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191267,
+      "host": 801838464000,
+      "virtual": 97403543040
+    }
+  },
+  {
+    "stage": "D.delete",
+    "start": {
+      "ns": 1798101354780506000,
+      "space": {
+        "C": 151030632448,
+        "D": 323415379968,
+        "R": 52481355776,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191267,
+      "host": 801838464000,
+      "virtual": 97403543040
+    },
+    "commands": [],
+    "result": "",
+    "seconds": 0.04885750001994893,
+    "end": {
+      "ns": 1798101354831686100,
+      "space": {
+        "C": 151030632448,
+        "D": 323415379968,
+        "R": 52463300608,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191271,
+      "host": 801840438272,
+      "virtual": 97405517312
+    },
+    "settled": {
+      "ns": 1798101355185835800,
+      "space": {
+        "C": 151030628352,
+        "D": 323415379968,
+        "R": 52463448064,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191274,
+      "host": 801842097152,
+      "virtual": 97405869568
+    }
+  },
+  {
+    "stage": "A.delete",
+    "start": {
+      "ns": 1798101355190348800,
+      "space": {
+        "C": 151030628352,
+        "D": 323415375872,
+        "R": 52463448064,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191274,
+      "host": 801842097152,
+      "virtual": 97405869568
+    },
+    "commands": [],
+    "result": "",
+    "seconds": 0.04973189998418093,
+    "end": {
+      "ns": 1798101355242973800,
+      "space": {
+        "C": 151030628352,
+        "D": 323415375872,
+        "R": 52461744128,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191278,
+      "host": 801844276224,
+      "virtual": 97408036352
+    },
+    "settled": {
+      "ns": 1798101355930071300,
+      "space": {
+        "C": 151030542336,
+        "D": 323415375872,
+        "R": 52461744128,
+        "hostSize": 97144274944
+      },
+      "dataUnitsWritten": 49191278,
+      "host": 801844284416,
+      "virtual": 97408036352
+    }
+  }
+]

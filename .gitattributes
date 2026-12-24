@@ -1,0 +1,5 @@
+*.rs text eol=lf
+*.toml text eol=lf
+Cargo.lock text eol=lf
+# 保留实验资产的原始字节，避免换行转换改变哈希。
+benchmarks/** -text !eol

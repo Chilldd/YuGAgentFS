@@ -1,0 +1,65 @@
+{
+  "base_native_core_build": {
+    "exit_code": 0,
+    "elapsed_s": 13.54,
+    "compiling_crates": 27,
+    "compiling_sample": [
+      "Compiling proc-macro2 v1.0.107",
+      "Compiling windows-link v0.2.1",
+      "Compiling unicode-ident v1.0.27",
+      "Compiling quote v1.0.47",
+      "Compiling serde_core v1.0.230",
+      "Compiling libc v0.2.191",
+      "Compiling zmij v1.0.23",
+      "Compiling getrandom v0.4.4"
+    ]
+  },
+  "scenarios": {
+    "3a_cross_branch": {
+      "exit_code": 0,
+      "elapsed_s": 9.32,
+      "compiling_crates": 1,
+      "v2_test_passed": true,
+      "git_clean": true
+    },
+    "3b_dep_feature_change": {
+      "exit_code": 0,
+      "elapsed_s": 5.03,
+      "compiling_crates": 2,
+      "compiling_sample": [
+        "Compiling serde_json v1.0.157",
+        "Compiling yug-git-core v0.1.0 (R:\\refs-poc\\suppl\\invalidation\\wt-3b-dep-change\\native\\core)"
+      ]
+    },
+    "3c_rustflags_change": {
+      "exit_code": 0,
+      "elapsed_s": 7.14,
+      "compiling_crates": 27,
+      "compiling_sample": [
+        "Compiling windows-link v0.2.1",
+        "Compiling proc-macro2 v1.0.107",
+        "Compiling unicode-ident v1.0.27",
+        "Compiling quote v1.0.47",
+        "Compiling serde_core v1.0.230",
+        "Compiling getrandom v0.4.4",
+        "Compiling libc v0.2.191",
+        "Compiling zmij v1.0.23"
+      ]
+    },
+    "3d_toolchain_197_to_196": {
+      "exit_code": 0,
+      "elapsed_s": 13.84,
+      "compiling_crates": 27,
+      "compiling_sample": [
+        "Compiling proc-macro2 v1.0.107",
+        "Compiling windows-link v0.2.1",
+        "Compiling unicode-ident v1.0.27",
+        "Compiling quote v1.0.47",
+        "Compiling serde_core v1.0.230",
+        "Compiling getrandom v0.4.4",
+        "Compiling libc v0.2.191",
+        "Compiling zmij v1.0.23"
+      ]
+    }
+  }
+}

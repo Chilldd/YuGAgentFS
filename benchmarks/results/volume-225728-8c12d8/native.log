@@ -1,0 +1,40 @@
+created D:\WorkSpace\YuG\yug-agents-fs\benchmarks\results\volume-225728-8c12d8\test.vhdx bytes=4194304
+Identifier=9E95040D-5622-4950-8C9B-EA9964BA3DDF
+creator pid=12064 id=9E95040D-5622-4950-8C9B-EA9964BA3DDF
+physical=2
+BusType=15
+Size=55834574848
+PartitionStyle=0
+Initialize rc=0 time=49.029ms
+BusType=15
+Size=55834574848
+PartitionStyle=2
+CreatePartition rc=0 time=49.9282ms
+new volume \\?\Volume{38fce257-f2e0-41c7-8e57-716d5432cda2}\
+Format rc=0 time=2.5460603s
+fs=ReFS flags=5fc436cf cluster=4096
+clone=1048576 tail=33 compare/write/delete OK
+mounts=["D:\\WorkSpace\\YuG\\yug-agents-fs\\benchmarks\\results\\volume-225728-8c12d8\\mount\\"]
+Identifier=4B44AD23-DACA-4E22-A38D-B1DB5AAF28EC
+existing image not overwritten
+Identifier=4B44AD23-DACA-4E22-A38D-B1DB5AAF28EC
+after creator exit pid=50072 id=9E95040D-5622-4950-8C9B-EA9964BA3DDF content OK
+mounts=["D:\\WorkSpace\\YuG\\yug-agents-fs\\benchmarks\\results\\volume-225728-8c12d8\\mount\\"]
+open file blocks volume lock: Error { code: HRESULT(0x80070005), message: "拒绝访问。" }
+flush lock dismount unmount detach OK
+unmounted: host directory empty
+Identifier=4B44AD23-DACA-4E22-A38D-B1DB5AAF28EC
+mounts=["D:\\WorkSpace\\YuG\\yug-agents-fs\\benchmarks\\results\\volume-225728-8c12d8\\mount\\"]
+reattached content OK 1
+flush lock dismount unmount detach OK
+unmounted: host directory empty
+Identifier=4B44AD23-DACA-4E22-A38D-B1DB5AAF28EC
+mounts=["D:\\WorkSpace\\YuG\\yug-agents-fs\\benchmarks\\results\\volume-225728-8c12d8\\mount\\"]
+reattached content OK 2
+flush lock dismount unmount detach OK
+unmounted: host directory empty
+Identifier=4B44AD23-DACA-4E22-A38D-B1DB5AAF28EC
+mounts=["D:\\WorkSpace\\YuG\\yug-agents-fs\\benchmarks\\results\\volume-225728-8c12d8\\mount\\"]
+reattached content OK 3
+flush lock dismount unmount detach OK
+host length=541065216

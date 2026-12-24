@@ -1,0 +1,29 @@
+{
+  "local-ui": {
+    "path": "R:\\pnpm-163430-79ed52\\A\\fixture\\packages\\libs\\ui",
+    "symlink": false,
+    "junction": true,
+    "tag": 2684354563,
+    "links": 1,
+    "storeMatches": [
+      "v10\\projects\\bc60a5ea9dc0c37509295206bd6bba7b\\node_modules\\.pnpm\\node_modules\\local-ui\\index.js",
+      "v10\\projects\\bc60a5ea9dc0c37509295206bd6bba7b\\node_modules\\.pnpm\\node_modules\\site\\node_modules\\local-ui\\index.js",
+      "v10\\projects\\bc60a5ea9dc0c37509295206bd6bba7b\\libs\\ui\\index.js",
+      "v10\\projects\\bc60a5ea9dc0c37509295206bd6bba7b\\apps\\site\\node_modules\\local-ui\\index.js"
+    ]
+  },
+  "local-data": {
+    "path": "R:\\pnpm-163430-79ed52\\A\\fixture\\packages\\node_modules\\.pnpm\\local-data@file+apps+site+data.tgz\\node_modules\\local-data",
+    "symlink": false,
+    "junction": true,
+    "tag": 2684354563,
+    "links": 2,
+    "storeMatches": [
+      "v10\\projects\\bc60a5ea9dc0c37509295206bd6bba7b\\node_modules\\.pnpm\\node_modules\\local-data\\index.js",
+      "v10\\projects\\bc60a5ea9dc0c37509295206bd6bba7b\\node_modules\\.pnpm\\node_modules\\site\\node_modules\\local-data\\index.js",
+      "v10\\projects\\bc60a5ea9dc0c37509295206bd6bba7b\\node_modules\\.pnpm\\local-data@file+apps+site+data.tgz\\node_modules\\local-data\\index.js",
+      "v10\\projects\\bc60a5ea9dc0c37509295206bd6bba7b\\apps\\site\\node_modules\\local-data\\index.js",
+      "v10\\files\\8e\\590a077797090b44c4c8b0127248eb4f1b1751471e12b855a0ee777159fe9d02c82c373751395c251829b7b9a97595e4311df78c37119991a25c9f0940d843"
+    ]
+  }
+}

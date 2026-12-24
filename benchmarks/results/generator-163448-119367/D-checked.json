@@ -1,0 +1,30 @@
+{
+  "backend\\Domain\\bin": {
+    "files": 3,
+    "logical": 29394,
+    "withExtents": 2,
+    "cloned": 24576,
+    "written": 4818
+  },
+  "backend\\Domain\\obj": {
+    "files": 22,
+    "logical": 66449,
+    "withExtents": 5,
+    "cloned": 36864,
+    "written": 29585
+  },
+  "backend\\Api\\bin": {
+    "files": 9,
+    "logical": 924371,
+    "withExtents": 6,
+    "cloned": 913408,
+    "written": 10963
+  },
+  "backend\\Api\\obj": {
+    "files": 27,
+    "logical": 214278,
+    "withExtents": 7,
+    "cloned": 196608,
+    "written": 17670
+  }
+}

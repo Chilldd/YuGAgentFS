@@ -1,0 +1,68 @@
+{
+  "before": {
+    "C": 151057580032,
+    "D": 323553628160,
+    "R": 51316645888,
+    "hostSize": 97110720512
+  },
+  ".nsh": {
+    "fs": "ReFS",
+    "cluster_size": 4096,
+    "supports_block_refcounting": true,
+    "threads": 8,
+    "dirs": 21,
+    "total_files": 63,
+    "cloned_files": 62,
+    "empty_files": 1,
+    "fallback_files": 0,
+    "failed_files": 0,
+    "skipped_reparse": 0,
+    "logical_bytes": 6152516,
+    "fallback_bytes": 0,
+    "elapsed_ms": 8.56,
+    "fallback_error_codes": {},
+    "fail_samples": []
+  },
+  "target": {
+    "fs": "ReFS",
+    "cluster_size": 4096,
+    "supports_block_refcounting": true,
+    "threads": 8,
+    "dirs": 337,
+    "total_files": 1806,
+    "cloned_files": 1777,
+    "empty_files": 29,
+    "fallback_files": 0,
+    "failed_files": 0,
+    "skipped_reparse": 0,
+    "logical_bytes": 913777396,
+    "fallback_bytes": 0,
+    "elapsed_ms": 201.56,
+    "fallback_error_codes": {},
+    "fail_samples": []
+  },
+  "created": {
+    "C": 151057580032,
+    "D": 323553628160,
+    "R": 51203481600,
+    "hostSize": 97110720512
+  },
+  "create": 0.32170150004094467,
+  "exit": 0,
+  "seconds": 7.007992499973625,
+  "pid": 15248,
+  "after": {
+    "C": 151055368192,
+    "D": 323553624064,
+    "R": 51269947392,
+    "hostSize": 97110720512
+  },
+  "watch": 0,
+  "sizes": {
+    ".nsh": 6152743,
+    "target": 954843763,
+    "ext\\yug-git-native\\target": 0,
+    "native/core/target": 0
+  },
+  "status": ""
+}

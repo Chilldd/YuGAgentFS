@@ -1,0 +1,39 @@
+created D:\WorkSpace\YuG\yug-agents-fs\benchmarks\results\volume-225630-6e94dd\test.vhdx bytes=4194304
+Identifier=611A7DEA-4D2D-4D64-86A6-050E6BB3AC15
+creator pid=41612 id=611A7DEA-4D2D-4D64-86A6-050E6BB3AC15
+physical=2
+BusType=15
+Size=55834574848
+PartitionStyle=0
+Initialize rc=0 time=54.5009ms
+BusType=15
+Size=55834574848
+PartitionStyle=2
+CreatePartition rc=0 time=37.5916ms
+new volume \\?\Volume{a296ba74-e173-4cf2-aea1-de0e4755c5d8}\
+Format rc=0 time=2.5764877s
+fs=ReFS flags=5fc436cf cluster=4096
+clone=1048576 tail=33 compare/write/delete OK
+mounts=["D:\\WorkSpace\\YuG\\yug-agents-fs\\benchmarks\\results\\volume-225630-6e94dd\\mount\\"]
+Identifier=3AC16C9F-2CDA-41C9-86DA-6BA58C02473E
+existing image not overwritten
+Identifier=3AC16C9F-2CDA-41C9-86DA-6BA58C02473E
+after creator exit pid=43160 id=611A7DEA-4D2D-4D64-86A6-050E6BB3AC15 content OK
+mounts=["D:\\WorkSpace\\YuG\\yug-agents-fs\\benchmarks\\results\\volume-225630-6e94dd\\mount\\"]
+flush lock dismount unmount detach OK
+unmounted: host directory empty
+Identifier=3AC16C9F-2CDA-41C9-86DA-6BA58C02473E
+mounts=["D:\\WorkSpace\\YuG\\yug-agents-fs\\benchmarks\\results\\volume-225630-6e94dd\\mount\\"]
+reattached content OK 1
+flush lock dismount unmount detach OK
+unmounted: host directory empty
+Identifier=3AC16C9F-2CDA-41C9-86DA-6BA58C02473E
+mounts=["D:\\WorkSpace\\YuG\\yug-agents-fs\\benchmarks\\results\\volume-225630-6e94dd\\mount\\"]
+reattached content OK 2
+flush lock dismount unmount detach OK
+unmounted: host directory empty
+Identifier=3AC16C9F-2CDA-41C9-86DA-6BA58C02473E
+mounts=["D:\\WorkSpace\\YuG\\yug-agents-fs\\benchmarks\\results\\volume-225630-6e94dd\\mount\\"]
+reattached content OK 3
+flush lock dismount unmount detach OK
+host length=507510784

@@ -1,0 +1,10 @@
+created D:\WorkSpace\YuG\yug-agents-fs\benchmarks\results\volume-225406-e6d321\test.vhdx bytes=4194304
+physical=2
+BusType=15
+
+thread 'main' (27008) panicked at main.rs:47:52:
+assertion `left == right` failed
+  left: "15"
+ right: "14"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+detach WIN32_ERROR(0)

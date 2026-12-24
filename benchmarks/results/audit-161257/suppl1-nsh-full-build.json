@@ -1,0 +1,132 @@
+{
+  "steps": {
+    "base_first_build": {
+      "label": "base_first_build",
+      "exit_code": 0,
+      "elapsed_s": 12.84,
+      "compiling_crates": 0,
+      "compiling_sample": [],
+      "r_disk_delta_mb": 0.83,
+      "vhdx_delta_mb": 64.0,
+      "r_free_after_gb": 51.45,
+      "d_free_after_gb": 318.9,
+      "peak_system_mem_gb": 13.71,
+      "tail_lines": [
+        "✓ Built the Rust crate yug-git-native (10.6s)",
+        "✓ Built App.tsx into .nsh\\out (625.4 KB js, 2.4 MB bytecode, 187ms)"
+      ]
+    },
+    "base_noop_rebuild": {
+      "label": "base_noop_rebuild",
+      "exit_code": 0,
+      "elapsed_s": 1.2,
+      "compiling_crates": 0,
+      "compiling_sample": [],
+      "r_disk_delta_mb": 3.49,
+      "vhdx_delta_mb": 0.0,
+      "r_free_after_gb": 51.47,
+      "d_free_after_gb": 318.9,
+      "peak_system_mem_gb": 12.99,
+      "tail_lines": [
+        "✓ Built App.tsx into .nsh\\out (625.4 KB js, 2.4 MB bytecode, 138ms)"
+      ]
+    },
+    "lw_create": {
+      "total_ms": 4480.96,
+      "r_disk_delta_mb": 436.94,
+      "vhdx_delta_mb": 192.0,
+      "whitelist_stats": {
+        ".nsh": {
+          "files": 12376,
+          "cloned": 12211,
+          "fallback": 0,
+          "logical_gb": 12.19,
+          "elapsed_ms": 1382.28
+        },
+        "target": {
+          "files": 26466,
+          "cloned": 26138,
+          "fallback": 0,
+          "logical_gb": 22.07,
+          "elapsed_ms": 2489.36
+        },
+        "ext\\yug-git-native\\target": {
+          "files": 5214,
+          "cloned": 5157,
+          "fallback": 0,
+          "logical_gb": 3.51,
+          "elapsed_ms": 438.05
+        },
+        "native\\core\\target": {
+          "files": 30,
+          "cloned": 20,
+          "fallback": 0,
+          "logical_gb": 0.02,
+          "elapsed_ms": 3.44
+        }
+      }
+    },
+    "lw_first_build": {
+      "label": "lw_first_build",
+      "exit_code": 0,
+      "elapsed_s": 8.51,
+      "compiling_crates": 0,
+      "compiling_sample": [],
+      "r_disk_delta_mb": 20.39,
+      "vhdx_delta_mb": 192.0,
+      "r_free_after_gb": 51.04,
+      "d_free_after_gb": 318.53,
+      "peak_system_mem_gb": 13.59,
+      "tail_lines": [
+        "✓ Built the Rust crate yug-git-native (7.1s)",
+        "✓ Built App.tsx into .nsh\\out (625.4 KB js, 2.4 MB bytecode, 145ms)"
+      ]
+    },
+    "lw_noop_rebuild": {
+      "label": "lw_noop_rebuild",
+      "exit_code": 0,
+      "elapsed_s": 1.2,
+      "compiling_crates": 0,
+      "compiling_sample": [],
+      "r_disk_delta_mb": -4.26,
+      "vhdx_delta_mb": 0.0,
+      "r_free_after_gb": 51.13,
+      "d_free_after_gb": 318.53,
+      "peak_system_mem_gb": 13.11,
+      "tail_lines": [
+        "✓ Built App.tsx into .nsh\\out (625.4 KB js, 2.4 MB bytecode, 135ms)"
+      ]
+    },
+    "lw_tsx_incremental": {
+      "label": "lw_tsx_incremental",
+      "exit_code": 0,
+      "elapsed_s": 1.18,
+      "compiling_crates": 0,
+      "compiling_sample": [],
+      "r_disk_delta_mb": -0.88,
+      "vhdx_delta_mb": 0.0,
+      "r_free_after_gb": 51.13,
+      "d_free_after_gb": 318.53,
+      "peak_system_mem_gb": 13.11,
+      "tail_lines": [
+        "✓ Built App.tsx into .nsh\\out (625.4 KB js, 2.4 MB bytecode, 137ms)"
+      ]
+    },
+    "lw_rust_incremental": {
+      "label": "lw_rust_incremental",
+      "exit_code": 0,
+      "elapsed_s": 7.21,
+      "compiling_crates": 0,
+      "compiling_sample": [],
+      "r_disk_delta_mb": 24.7,
+      "vhdx_delta_mb": 64.0,
+      "r_free_after_gb": 51.1,
+      "d_free_after_gb": 318.47,
+      "peak_system_mem_gb": 13.39,
+      "tail_lines": [
+        "✓ Built the Rust crate yug-git-native (5.8s)",
+        "✓ Built App.tsx into .nsh\\out (625.4 KB js, 2.4 MB bytecode, 167ms)"
+      ]
+    }
+  }
+}
