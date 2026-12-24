@@ -55,7 +55,7 @@ pub fn top(p: &Path) -> Result<PathBuf> {
     let _guard = Chain::open(&local(p)?)?;
     local(Path::new(&git(p, &["rev-parse", "--show-toplevel"])?))
 }
-fn resolve(repo: &Path, r: &str) -> Result<String> {
+pub(crate) fn resolve(repo: &Path, r: &str) -> Result<String> {
     git(
         repo,
         &[
@@ -66,9 +66,17 @@ fn resolve(repo: &Path, r: &str) -> Result<String> {
         ],
     )
 }
+pub(crate) fn validate_branch_name(repo: &Path, b: &str) -> Result<()> {
+    if b.is_empty() || b.starts_with('-') || b.contains("@{") {
+        return Err(invalid("分支名无效"));
+    }
+    git(repo, &["check-ref-format", &format!("refs/heads/{b}")])
+        .map_err(|_| invalid("分支名无效"))?;
+    Ok(())
+}
 // status 在时间戳变化时也可能启动 clean/process。预检按原始内容保守判断，
 // 不进入子模块执行其自己的过滤器。正式检出和检出后的校验保留 Git 转换。
-fn preflight_dirty(repo: &Path) -> Result<bool> {
+pub(crate) fn preflight_dirty(repo: &Path) -> Result<bool> {
     let names = git(repo, &["config", "--null", "--name-only", "--list"])?;
     let mut cmd = command(repo);
     let mut drivers = std::collections::BTreeSet::new();
@@ -102,20 +110,16 @@ fn dirty(repo: &Path) -> Result<bool> {
     )?
     .is_empty())
 }
-pub struct Repo {
+pub(crate) struct RepoRef {
     pub path: PathBuf,
     pub main: PathBuf,
     pub common: PathBuf,
     pub key: String,
-    pub oid: String,
-    pub files: Vec<String>,
-    pub special: Vec<String>,
-    pub dirty: bool,
-    _pins: Vec<Chain>,
+    pub _pins: Vec<Chain>,
 }
-impl Repo {
-    pub fn load(opts: &Options) -> Result<Self> {
-        let path = top(&opts.repo)?;
+impl RepoRef {
+    pub fn load(repo: &Path) -> Result<Self> {
+        let path = top(repo)?;
         let common = local(Path::new(&git(
             &path,
             &["rev-parse", "--path-format=absolute", "--git-common-dir"],
@@ -138,29 +142,153 @@ impl Repo {
             &digest(&format!("{:?}", id(pins[1].last())?))[..12]
         );
         name(&key)?;
+        Ok(Self {
+            path,
+            main,
+            common,
+            key,
+            _pins: pins,
+        })
+    }
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct WorktreeEntry {
+    pub path: PathBuf,
+    pub head: Option<String>,
+    pub branch: Option<String>,
+    pub detached: bool,
+    pub bare: bool,
+    pub locked: bool,
+    pub lock_reason: Option<String>,
+    pub prunable: bool,
+    pub prune_reason: Option<String>,
+}
+pub(crate) fn list_worktrees(repo: &Path) -> Result<Vec<WorktreeEntry>> {
+    let raw = git(repo, &["worktree", "list", "--porcelain", "-z"])?;
+    Ok(parse_worktree_porcelain(&raw))
+}
+fn parse_worktree_porcelain(raw: &str) -> Vec<WorktreeEntry> {
+    let mut entries = vec![];
+    let mut current: Option<WorktreeEntry> = None;
+    for token in raw.split('\0') {
+        if token.is_empty() {
+            if let Some(entry) = current.take() {
+                entries.push(entry);
+            }
+            continue;
+        }
+        if let Some(p) = token.strip_prefix("worktree ") {
+            if let Some(entry) = current.take() {
+                entries.push(entry);
+            }
+            let path = local(Path::new(p)).unwrap_or_else(|_| PathBuf::from(p));
+            current = Some(WorktreeEntry {
+                path,
+                ..WorktreeEntry::default()
+            });
+            continue;
+        }
+        let Some(entry) = current.as_mut() else {
+            continue;
+        };
+        if let Some(oid) = token.strip_prefix("HEAD ") {
+            entry.head = Some(oid.to_owned());
+        } else if let Some(b) = token.strip_prefix("branch ") {
+            entry.branch = Some(b.strip_prefix("refs/heads/").unwrap_or(b).to_owned());
+        } else if token == "detached" {
+            entry.detached = true;
+        } else if token == "bare" {
+            entry.bare = true;
+        } else if token == "locked" {
+            entry.locked = true;
+        } else if let Some(reason) = token.strip_prefix("locked ") {
+            entry.locked = true;
+            entry.lock_reason = Some(reason.to_owned());
+        } else if token == "prunable" {
+            entry.prunable = true;
+        } else if let Some(reason) = token.strip_prefix("prunable ") {
+            entry.prunable = true;
+            entry.prune_reason = Some(reason.to_owned());
+        }
+    }
+    if let Some(entry) = current {
+        entries.push(entry);
+    }
+    entries
+}
+pub(crate) fn worktree_remove(main: &Path, dst: &Path, force_locked: bool) -> Result<()> {
+    let target = dst.to_str().ok_or_else(|| unsafe_path("路径编码异常"))?;
+    let mut args = vec!["worktree", "remove", "--force"];
+    if force_locked {
+        args.push("--force");
+    }
+    args.extend(["--", target]);
+    git(main, &args)?;
+    Ok(())
+}
+pub(crate) fn worktree_prune(main: &Path) -> Result<()> {
+    git(main, &["worktree", "prune", "--expire", "now"])?;
+    Ok(())
+}
+pub(crate) fn branch_head(main: &Path, branch: &str) -> Result<Option<String>> {
+    validate_branch_name(main, branch)?;
+    let refs = git(
+        main,
+        &[
+            "for-each-ref",
+            "--format=%(refname)\t%(objectname)",
+            "refs/heads",
+        ],
+    )?;
+    let full = format!("refs/heads/{branch}");
+    for line in refs.lines() {
+        if let Some((name, oid)) = line.split_once('\t')
+            && name.eq_ignore_ascii_case(&full)
+        {
+            return Ok(Some(oid.to_owned()));
+        }
+    }
+    Ok(None)
+}
+pub(crate) fn delete_branch(main: &Path, branch: &str, force: bool) -> Result<()> {
+    validate_branch_name(main, branch)?;
+    let flag = if force { "-D" } else { "-d" };
+    git(main, &["branch", flag, "--", branch])?;
+    Ok(())
+}
+pub struct Repo {
+    pub path: PathBuf,
+    pub main: PathBuf,
+    pub common: PathBuf,
+    pub key: String,
+    pub oid: String,
+    pub files: Vec<String>,
+    pub special: Vec<String>,
+    pub dirty: bool,
+    _pins: Vec<Chain>,
+}
+impl Repo {
+    pub fn load(opts: &Options) -> Result<Self> {
+        let info = RepoRef::load(&opts.repo)?;
+        let path = info.path;
+        let main = info.main;
+        let common = info.common;
+        let key = info.key;
+        let pins = info._pins;
         if opts.branch.is_some() && opts.new_branch.is_some() {
             return Err(invalid("不能同时使用已有和新建分支"));
         }
         if let Some(b) = opts.branch.as_ref().or(opts.new_branch.as_ref()) {
-            if b.starts_with('-') || b.contains("@{") {
-                return Err(invalid("分支名无效"));
-            }
-            git(&path, &["check-ref-format", &format!("refs/heads/{b}")])
-                .map_err(|_| invalid("分支名无效"))?;
-            let refs = git(
-                &path,
-                &["for-each-ref", "--format=%(refname)", "refs/heads"],
-            )?;
-            let exists = refs
-                .lines()
-                .any(|r| r.eq_ignore_ascii_case(&format!("refs/heads/{b}")));
+            validate_branch_name(&path, b)?;
+            let exists = branch_head(&path, b)?.is_some();
             if exists != opts.branch.is_some() {
                 return Err(failure("已有分支不存在或新分支名称已被使用"));
             }
-            if git(&path, &["worktree", "list", "--porcelain", "-z"])?
-                .split('\0')
-                .any(|line| line == format!("branch refs/heads/{b}"))
-            {
+            if list_worktrees(&path)?.iter().any(|w| {
+                w.branch
+                    .as_deref()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(b))
+            }) {
                 return Err(Error::new("BRANCH_IN_USE", "git", "分支已被其他工作树占用"));
             }
         }

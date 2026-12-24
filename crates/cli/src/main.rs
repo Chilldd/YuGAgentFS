@@ -16,7 +16,7 @@ fn invalid() -> Error {
     Error::new(
         "INVALID_ARGUMENT",
         "arguments",
-        "用法：yugfs doctor [源 目标] | clone 源 目标 [--mode clone|clone-only|copy|auto] [--threads N] [--dry-run] | volume list|info ID|mount ID|create 路径 --size 52GB。均支持 --json",
+        "用法：yugfs init [--repo 路径] [--root 目录] | workspace create|list|info|remove|recover ... | doctor [源 目标] | clone 源 目标 [--mode clone|clone-only|copy|auto] [--threads N] [--dry-run] | volume list|info ID|mount ID|create 路径 --size 52GB。均支持 --json",
     )
 }
 fn cancellation() -> Result<CancelToken> {
@@ -33,6 +33,18 @@ fn execute(args: &[String]) -> Result<Value> {
         [cmd, opts @ ..] if cmd == "init" => workspace_cli::init(opts),
         [cmd, sub, opts @ ..] if cmd == "workspace" && sub == "create" => {
             workspace_cli::create(&engine, opts)
+        }
+        [cmd, sub, opts @ ..] if cmd == "workspace" && sub == "list" => {
+            workspace_cli::list(&engine, opts)
+        }
+        [cmd, sub, opts @ ..] if cmd == "workspace" && sub == "info" => {
+            workspace_cli::info(&engine, opts)
+        }
+        [cmd, sub, opts @ ..] if cmd == "workspace" && sub == "remove" => {
+            workspace_cli::remove(&engine, opts)
+        }
+        [cmd, sub, opts @ ..] if cmd == "workspace" && sub == "recover" => {
+            workspace_cli::recover(&engine, opts)
         }
         [cmd, op] if cmd == "volume" && op == "list" => Ok(json!(volume::list()?)),
         [cmd, op, id] if cmd == "volume" && op == "info" => Ok(json!(volume::info(id)?)),
@@ -129,9 +141,8 @@ fn main() -> std::process::ExitCode {
         }
     };
     let warnings = data
-        .get("workspace")
-        .unwrap_or(&data)
         .get("warnings")
+        .or_else(|| data.get("workspace").and_then(|w| w.get("warnings")))
         .cloned()
         .unwrap_or_else(|| json!([]));
     if json_mode {
@@ -150,8 +161,16 @@ fn main() -> std::process::ExitCode {
     exit.into()
 }
 fn show(cmd: &str, v: &Value) {
-    if matches!(cmd, "init" | "workspace create") {
-        return workspace_cli::show(v);
+    if matches!(
+        cmd,
+        "init"
+            | "workspace create"
+            | "workspace list"
+            | "workspace info"
+            | "workspace remove"
+            | "workspace recover"
+    ) {
+        return workspace_cli::show(cmd, v);
     }
     fn volume(v: &Value) {
         println!(

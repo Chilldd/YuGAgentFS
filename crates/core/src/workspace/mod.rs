@@ -1,8 +1,15 @@
 //! 同卷工作空间。创建失败时保留已登记的现场，不按路径递归删除。
 mod git;
+mod lifecycle;
 mod profiles;
 use crate::{storage::platform::*, *};
 use git::Repo;
+pub use lifecycle::{
+    InfoOptions, ListOptions, RecordError, RecordState, RecoverItem, RecoverOptions, RecoverReport,
+    RemoveOptions, RemoveResult, WorkspaceInfo, WorkspaceList, WorkspaceStatus, info, list,
+    recover, remove,
+};
+use lifecycle::{WorkspaceLock, WorkspaceRecord, now_ms, save_record};
 pub use profiles::{Action, Project, Transfer};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -12,7 +19,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Clone, Copy, Default, Debug, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum Mode {
     #[default]
@@ -301,7 +308,7 @@ fn register_root(parent: &File, path: &Path, registry: &File, key: &str) -> Resu
             id: identity.clone(),
         };
         if let Err(mut e) = write(&mut temp, &record).and_then(|_| publish(&temp, registry, key)) {
-            if let Err(cleanup) = remove(&temp) {
+            if let Err(cleanup) = crate::storage::platform::remove(&temp) {
                 e.message.push_str(&format!("，临时登记清理失败 {cleanup}"));
             }
             return Err(e);
@@ -309,7 +316,7 @@ fn register_root(parent: &File, path: &Path, registry: &File, key: &str) -> Resu
         Ok(identity)
     })();
     result.map_err(|mut e| {
-        if let Err(cleanup) = remove(&root) {
+        if let Err(cleanup) = crate::storage::platform::remove(&root) {
             e.message.push_str(&format!("，管理根清理失败 {cleanup}"));
         }
         e.at(path)
@@ -390,6 +397,18 @@ impl Engine {
     pub fn create_workspace(&self, opts: &Options) -> Result<Workspace> {
         self.workspace(opts, true)
     }
+    pub fn list_workspaces(&self, opts: &ListOptions) -> Result<WorkspaceList> {
+        list(opts)
+    }
+    pub fn workspace_info(&self, opts: &InfoOptions) -> Result<WorkspaceInfo> {
+        info(opts)
+    }
+    pub fn remove_workspace(&self, opts: &RemoveOptions) -> Result<RemoveResult> {
+        remove(opts)
+    }
+    pub fn recover_workspaces(&self, opts: &RecoverOptions) -> Result<RecoverReport> {
+        recover(opts)
+    }
     fn workspace(&self, o: &Options, run: bool) -> Result<Workspace> {
         o.cancel.check()?;
         let repo = Repo::load(o)?;
@@ -462,6 +481,11 @@ impl Engine {
         if !run {
             return Ok(ws);
         }
+        let _ws_lock = WorkspaceLock::try_acquire(&ws.workspace_id)?.ok_or_else(|| {
+            Error::new("WORKSPACE_IN_USE", "lock", "工作空间标识正被其他操作占用")
+        })?;
+        let mut records_pin: Option<Chain> = None;
+        let mut saved_record: Option<WorkspaceRecord> = None;
         let result = (|| -> Result<()> {
             let _root = initialize(&mut ws.management)?;
             o.cancel.check()?;
@@ -474,28 +498,76 @@ impl Engine {
             let _validated = check_destination(&ws.path, &repo, &ws.management)?;
             let dst = mkdir(&ws.path, true)?;
             ws.directory_created = true;
-            let mut record = child(
-                records.last(),
-                &format!("{}.json", ws.workspace_id),
-                Some(false),
-                false,
-            )?;
-            write(
-                &mut record,
-                &serde_json::json!({"path":ws.path,"workspaceId":ws.workspace_id,"id":id(dst.last())?,"repo":ws.repo,"commit":ws.commit}),
-            )?;
+            let ts = now_ms();
+            let mut rec = WorkspaceRecord {
+                version: 1,
+                workspace_id: ws.workspace_id.clone(),
+                name: Some(ws.name.clone()),
+                path: ws.path.clone(),
+                id: id(dst.last())?,
+                project: Some(ws.project.clone()),
+                repo: ws.repo.clone(),
+                main_repo: Some(repo.main.clone()),
+                commit: ws.commit.clone(),
+                branch: ws.branch.clone(),
+                branch_created: o.new_branch.is_some(),
+                requested_mode: Some(ws.requested_mode),
+                actual_mode: Some(ws.actual_mode),
+                state: Some(RecordState::Creating),
+                directory_created: true,
+                workspace_created: false,
+                source_ready: false,
+                cache_complete: false,
+                created_at_ms: Some(ts),
+                updated_at_ms: Some(ts),
+                last_error: None,
+            };
+            save_record(records.last(), &rec, false)?;
+            records_pin = Some(records);
+            saved_record = Some(rec.clone());
             o.cancel.check()?;
             repo.checkout(o, &ws.path)?;
             ws.workspace_created = true;
             repo.verify_checkout(&ws.path)?;
             ws.source_ready = true;
+            rec.workspace_created = true;
+            rec.source_ready = true;
+            rec.updated_at_ms = Some(now_ms());
+            save_record(records_pin.as_ref().unwrap().last(), &rec, true)?;
+            saved_record = Some(rec.clone());
             o.cancel.check()?;
             profiles::execute(self, &repo, o, &mut ws)?;
             ws.cache_complete = !ws.transfers.is_empty();
+            rec.actual_mode = Some(ws.actual_mode);
+            rec.cache_complete = ws.cache_complete;
+            rec.state = Some(RecordState::Ready);
+            rec.updated_at_ms = Some(now_ms());
+            save_record(records_pin.as_ref().unwrap().last(), &rec, true)?;
+            saved_record = Some(rec);
             Ok(())
         })();
         if let Err(mut e) = result {
             ws.preparation_required = true;
+            if let (Some(records), Some(mut rec)) = (records_pin.as_ref(), saved_record) {
+                rec.directory_created = ws.directory_created;
+                rec.workspace_created = ws.workspace_created;
+                rec.source_ready = ws.source_ready;
+                rec.cache_complete = ws.cache_complete;
+                rec.actual_mode = Some(ws.actual_mode);
+                rec.state = Some(if e.code == "CANCELLED" {
+                    RecordState::Cancelled
+                } else {
+                    RecordState::Failed
+                });
+                rec.updated_at_ms = Some(now_ms());
+                rec.last_error = Some(RecordError::from(&e));
+                if let Err(update_err) = save_record(records.last(), &rec, true) {
+                    ws.warnings.push(format!(
+                        "未能回写失败状态到工作空间记录：{}",
+                        update_err.message
+                    ));
+                }
+            }
             let details = e.data.take();
             e.data = Some(Box::new(
                 serde_json::json!({"workspace":ws,"failure":details}),

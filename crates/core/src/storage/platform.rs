@@ -468,14 +468,64 @@ pub fn remove(f: &File) -> Result<()> {
     }
     Ok(())
 }
+// 按父句柄逐级安全清空目录内容。遇到重解析点只删除链接项本身，绝不进入目标。
+pub(crate) fn clear_dir_verified(
+    dir: &File,
+    expected: &Id,
+    keep_name: Option<&str>,
+    cancel: &super::CancelToken,
+) -> Result<()> {
+    cancel.check()?;
+    reject_link(dir)?;
+    if id(dir)? != *expected {
+        return Err(unsafe_path("目录身份已改变，停止清理"));
+    }
+    if !dir.metadata()?.is_dir() {
+        return Err(unsafe_path("目标不是目录"));
+    }
+    clear_dir_inner(dir, keep_name, cancel)
+}
+fn clear_dir_inner(dir: &File, keep_name: Option<&str>, cancel: &super::CancelToken) -> Result<()> {
+    for entry in names(dir, cancel)? {
+        cancel.check()?;
+        if keep_name.is_some_and(|k| entry.eq_ignore_ascii_case(k)) {
+            continue;
+        }
+        let item = reopen_owned(dir, &entry)?;
+        if !is_link(&item)? && item.metadata()?.is_dir() {
+            clear_dir_inner(&item, None, cancel)?;
+        }
+        remove(&item)?;
+    }
+    Ok(())
+}
+pub(crate) fn remove_tree_verified(
+    parent: &File,
+    n: &str,
+    expected: &Id,
+    cancel: &super::CancelToken,
+) -> Result<()> {
+    cancel.check()?;
+    let root = reopen_owned(parent, n)?;
+    clear_dir_verified(&root, expected, None, cancel)?;
+    remove(&root)
+}
 pub fn publish(f: &File, parent: &File, n: &str) -> Result<()> {
+    rename_relative(f, parent, n, false)
+}
+pub(crate) fn replace(f: &File, parent: &File, n: &str) -> Result<()> {
+    rename_relative(f, parent, n, true)
+}
+fn rename_relative(f: &File, parent: &File, n: &str, overwrite: bool) -> Result<()> {
     name(n)?;
     let wide: Vec<_> = n.encode_utf16().collect();
     let bytes = size_of::<FILE_RENAME_INFO>() + wide.len() * 2;
     let mut buf = vec![0u64; bytes.div_ceil(8)];
-    // FILE_RENAME_INFORMATION 的首字段全零，永远禁用替换。
     unsafe {
         let ptr = buf.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+        if overwrite {
+            (*ptr).Anonymous.ReplaceIfExists = true;
+        }
         (*ptr).RootDirectory = handle(parent);
         (*ptr).FileNameLength = (wide.len() * 2) as _;
         std::ptr::copy_nonoverlapping(

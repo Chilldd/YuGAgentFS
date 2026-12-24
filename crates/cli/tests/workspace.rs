@@ -47,6 +47,31 @@ fn ntfs_refused() {
     if Engine::new().inspect_volume(t.path()).unwrap().file_system == "NTFS" {
         assert!(cli(t.path(), &["init"], false)["error"].is_object());
         assert_eq!(t.path().read_dir().unwrap().count(), 0);
+        // 新子命令参数校验与顶层帮助契约
+        let help = cli(t.path(), &["unknown-cmd"], false);
+        assert_eq!(help["error"]["code"], "INVALID_ARGUMENT");
+        let msg = help["error"]["message"].as_str().unwrap();
+        assert!(msg.contains("init") && msg.contains("workspace"));
+        assert_eq!(
+            cli(t.path(), &["workspace", "info"], false)["error"]["code"],
+            "INVALID_ARGUMENT"
+        );
+        assert_eq!(
+            cli(t.path(), &["workspace", "remove"], false)["error"]["code"],
+            "INVALID_ARGUMENT"
+        );
+        assert_eq!(
+            cli(t.path(), &["workspace", "list", "--unknown"], false)["error"]["code"],
+            "INVALID_ARGUMENT"
+        );
+        assert_eq!(
+            cli(t.path(), &["workspace", "list", "--all"], false)["error"]["code"],
+            "CLONE_UNSUPPORTED"
+        );
+        assert_eq!(
+            cli(t.path(), &["workspace", "recover", "--all"], false)["error"]["code"],
+            "CLONE_UNSUPPORTED"
+        );
     }
 }
 
@@ -106,7 +131,19 @@ fn real_workspace() {
     assert_eq!(before, git(p, &["worktree", "list", "--porcelain"]));
     let ws = cli(p, &create, true);
     let dir = Path::new(ws["data"]["path"].as_str().unwrap());
+    let ws_id = ws["data"]["workspaceId"].as_str().unwrap();
     assert_eq!(git(dir, &["branch", "--show-current"]), "");
+    let listed = cli(p, &["workspace", "list"], true);
+    assert!(
+        listed["data"]["workspaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["workspaceId"] == ws_id && w["status"] == "ready")
+    );
+    let info = cli(p, &["workspace", "info", ws_id], true);
+    assert_eq!(info["data"]["status"], "ready");
+    assert_eq!(info["data"]["dirty"], false);
     let linked = cli(dir, &["workspace", "create", "--dry-run"], true);
     assert_eq!(linked["data"]["project"], ws["data"]["project"]);
     assert_eq!(linked["data"]["management"]["needsInit"], false);
@@ -224,6 +261,10 @@ fn real_workspace() {
         serde_json::json!(["npm", "ci"])
     );
     partial_cancellation(p);
+    let rec_preview = cli(p, &["workspace", "recover", "--dry-run"], true);
+    assert!(rec_preview["data"]["recovered"].as_u64().unwrap() >= 1);
+    let rec_run = cli(p, &["workspace", "recover"], true);
+    assert!(rec_run["data"]["recovered"].as_u64().unwrap() >= 1);
     // Cargo 可为同一 rlib 生成两个名称。未知硬链接不能自动拆分或降级。
     let before = git(p, &["worktree", "list", "--porcelain"]);
     let alias = p.join("target/alias.rlib");
@@ -236,6 +277,32 @@ fn real_workspace() {
     assert_eq!(cli(p, &auto, false)["error"]["code"], "PATH_UNSAFE");
     fs::remove_file(p.join("node_modules/.env.local")).unwrap();
     cli(p, &["workspace", "create", "--branch", "work"], false);
+    let rm_dry = cli(
+        p,
+        &[
+            "workspace",
+            "remove",
+            v["data"]["workspaceId"].as_str().unwrap(),
+            "--delete-branch",
+            "--dry-run",
+        ],
+        true,
+    );
+    assert_eq!(rm_dry["data"]["branchDeleted"], "work");
+    let rm_run = cli(
+        p,
+        &[
+            "workspace",
+            "remove",
+            v["data"]["workspaceId"].as_str().unwrap(),
+            "--delete-branch",
+        ],
+        true,
+    );
+    assert_eq!(rm_run["data"]["directoryRemoved"], true);
+    assert_eq!(rm_run["data"]["recordRemoved"], true);
+    assert_eq!(rm_run["data"]["branchDeleted"], "work");
+    assert!(!target.exists());
     let out = lab.join("自定义");
     cli(
         p,
