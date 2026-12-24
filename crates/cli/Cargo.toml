@@ -1,0 +1,13 @@
+[package]
+name = "yugfs"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+yugfs-core = { path = "../core" }
+serde_json.workspace = true
+windows = { workspace = true, features = ["Win32_System_Console"] }
+
+[dev-dependencies]
+tempfile.workspace = true

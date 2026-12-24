@@ -1,0 +1,212 @@
+use serde_json::{Value, json};
+use std::sync::OnceLock;
+use windows::Win32::System::Console::*;
+use yugfs_core::*;
+static CANCEL: OnceLock<CancelToken> = OnceLock::new();
+extern "system" fn signal(kind: u32) -> windows::core::BOOL {
+    if (kind == CTRL_C_EVENT || kind == CTRL_BREAK_EVENT)
+        && let Some(token) = CANCEL.get()
+    {
+        token.cancel();
+        return true.into();
+    }
+    false.into()
+}
+fn invalid() -> Error {
+    Error::new(
+        "INVALID_ARGUMENT",
+        "arguments",
+        "用法：yugfs doctor [源 目标] | clone 源 目标 [--mode clone|clone-only|copy|auto] [--threads N] [--dry-run] | volume list|info ID|mount ID|create 路径 --size 52GB。均支持 --json",
+    )
+}
+fn execute(args: &[String]) -> Result<Value> {
+    let engine = Engine::new();
+    match args {
+        [cmd, op] if cmd == "volume" && op == "list" => Ok(json!(volume::list()?)),
+        [cmd, op, id] if cmd == "volume" && op == "info" => Ok(json!(volume::info(id)?)),
+        [cmd, op, id] if cmd == "volume" && op == "mount" => Ok(json!(volume::mount(id)?)),
+        [cmd, op, path, flag, size] if cmd == "volume" && op == "create" && flag == "--size" => {
+            let bytes = size
+                .strip_suffix("GiB")
+                .or_else(|| size.strip_suffix("GB"))
+                .and_then(|n| n.parse::<u64>().ok())
+                .and_then(|n| n.checked_mul(1 << 30))
+                .ok_or_else(invalid)?;
+            Ok(json!(volume::create(path, bytes)?))
+        }
+        [cmd] if cmd == "doctor" => Ok(
+            json!({"currentVolume":engine.inspect_volume(".")?,"threadLimit":engine.thread_limit()}),
+        ),
+        [cmd, a, b] if cmd == "doctor" => Ok(json!(engine.probe(a, b)?)),
+        [cmd, src, dst, opts @ ..] if cmd == "clone" => {
+            let mut mode = None;
+            let mut threads = None;
+            let mut dry = false;
+            let mut it = opts.iter();
+            while let Some(opt) = it.next() {
+                match opt.as_str() {
+                    "--dry-run" if !dry => dry = true,
+                    "--mode" if mode.is_none() => {
+                        mode = Some(match it.next().map(String::as_str) {
+                            Some("clone") => CloneMode::Clone,
+                            Some("clone-only") => CloneMode::CloneOnly,
+                            Some("copy") => CloneMode::Copy,
+                            Some("auto") => CloneMode::Auto,
+                            _ => return Err(invalid()),
+                        })
+                    }
+                    "--threads" if threads.is_none() => {
+                        threads = Some(it.next().and_then(|s| s.parse().ok()).ok_or_else(invalid)?)
+                    }
+                    _ => return Err(invalid()),
+                }
+            }
+            let engine = if let Some(n) = threads {
+                Engine::builder().threads(n).build()?
+            } else {
+                engine
+            };
+            let token = CANCEL.get_or_init(CancelToken::default);
+            unsafe { SetConsoleCtrlHandler(Some(signal), true)? }
+            let req = engine
+                .clone_path(src, dst)
+                .mode(mode.unwrap_or_default())
+                .cancel_token(token.clone())
+                .on_progress(|p| eprintln!("{} · {} 个文件", p.stage, p.files));
+            if dry {
+                Ok(json!(req.plan()?))
+            } else {
+                Ok(json!(req.run()?))
+            }
+        }
+        _ => Err(invalid()),
+    }
+}
+fn main() -> std::process::ExitCode {
+    let mut args = Vec::new();
+    let mut json_mode = false;
+    let mut bad = false;
+    for a in std::env::args_os().skip(1) {
+        if a == "--json" {
+            json_mode = true
+        } else if let Ok(s) = a.into_string() {
+            args.push(s)
+        } else {
+            bad = true
+        }
+    }
+    let command = if args.first().is_some_and(|s| s == "volume") {
+        args.iter().take(2).cloned().collect::<Vec<_>>().join(" ")
+    } else {
+        args.first().cloned().unwrap_or_default()
+    };
+    let id = operation_id();
+    let result = if bad { Err(invalid()) } else { execute(&args) };
+    let (data, error, exit, status) = match result {
+        Ok(data) => (data, None, 0, "completed"),
+        Err(mut e) => {
+            let n = e.exit_code();
+            (
+                e.data.take().map_or(Value::Null, |b| *b),
+                Some(e),
+                n,
+                if n == 130 { "cancelled" } else { "failed" },
+            )
+        }
+    };
+    let warnings = data.get("warnings").cloned().unwrap_or_else(|| json!([]));
+    if json_mode {
+        println!(
+            "{}",
+            json!({"schemaVersion":1,"operationId":data.get("operationId").and_then(Value::as_str).unwrap_or(&id),"command":command,"success":exit==0,"status":status,"data":data,"error":error,"warnings":warnings})
+        )
+    } else {
+        if let Some(e) = error {
+            eprintln!("{e}")
+        }
+        if !data.is_null() {
+            show(&command, &data)
+        }
+    }
+    exit.into()
+}
+fn show(cmd: &str, v: &Value) {
+    fn volume(v: &Value) {
+        println!(
+            "{}  {}  每簇 {} B  剩余 {} B  块引用计数 {}",
+            v["volume"], v["fileSystem"], v["clusterBytes"], v["freeBytes"], v["blockRefcounting"]
+        );
+    }
+    match cmd {
+        "doctor" if v.get("currentVolume").is_some() => volume(&v["currentVolume"]),
+        "doctor" | "clone" => {
+            let p = v.get("probe").unwrap_or(v);
+            print!("源 {}  ", p["sourceType"]);
+            volume(&p["source"]);
+            print!("目标  ");
+            volume(&p["destination"]);
+            println!("同卷 {}", p["sameVolume"]);
+            if let Some(msg) = p["cloneUnavailable"]["message"].as_str() {
+                println!("块克隆不可用  {msg}")
+            }
+            if cmd == "clone" {
+                println!(
+                    "请求 {}  实际 {}  已发布 {}",
+                    v["requestedMode"], v["actualMode"], v["published"]
+                );
+                for (key, label) in [("planned", "计划"), ("actual", "完成")] {
+                    if let Some(c) = v.get(key) {
+                        println!(
+                            "{label}  逻辑 {} B  克隆 {} B  写入 {} B  失败 {}  未完成 {}",
+                            c["logicalBytes"],
+                            c["clonedBytes"],
+                            c["writtenBytes"],
+                            c["failed"],
+                            c["unfinished"]
+                        )
+                    }
+                }
+                if let Some(warnings) = v["warnings"].as_array() {
+                    for warning in warnings {
+                        println!("提示  {warning}")
+                    }
+                }
+                if !v["cleanup"]["residual"].is_null() {
+                    println!("清理残留  {}", v["cleanup"])
+                }
+            }
+        }
+        "volume list" => {
+            if let Some(rows) = v["volumes"].as_array() {
+                for row in rows {
+                    show("volume info", row)
+                }
+            }
+            if let Some(errors) = v["errors"].as_array() {
+                for e in errors {
+                    eprintln!("卷检查失败  {e}")
+                }
+            }
+        }
+        _ => {
+            println!(
+                "卷 {}  镜像 {}  入口 {}",
+                v["volumeId"],
+                v["image"],
+                v.get("mounts").unwrap_or(&v["mount"])
+            );
+            if let Some(c) = v.get("capabilities").filter(|c| !c.is_null()) {
+                volume(c)
+            }
+            if v["managed"] == true {
+                println!(
+                    "虚拟容量 {} B  镜像长度 {} B  宿主分配 {} B  宿主剩余 {} B",
+                    v["virtualBytes"],
+                    v["imageLength"],
+                    v["hostAllocatedBytes"],
+                    v["hostFreeBytes"]
+                )
+            }
+        }
+    }
+}

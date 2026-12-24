@@ -1,0 +1,258 @@
+//! 仅在显式指定且身份已核验的受管测试镜像内运行。不会创建或分离磁盘。
+use sha2::{Digest, Sha256};
+use std::{
+    fs::{self, File},
+    io::{Read, Write},
+    path::{Path, PathBuf},
+};
+use yugfs_core::*;
+fn root() -> PathBuf {
+    let key = std::env::var("YUGFS_TEST_ID").expect("需指定已获授权的隔离镜像");
+    let volume = volume::info(&key).unwrap();
+    assert!(volume.managed && volume.mounted);
+    let p = PathBuf::from(&volume.mounts[0]);
+    assert_eq!(volume.mounts.len(), 1);
+    assert_eq!(
+        Engine::new().inspect_volume(&p).unwrap().volume,
+        volume.volume_guid
+    );
+    p
+}
+fn hash(p: &Path) -> Vec<u8> {
+    let mut file = File::open(p).unwrap();
+    let mut h = Sha256::new();
+    let mut buf = vec![0; 1024 * 1024];
+    loop {
+        let n = file.read(&mut buf).unwrap();
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n])
+    }
+    h.finalize().to_vec()
+}
+#[test]
+#[ignore = "需要明确授权的 ReFS 隔离镜像"]
+fn refs_tree() {
+    let t = tempfile::tempdir_in(root()).unwrap();
+    let e = Engine::new();
+    let s = t.path().join("项目");
+    let a = t.path().join("甲");
+    let b = t.path().join("乙");
+    fs::create_dir(&s).unwrap();
+    fs::create_dir(s.join("空")).unwrap();
+    let c = e.inspect_volume(&s).unwrap().cluster_bytes as usize;
+    assert_eq!(c, 4096);
+    for n in [0, 1000, 8192, 10000] {
+        fs::write(s.join(n.to_string()), vec![n as u8; n]).unwrap()
+    }
+    let plan = e.clone_path(&s, &a).plan().unwrap();
+    assert_eq!(plan.planned.cloned_bytes, 16384);
+    assert!(!a.exists());
+    let err = e
+        .clone_path(&s, &a)
+        .mode(CloneMode::CloneOnly)
+        .run()
+        .unwrap_err();
+    assert_eq!(err.data.unwrap()["blockers"].as_array().unwrap().len(), 2);
+    let r = e.clone_path(&s, &a).run().unwrap();
+    let v = r.actual;
+    assert_eq!((v.empty, v.copied, v.cloned, v.mixed), (1, 1, 1, 1));
+    assert_eq!(
+        (v.cloned_bytes, v.written_bytes, v.logical_bytes),
+        (16384, 2808, 19192)
+    );
+    assert!(a.join("空").is_dir());
+    for n in [0, 1000, 8192, 10000] {
+        assert_eq!(hash(&s.join(n.to_string())), hash(&a.join(n.to_string())))
+    }
+    for n in [1, c - 1, c, c + 1] {
+        fs::write(s.join(n.to_string()), vec![17; n]).unwrap()
+    }
+    let token = CancelToken::default();
+    std::thread::scope(|scope| {
+        let j = scope.spawn(|| {
+            e.clone_path(&s, t.path().join("cancel"))
+                .cancel_token(token.clone())
+                .on_progress(|p| {
+                    if p.stage == "validate" {
+                        token.cancel()
+                    }
+                })
+                .run()
+        });
+        let r = e.clone_path(&s, &b).run().unwrap();
+        assert!(r.plan.published);
+        let err = j.join().unwrap().unwrap_err();
+        assert_eq!(err.code, "CANCELLED");
+        assert!(
+            err.data.unwrap()["cleanup"]["errors"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+    });
+    assert_eq!(fs::read_dir(t.path()).unwrap().count(), 3);
+    for n in [1, c - 1, c, c + 1] {
+        assert_eq!(hash(&s.join(n.to_string())), hash(&b.join(n.to_string())))
+    }
+    let old = hash(&s.join("8192"));
+    fs::rename(a.join("8192"), a.join("renamed")).unwrap();
+    fs::write(a.join("renamed"), "short").unwrap();
+    fs::remove_file(a.join("10000")).unwrap();
+    assert_eq!(hash(&s.join("8192")), old);
+    fs::remove_dir_all(&s).unwrap();
+    assert_eq!(hash(&b.join("8192")), old);
+    assert_eq!(fs::read(b.join("10000")).unwrap(), vec![16; 10000]);
+    let out = t.path().join("only");
+    e.clone_path(b.join("8192"), &out)
+        .mode(CloneMode::CloneOnly)
+        .run()
+        .unwrap();
+    assert_eq!(hash(&out), old);
+}
+#[test]
+#[ignore = "真实分段和哈希验证，向已授权动态镜像写入约 1 GiB"]
+fn refs_segments() {
+    let t = tempfile::tempdir_in(root()).unwrap();
+    let s = t.path().join("source");
+    let mut f = File::create_new(&s).unwrap();
+    let chunk = vec![111; 1 << 20];
+    for _ in 0..1023 {
+        f.write_all(&chunk).unwrap()
+    }
+    f.write_all(&chunk[..chunk.len() - 1]).unwrap();
+    drop(f);
+    for (idx, extra) in [0, 1, 4097].into_iter().enumerate() {
+        File::options()
+            .append(true)
+            .open(&s)
+            .unwrap()
+            .write_all(&vec![17; extra])
+            .unwrap();
+        let d = t.path().join(idx.to_string());
+        let r = Engine::new().clone_path(&s, &d).run().unwrap();
+        let len = fs::metadata(&s).unwrap().len();
+        assert_eq!(fs::metadata(&d).unwrap().len(), len);
+        assert_eq!(r.actual.cloned_bytes, len - len % 4096);
+        assert_eq!(hash(&s), hash(&d));
+    }
+}
+#[test]
+#[ignore = "需要明确授权的 ReFS 隔离镜像"]
+fn refs_cross_volume() {
+    let t = tempfile::tempdir_in(root()).unwrap();
+    let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/storage/mod.rs");
+    let dst = t.path().join("copy");
+    let e = Engine::new();
+    assert!(!e.probe(&input, &dst).unwrap().same_volume);
+    for mode in [CloneMode::Clone, CloneMode::CloneOnly] {
+        assert_eq!(
+            e.clone_path(&input, &dst)
+                .mode(mode)
+                .run()
+                .unwrap_err()
+                .code,
+            "VOLUME_MISMATCH"
+        );
+        assert!(!dst.exists())
+    }
+    let r = e
+        .clone_path(&input, &dst)
+        .mode(CloneMode::Auto)
+        .run()
+        .unwrap();
+    assert_eq!(r.plan.actual_mode, Some(CloneMode::Copy));
+    assert_eq!(r.plan.warnings.len(), 1);
+    assert_eq!(hash(&input), hash(&dst));
+    let target = t.path().join("race");
+    let arrivals = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        let run = || {
+            e.clone_path(&dst, &target)
+                .mode(CloneMode::Auto)
+                .on_progress(|p| {
+                    if p.stage == "publish" {
+                        use std::sync::atomic::Ordering;
+                        arrivals.fetch_add(1, Ordering::SeqCst);
+                        let start = std::time::Instant::now();
+                        while arrivals.load(Ordering::SeqCst) < 2 && start.elapsed().as_secs() < 2 {
+                            std::thread::yield_now();
+                        }
+                    }
+                })
+                .run()
+        };
+        let a = scope.spawn(run);
+        let b = run();
+        let a = a.join().unwrap();
+        assert_eq!(
+            arrivals.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "{a:?} {b:?}"
+        );
+        assert_ne!(a.is_ok(), b.is_ok(), "{a:?} {b:?}");
+    });
+    assert_eq!(t.path().read_dir().unwrap().count(), 2);
+    assert_eq!(hash(&input), hash(&target));
+}
+#[test]
+#[ignore = "仅在指定测试镜像中探测操作期间是否允许独占锁卷，不卸载"]
+fn busy_volume_and_pinned_parent() {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use std::sync::Mutex;
+    use windows::Win32::{
+        Foundation::HANDLE,
+        System::{IO::DeviceIoControl, Ioctl::FSCTL_LOCK_VOLUME},
+    };
+    let vol = volume::info(&std::env::var("YUGFS_TEST_ID").unwrap()).unwrap();
+    let t = tempfile::tempdir_in(root()).unwrap();
+    let src = t.path().join("src");
+    fs::write(&src, vec![42; 65536]).unwrap();
+    let parent = t.path().join("parent");
+    fs::create_dir(&parent).unwrap();
+    let dst = parent.join("out");
+    let phases = Mutex::new(vec![]);
+    let token = CancelToken::default();
+    let err = Engine::new()
+        .clone_path(&src, &dst)
+        .cancel_token(token.clone())
+        .on_progress(|p| {
+            if !matches!(p.stage, "plan" | "transfer" | "validate" | "publish") {
+                return;
+            }
+            assert!(fs::rename(&parent, t.path().join("replaced")).is_err());
+            let f = File::options()
+                .read(true)
+                .write(true)
+                .share_mode(3)
+                .open(vol.volume_guid.trim_end_matches('\\'))
+                .unwrap();
+            let err = unsafe {
+                DeviceIoControl(
+                    HANDLE(f.as_raw_handle()),
+                    FSCTL_LOCK_VOLUME,
+                    None,
+                    0,
+                    None,
+                    0,
+                    Some(&mut 0),
+                    None,
+                )
+            }
+            .unwrap_err();
+            assert_eq!(err.code().0 as u32, 0x80070005);
+            phases.lock().unwrap().push(p.stage);
+            if p.stage == "publish" {
+                token.cancel()
+            }
+        })
+        .run()
+        .unwrap_err();
+    assert_eq!(err.code, "CANCELLED", "{err:?}");
+    assert_eq!(
+        phases.into_inner().unwrap(),
+        ["plan", "transfer", "transfer", "validate", "publish"]
+    );
+    assert_eq!(fs::read_dir(parent).unwrap().count(), 0);
+}
