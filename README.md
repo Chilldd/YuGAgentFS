@@ -2,7 +2,32 @@
 
 面向 Coding Agent 和本地开发者的轻量化工作空间引擎。Git 检出源码，操作系统提供写时复制，构建工具判断缓存有效性。引擎管理工作卷、独立副本、缓存继承与生命周期。
 
-**当前进度 · 2026-12-24**　M1 已实现 Windows CLI 和 Rust 库，限可信、可丢弃的本地目录。本机 M1 验收通过，包含无盘符 ReFS 卷创建、克隆、失败清理与重挂。见[验收结果与适用边界](docs/work-logs/m1-final.md)及[首轮记录](docs/work-logs/m1-acceptance.md)。
+**当前进度 · 2026-12-25**　M2 已接入原生 Git Worktree、项目识别、任务预览与受控缓存继承。仅用于可信、可丢弃的本地项目。见 [M2 验证记录](docs/work-logs/m2-workspace.md)和 [M1 存储与卷验收](docs/work-logs/m1-final.md)。
+
+## 创建工作空间
+
+在支持块克隆的 ReFS 卷内，从有提交的普通 Git 主仓或关联工作树运行。需要 PATH 中的 Git。已有使用相同路径的登记时沿用原管理根，首次创建默认在卷入口下初始化 `.yug`。需要自定义位置时，先在项目中执行 `yugfs init --root R:\AgentSpaces`，指定同卷尚不存在的目录。
+
+```powershell
+yugfs workspace create --dry-run --json
+yugfs workspace create
+yugfs workspace create --name login --from dev --new-branch feature/login
+yugfs workspace create --branch feature/existing --path R:\Agents\login
+```
+
+默认检出 HEAD 对应的提交，使用 detached HEAD，不带入未提交修改。显式目标的父目录须存在。预览不保留名称或路径，执行会重新分配并核对。Rust 使用 `workspace::init`、`Engine::plan_workspace(&options)` 和 `Engine::create_workspace(&options)`，参数类型为 `yugfs_core::workspace::Options`。
+
+默认 Standard 只检出源码。先从预览的 projects 获取任务 ID，或显式信任[项目配置](docs/project-profiles.md)。以下以单一 Cargo 根项目为例。只有确认来源可信、整个读取期已停写、工具链和构建参数兼容时才可使用 `--source-stable`。
+
+```powershell
+yugfs workspace create --mode lightweight --task cargo --source . --source-stable --dry-run --json
+```
+
+继承要求同一仓库、同一提交、来源工作树干净，缓存通常应已被 Git 忽略。支持重复指定 `--task`。显式读写用 `--mode cached-copy`。Auto 没有整簇时允许放弃可选缓存，另加 `--allow-copy` 可整批复制。遇安全冲突、来源变化或执行错误直接失败。遇到多硬链接时拒绝继承，包括部分 Cargo 生成的 .rlib。此时可用 Standard 创建并重新构建。
+
+创建后查看 nextActions，kind 为 command 时提供建议命令，manual 时请根据 reason 核实。继承 node_modules 后仍需确认依赖完整性。预检禁用外部 clean/process 过滤器，转换过的文件可能被保守判为有修改，不检查子模块内部未提交内容。正式检出仍使用本机 Git 过滤器，仅对可信仓库和配置运行。
+
+CLI 可用 Ctrl+C 或 Ctrl+Break 请求取消，库通过 Options.cancel 和 Options.progress 控制取消和接收缓存进度。失败时检查 data.workspace 下的 directoryCreated、workspaceCreated、sourceReady 和 cacheComplete，以及 transfers 各项的 plan.published。工作树、分支和已发布缓存可能保留，重试前先核对 Git 登记及 data.failure 中的清理结果。
 
 ## 使用
 
@@ -43,4 +68,4 @@ fn preview() -> Result<()> {
 2. 按 [Storage Engine 详细设计](docs/design/storage-engine.md)和 [Volume Manager 详细设计](docs/design/volume-manager.md)实现，CLI 与库共用策略。
 3. 用 [总体设计](docs/workspace-engine-design-and-validation.md)核对模块关系，用[验证计划](docs/validation-plan.md)区分已测样本和待验证的产品行为。
 
-后续阶段再接入 [Project Profiles](docs/project-profiles.md)、Git Worktree、Baseline 和工作空间恢复。实验的入口、适用环境和复跑限制见[实验说明](benchmarks/README.md)。原始 PoC 及磁盘实验不能作为产品实现或常规测试直接运行。
+后续阶段再接入 Baseline 和工作空间恢复。实验的入口、适用环境和复跑限制见[实验说明](benchmarks/README.md)。原始 PoC 及磁盘实验不能作为产品实现或常规测试直接运行。

@@ -19,9 +19,21 @@ fn invalid() -> Error {
         "用法：yugfs doctor [源 目标] | clone 源 目标 [--mode clone|clone-only|copy|auto] [--threads N] [--dry-run] | volume list|info ID|mount ID|create 路径 --size 52GB。均支持 --json",
     )
 }
+fn cancellation() -> Result<CancelToken> {
+    let token = CANCEL.get_or_init(CancelToken::default);
+    unsafe { SetConsoleCtrlHandler(Some(signal), true)? }
+    Ok(token.clone())
+}
+fn progress(p: Progress) {
+    eprintln!("{} · {} 个文件", p.stage, p.files);
+}
 fn execute(args: &[String]) -> Result<Value> {
     let engine = Engine::new();
     match args {
+        [cmd, opts @ ..] if cmd == "init" => workspace_cli::init(opts),
+        [cmd, sub, opts @ ..] if cmd == "workspace" && sub == "create" => {
+            workspace_cli::create(&engine, opts)
+        }
         [cmd, op] if cmd == "volume" && op == "list" => Ok(json!(volume::list()?)),
         [cmd, op, id] if cmd == "volume" && op == "info" => Ok(json!(volume::info(id)?)),
         [cmd, op, id] if cmd == "volume" && op == "mount" => Ok(json!(volume::mount(id)?)),
@@ -66,13 +78,12 @@ fn execute(args: &[String]) -> Result<Value> {
             } else {
                 engine
             };
-            let token = CANCEL.get_or_init(CancelToken::default);
-            unsafe { SetConsoleCtrlHandler(Some(signal), true)? }
+            let token = cancellation()?;
             let req = engine
                 .clone_path(src, dst)
                 .mode(mode.unwrap_or_default())
-                .cancel_token(token.clone())
-                .on_progress(|p| eprintln!("{} · {} 个文件", p.stage, p.files));
+                .cancel_token(token)
+                .on_progress(progress);
             if dry {
                 Ok(json!(req.plan()?))
             } else {
@@ -95,7 +106,10 @@ fn main() -> std::process::ExitCode {
             bad = true
         }
     }
-    let command = if args.first().is_some_and(|s| s == "volume") {
+    let command = if args
+        .first()
+        .is_some_and(|s| s == "volume" || s == "workspace")
+    {
         args.iter().take(2).cloned().collect::<Vec<_>>().join(" ")
     } else {
         args.first().cloned().unwrap_or_default()
@@ -114,7 +128,12 @@ fn main() -> std::process::ExitCode {
             )
         }
     };
-    let warnings = data.get("warnings").cloned().unwrap_or_else(|| json!([]));
+    let warnings = data
+        .get("workspace")
+        .unwrap_or(&data)
+        .get("warnings")
+        .cloned()
+        .unwrap_or_else(|| json!([]));
     if json_mode {
         println!(
             "{}",
@@ -131,6 +150,9 @@ fn main() -> std::process::ExitCode {
     exit.into()
 }
 fn show(cmd: &str, v: &Value) {
+    if matches!(cmd, "init" | "workspace create") {
+        return workspace_cli::show(v);
+    }
     fn volume(v: &Value) {
         println!(
             "{}  {}  每簇 {} B  剩余 {} B  块引用计数 {}",
@@ -210,3 +232,4 @@ fn show(cmd: &str, v: &Value) {
         }
     }
 }
+mod workspace_cli;

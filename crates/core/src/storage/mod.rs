@@ -47,7 +47,7 @@ pub enum CloneMode {
     Copy,
     Auto,
 }
-#[derive(Default, Clone)]
+#[derive(Default, Clone, Debug)]
 pub struct CancelToken(Arc<AtomicBool>);
 impl CancelToken {
     pub fn cancel(&self) {
@@ -56,7 +56,7 @@ impl CancelToken {
     pub fn is_cancelled(&self) -> bool {
         self.0.load(Ordering::Acquire)
     }
-    fn check(&self) -> Result<()> {
+    pub(crate) fn check(&self) -> Result<()> {
         if self.is_cancelled() {
             Err(Error::new("CANCELLED", "scan", "操作已取消"))
         } else {
@@ -298,6 +298,9 @@ impl<'a> Request<'a> {
         })
     }
     fn prepare(&self) -> Result<Tree> {
+        self.prepare_filtered(|_| Ok(true))
+    }
+    fn prepare_filtered(&self, include: impl FnMut(&Path) -> Result<bool>) -> Result<Tree> {
         self.notify("probe", 0)?;
         let (source, target, probe) = self.roots()?;
         if self.src.file_name().is_none()
@@ -330,7 +333,7 @@ impl<'a> Request<'a> {
             },
         };
         let t = Instant::now();
-        let result = self.scan(&mut tree);
+        let result = self.scan(&mut tree, include);
         let p = &mut tree.plan;
         p.scan_ms = t.elapsed().as_millis();
         p.plan_bytes = (tree.files.capacity() + tree.dirs.capacity()) * size_of::<Item>()
@@ -353,7 +356,7 @@ impl<'a> Request<'a> {
         }
         Ok(tree)
     }
-    fn scan(&self, tree: &mut Tree) -> Result<()> {
+    fn scan(&self, tree: &mut Tree, mut include: impl FnMut(&Path) -> Result<bool>) -> Result<()> {
         self.notify("scan", 0)?;
         let parent = &tree.source.nodes[tree.source.nodes.len() - 2];
         let root = child(parent, leaf(&self.src)?, None, true)?;
@@ -384,6 +387,9 @@ impl<'a> Request<'a> {
                 for n in names(&f, &self.cancel)? {
                     self.cancel.check()?;
                     let rel = path.join(&n);
+                    if !include(&rel)? {
+                        continue;
+                    }
                     let file = child(&f, &n, None, true).map_err(|e| e.at(&rel).stage("scan"))?;
                     if file.metadata()?.is_dir() {
                         stack.push((rel, Some(idx), file))

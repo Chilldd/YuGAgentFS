@@ -193,7 +193,7 @@ impl Workers<'_, '_> {
         if self.stop.load(Ordering::Acquire) {
             return Err(Error::new("CANCELLED", "transfer", "其他任务已停止"));
         }
-        self.req.cancel.check()
+        self.req.cancel.check().map_err(|e| e.stage("transfer"))
     }
     fn transfer(
         &self,
@@ -294,6 +294,40 @@ impl Workers<'_, '_> {
     }
 }
 impl Request<'_> {
+    pub(crate) fn filtered(
+        self,
+        include: impl FnMut(&Path) -> Result<bool>,
+        expected: Option<&str>,
+    ) -> Result<(Plan, String, Option<Counts>)> {
+        use sha2::{Digest, Sha256};
+        use std::io::Write;
+        let start = Instant::now();
+        let req = self.normalized()?;
+        let tree = req.prepare_filtered(include)?;
+        // 枚举顺序不固定。只排序固定长度的摘要，避免重复保留整棵树的路径文本。
+        let mut entries = Vec::with_capacity(tree.dirs.len() + tree.files.len());
+        for item in tree.dirs.iter().chain(&tree.files) {
+            req.cancel.check()?;
+            let mut hash = Sha256::new();
+            write!(hash, "{:?}:{:?}", item.path, item.meta)?;
+            entries.push(hash.finalize());
+        }
+        entries.sort_unstable();
+        let mut hash = Sha256::new();
+        for entry in entries {
+            hash.update(entry);
+        }
+        let signature = format!("{:x}", hash.finalize());
+        if let Some(expected) = expected {
+            if expected != signature {
+                return Err(changed(&req.src));
+            }
+            let report = req.run_prepared(tree, start)?;
+            Ok((report.plan, signature, Some(report.actual)))
+        } else {
+            Ok((tree.plan, signature, None))
+        }
+    }
     /// 每次独立预检。发布前的失败会等待工作线程退出，再按句柄清理。
     pub fn run(&self) -> Result<Report> {
         self.normalized()?.run_local()
@@ -375,7 +409,7 @@ impl Request<'_> {
         self.check_roots(t)?;
         let mut sources = vec![];
         for i in &t.dirs {
-            self.cancel.check()?;
+            self.cancel.check().map_err(|e| e.stage("transfer"))?;
             sources.push(open_item(t, i, &sources, &self.src)?);
             let (parent, n) = match i.parent {
                 Some(k) => (stage.dirs[k].file(), leaf(&i.path)?),
@@ -385,7 +419,10 @@ impl Request<'_> {
                 .dirs
                 .push(create(parent, n, true).map_err(|e| e.stage("transfer").at(&i.path))?);
         }
-        let slots = self.engine.reserve(t.files.len(), &self.cancel)?;
+        let slots = self
+            .engine
+            .reserve(t.files.len(), &self.cancel)
+            .map_err(|e| e.stage("transfer"))?;
         stage.workers = slots.1;
         let w = Workers {
             req: self,

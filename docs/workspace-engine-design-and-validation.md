@@ -255,16 +255,18 @@ Baseline 是可选的稳定缓存来源，独立于主项目和每个 Agent 的�
 
 ### 6.3 目录布局与磁盘占用
 
-**主项目由用户自由组织**。同一 ReFS 卷内无需指定统一的 `projects` 目录。引擎单独登记管理根，用于基线、工作空间和临时目录。主项目与管理根不能相同或互相嵌套，各工作空间也不能重叠。按真实目录身份和祖先关系检查，防止别名绕过。以下目录名仅作示意。
+**已确认 · 按卷集中管理**。同一 ReFS 卷上的多个项目默认共用该卷的管理根，集中存放工作空间、基线和临时目录。用户可以在该卷内自定义管理根。引擎按实际卷身份登记管理根，自动分配工作空间时按项目分组。
+
+主项目由用户自由组织，无需指定统一的 `projects` 目录。主项目与管理根不能相同或互相嵌套，各工作空间也不能重叠。按真实目录身份和祖先关系检查，防止别名绕过。以下目录名仅作示意。
 
 ```text
 D:\YuG-Workspaces\volume\                ReFS 挂载入口
   Team\Apps\App\                         用户的主项目，含 .git、源码和本地缓存
   .yug\                                  已登记的引擎管理根
     baselines\App\v1\target\             稳定缓存，禁止在这里构建
-    workspaces\A\                        Git 直接检出源码到此处
+    workspaces\App\A\                    Git 直接检出源码到此处
       target\                            从 v1 块克隆的可写缓存副本
-    workspaces\B\                        另一个独立检出
+    workspaces\App\B\                    另一个独立检出
       target\                            同样从 v1 继承，后续独立写入
     staging\                             按操作隔离的临时目录
 ```
@@ -317,7 +319,33 @@ yugfs clone R:\Base R:\Clone --dry-run --json
 yugfs clone R:\Base R:\Clone --json
 ```
 
-后续阶段的命令组草案如下，具体参数另议。
+### 8.1 工作空间创建
+
+**已确认**。在当前仓库可识别、管理根可确定且满足部署条件时，支持直接执行 `yugfs workspace create`。引擎自动生成名称、分配不冲突的目标目录，并向调用方返回实际路径。CLI 和 Rust Library 使用相同的分配规则。
+
+调用方也可以指定完整目标路径。显式指定时只使用该位置，路径冲突时报告原因，不覆盖或自动换到其他位置。两种方式都须满足同一 ReFS 卷、目录隔离和身份核验要求。
+
+自动分配沿用[按卷集中管理的约定](#63-目录布局与磁盘占用)。单次指定目标路径不改变该卷的管理根。
+
+**已确认 · 首次自动初始化，保留显式初始化**。首次执行 `yugfs workspace create` 时，若该卷尚未登记管理根，引擎在部署和路径检查通过后自动初始化。受管卷默认使用已核验的卷入口下的 `.yug`，已有 ReFS 卷默认使用卷根下的 `.yug`。已有登记时沿用登记位置。用户也可提前执行 `yugfs init`，或用 `yugfs init --root <目录>` 指定同卷管理根。
+
+初始化只建立管理目录和登记信息，不创建镜像、格式化磁盘或迁移项目。默认位置无权限或已被不属于引擎的目录占用时停止，提示指定其他位置。已登记入口失效时不得回退到宿主目录。`--dry-run` 只展示预计位置和操作，不创建目录或写入登记。
+
+**已确认 · M2 创建规则**。工作空间 ID 独立且不可变，自动目录名为 `ws-短ID`，指定名称时为 `名称-短ID`。显示名称可重复。按主仓名称和本地 Git 公共目录身份短 ID 分组，同一仓库的不同 Worktree 属于同一项目，同名独立仓库互不混用。显式目标可在管理根外，仍须在同卷安全范围内并统一登记。重复初始化同一管理根返回已有信息，指定其他根时拒绝，M2 不迁移。
+
+默认从当前 HEAD 的确定提交创建 detached HEAD。用 `--repo` 指定仓库，`--from` 指定本地可解析的版本，`--branch` 检出未被占用的已有本地分支，`--new-branch` 创建新分支。分支已占用或版本冲突时拒绝。主项目有未提交修改时允许创建，明确提示未带入的修改。默认不抓取远程引用，不复制暂存区或未跟踪源码。
+
+默认 Standard。按[任务与继承规则](project-profiles.md)自动检测、显式选择，允许从明确授权、已停写的可信来源直接继承。返回源码、缓存、准备状态和建议动作，默认不安装、还原或构建。正式不可变基线、租约及恢复属于 M3。
+
+```powershell
+yugfs init --root R:\AgentSpaces
+yugfs workspace create
+yugfs workspace create --repo R:\Projects\App --from dev --new-branch feature/login --name login --dry-run --json
+```
+
+### 8.2 后续命令草案
+
+以下具体参数另议。
 
 ```powershell
 
@@ -328,7 +356,7 @@ yugfs workspace create --from HEAD --task web --task api --baseline <id> --dry-r
 yugfs baseline create --repo R:\Projects\YuG-Git --inherit target --inherit .nsh --json
 
 # 创建独立任务工作空间
-yugfs workspace create --repo R:\Projects\YuG-Git --branch agent/task-001 --from HEAD --path R:\.yug\workspaces\task-001 --baseline <id> --mode lightweight --json
+yugfs workspace create --repo R:\Projects\YuG-Git --new-branch agent/task-001 --from HEAD --path R:\.yug\workspaces\task-001 --baseline <id> --mode lightweight --json
 
 # 查看状态与故障恢复预览
 yugfs workspace list --json

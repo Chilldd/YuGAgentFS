@@ -1,0 +1,535 @@
+//! 同卷工作空间。创建失败时保留已登记的现场，不按路径递归删除。
+mod git;
+mod profiles;
+use crate::{storage::platform::*, *};
+use git::Repo;
+pub use profiles::{Action, Project, Transfer};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    fs::File,
+    io::Write,
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Copy, Default, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Mode {
+    #[default]
+    Standard,
+    Lightweight,
+    CachedCopy,
+    Auto,
+}
+#[derive(Clone, Debug)]
+pub struct Options {
+    pub repo: PathBuf,
+    pub from: Option<String>,
+    pub branch: Option<String>,
+    pub new_branch: Option<String>,
+    pub name: Option<String>,
+    pub path: Option<PathBuf>,
+    pub mode: Mode,
+    pub tasks: Vec<String>,
+    pub source: Option<PathBuf>,
+    pub source_stable: bool,
+    pub trust_config: bool,
+    pub allow_copy: bool,
+    pub cancel: CancelToken,
+    pub progress: Option<fn(Progress)>,
+}
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            repo: ".".into(),
+            from: None,
+            branch: None,
+            new_branch: None,
+            name: None,
+            path: None,
+            mode: Mode::Standard,
+            tasks: vec![],
+            source: None,
+            source_stable: false,
+            trust_config: false,
+            allow_copy: false,
+            cancel: CancelToken::default(),
+            progress: None,
+        }
+    }
+}
+impl Options {
+    fn request<'a>(&self, engine: &'a Engine, source: &Path, dst: &Path) -> Request<'a> {
+        let req = engine
+            .clone_path(source, dst)
+            .cancel_token(self.cancel.clone());
+        if let Some(cb) = self.progress {
+            req.on_progress(cb)
+        } else {
+            req
+        }
+    }
+}
+fn invalid(s: &str) -> Error {
+    Error::new("INVALID_ARGUMENT", "arguments", s)
+}
+fn digest(s: &str) -> String {
+    format!("{:x}", Sha256::digest(s))
+}
+fn leaf(p: &Path) -> Result<&str> {
+    p.file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| unsafe_path("目录名无效"))
+}
+fn relative(s: &str) -> Result<()> {
+    for n in s.split('/') {
+        name(n)?;
+        if n.eq_ignore_ascii_case(".git") {
+            return Err(unsafe_path("禁止 Git 元数据路径"));
+        }
+    }
+    Ok(())
+}
+fn overlaps(a: &Path, b: &Path) -> bool {
+    let a = a.to_string_lossy().replace('/', "\\").to_lowercase();
+    let b = b.to_string_lossy().replace('/', "\\").to_lowercase();
+    Path::new(&a).starts_with(&b) || Path::new(&b).starts_with(&a)
+}
+fn volume_of(p: &Path) -> Result<String> {
+    let cap = capabilities(Chain::open(p)?.last())?;
+    if !cap.can_clone() {
+        return Err(Error::new(
+            "CLONE_UNSUPPORTED",
+            "probe",
+            "工作空间必须使用支持块克隆的 ReFS 卷",
+        )
+        .at(p));
+    }
+    Ok(cap.volume)
+}
+fn same(p: &Path, v: &str) -> Result<Chain> {
+    let chain = Chain::open(p)?;
+    if capabilities(chain.last())?.volume != v {
+        return Err(Error::new("VOLUME_MISMATCH", "probe", "工作空间必须与主仓同卷").at(p));
+    }
+    Ok(chain)
+}
+fn parent(p: &Path) -> Result<&Path> {
+    p.parent().ok_or_else(|| unsafe_path("不能使用卷根"))
+}
+fn mkdir(p: &Path, exclusive: bool) -> Result<Chain> {
+    let pin = Chain::open(parent(p)?)?;
+    let created = match child(pin.last(), leaf(p)?, Some(true), false) {
+        Ok(f) => Some(id(&f)?),
+        Err(e) if !exclusive && e.code == "TARGET_EXISTS" => None,
+        Err(e) => return Err(e.at(p)),
+    };
+    let dir = Chain::open(p)?;
+    if let Some(expected) = created
+        && id(dir.last())? != expected
+    {
+        return Err(unsafe_path("新建目录已被替换").at(p));
+    }
+    if !dir.last().metadata()?.is_dir() {
+        return Err(unsafe_path("目录被文件占用").at(p));
+    }
+    Ok(dir)
+}
+fn write(file: &mut File, value: &impl Serialize) -> Result<()> {
+    file.write_all(&serde_json::to_vec(value).map_err(|_| unsafe_path("无法序列化登记信息"))?)?;
+    file.sync_all()?;
+    Ok(())
+}
+#[derive(Serialize, Deserialize)]
+struct Registration {
+    root: PathBuf,
+    id: Id,
+}
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Initialization {
+    pub volume: String,
+    pub root: PathBuf,
+    pub needs_init: bool,
+    pub initialized: bool,
+}
+fn registry(v: &str) -> Result<(PathBuf, String)> {
+    Ok((
+        volume::registry()?.join("roots"),
+        format!("{}.json", digest(v)),
+    ))
+}
+fn registration(v: &str) -> Result<Option<Registration>> {
+    let (dir, key) = registry(v)?;
+    let pin = match Chain::plain(&dir) {
+        Ok(p) => p,
+        Err(e) if e.os_code == Some(2) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let f = match child(pin.last(), &key, None, true) {
+        Ok(f) => f,
+        Err(e) if e.os_code == Some(2) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    reject_link(&f)?;
+    let r: Registration = serde_json::from_reader(f).map_err(|_| unsafe_path("管理根记录损坏"))?;
+    if local(&r.root)? != r.root || id(same(&r.root, v)?.last())? != r.id {
+        return Err(unsafe_path("管理根已被替换"));
+    }
+    Ok(Some(r))
+}
+// 布局预检和发布分别持锁，避免在扫描缓存期间阻塞其他工作空间。
+fn with_volume_lock<T>(volume: &str, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    use windows::{
+        Win32::{Foundation::*, System::Threading::*},
+        core::HSTRING,
+    };
+    struct Guard(HANDLE);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = ReleaseMutex(self.0);
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+    let key = HSTRING::from(format!(r"Global\YuGFS-{}", digest(volume)));
+    let handle = unsafe { CreateMutexW(None, false, &key)? };
+    match unsafe { WaitForSingleObject(handle, 30000) } {
+        WAIT_OBJECT_0 | WAIT_ABANDONED => {
+            let _guard = Guard(handle);
+            f()
+        }
+        status => {
+            let error = if status == WAIT_TIMEOUT {
+                Error::new("FILE_IN_USE", "lock", "等待管理根初始化超时")
+            } else {
+                windows::core::Error::from_thread().into()
+            };
+            unsafe {
+                CloseHandle(handle)?;
+            }
+            Err(error)
+        }
+    }
+}
+fn layout(repo: &Path, custom: Option<&Path>) -> Result<Initialization> {
+    let volume = volume_of(repo)?;
+    with_volume_lock(&volume, || layout_locked(repo, custom, volume.clone()))
+}
+fn layout_locked(repo: &Path, custom: Option<&Path>, volume: String) -> Result<Initialization> {
+    let existing = registration(&volume)?;
+    let mut base = repo;
+    while let Some(up) = base.parent() {
+        if base
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case(crate::MOUNT_NAME))
+        {
+            break;
+        }
+        base = up
+    }
+    let root = match (custom, existing.as_ref()) {
+        (Some(p), _) => local(p)?,
+        (_, Some(r)) => r.root.clone(),
+        _ => base.join(".yug"),
+    };
+    if overlaps(repo, &root) {
+        return Err(unsafe_path("管理根与项目重叠").at(root));
+    }
+    let pin = same(parent(&root)?, &volume)?;
+    if leaf(&root)?.eq_ignore_ascii_case(crate::MOUNT_NAME)
+        || leaf(&root)?.eq_ignore_ascii_case(".git")
+    {
+        return Err(unsafe_path("管理根名称已保留").at(root));
+    }
+    outside_worktree(&pin, &root)?;
+    if let Some(r) = &existing {
+        if r.root != root {
+            return Err(unsafe_path("已有管理根，不支持迁移").at(&r.root));
+        }
+        outside_worktree(&same(&root, &volume)?, &root)?;
+    } else {
+        absent(pin.last(), leaf(&root)?).map_err(|e| e.at(&root))?
+    }
+    Ok(Initialization {
+        root,
+        volume,
+        needs_init: existing.is_none(),
+        initialized: existing.is_some(),
+    })
+}
+fn initialize(info: &mut Initialization) -> Result<Chain> {
+    with_volume_lock(&info.volume.clone(), || {
+        let parent_pin = same(parent(&info.root)?, &info.volume)?;
+        outside_worktree(&parent_pin, &info.root)?;
+        let expected = match registration(&info.volume)? {
+            Some(r) if r.root == info.root => r.id,
+            Some(_) => return Err(unsafe_path("已有其他管理根，不支持迁移")),
+            None if !info.needs_init => return Err(unsafe_path("管理根登记已丢失")),
+            None => {
+                let (dir, key) = registry(&info.volume)?;
+                let _home = volume::ensure_dir(parent(&dir)?)?;
+                let reg = volume::ensure_dir(&dir)?;
+                register_root(parent_pin.last(), &info.root, reg.last(), &key)?
+            }
+        };
+        let pin = same(&info.root, &info.volume)?;
+        if id(pin.last())? != expected {
+            return Err(unsafe_path("管理根身份改变"));
+        }
+        outside_worktree(&pin, &info.root)?;
+        info.initialized = true;
+        info.needs_init = false;
+        Ok(pin)
+    })
+}
+
+// 始终持有本次创建的对象句柄。失败时只尝试删除该文件和空目录。
+fn register_root(parent: &File, path: &Path, registry: &File, key: &str) -> Result<Id> {
+    let root = child(parent, leaf(path)?, Some(true), false)?;
+    let result = (|| -> Result<Id> {
+        let identity = id(&root)?;
+        let mut temp = child(
+            registry,
+            &format!("{}.tmp", operation_id()),
+            Some(false),
+            false,
+        )?;
+        let record = Registration {
+            root: path.into(),
+            id: identity.clone(),
+        };
+        if let Err(mut e) = write(&mut temp, &record).and_then(|_| publish(&temp, registry, key)) {
+            if let Err(cleanup) = remove(&temp) {
+                e.message.push_str(&format!("，临时登记清理失败 {cleanup}"));
+            }
+            return Err(e);
+        }
+        Ok(identity)
+    })();
+    result.map_err(|mut e| {
+        if let Err(cleanup) = remove(&root) {
+            e.message.push_str(&format!("，管理根清理失败 {cleanup}"));
+        }
+        e.at(path)
+    })
+}
+/// 在指定项目所在卷初始化。预览不写入登记。
+pub fn init(repo: &Path, root: Option<&Path>, dry: bool) -> Result<Initialization> {
+    let project = Repo::load(&Options {
+        repo: repo.into(),
+        ..Options::default()
+    })?;
+    let mut info = layout(&project.main, root)?;
+    same(&project.path, &info.volume)?;
+    if !dry {
+        initialize(&mut info)?;
+    }
+    Ok(info)
+}
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Workspace {
+    pub workspace_id: String,
+    pub name: String,
+    pub path: PathBuf,
+    pub project: String,
+    pub repo: PathBuf,
+    pub commit: String,
+    pub branch: Option<String>,
+    pub management: Initialization,
+    pub requested_mode: Mode,
+    pub actual_mode: Mode,
+    pub projects: Vec<Project>,
+    pub tasks: Vec<String>,
+    pub transfers: Vec<Transfer>,
+    pub next_actions: Vec<Action>,
+    pub warnings: Vec<String>,
+    pub directory_created: bool,
+    pub workspace_created: bool,
+    pub preparation_required: bool,
+    pub source_ready: bool,
+    pub cache_complete: bool,
+}
+fn check_destination(path: &Path, repo: &Repo, info: &Initialization) -> Result<Chain> {
+    if leaf(path)?.eq_ignore_ascii_case(crate::MOUNT_NAME)
+        || leaf(path)?.eq_ignore_ascii_case(".git")
+    {
+        return Err(unsafe_path("受管入口名称不能作为工作空间"));
+    }
+    let managed = info.root.join("workspaces").join(&repo.key);
+    if [&repo.path, &repo.main].iter().any(|p| overlaps(path, p))
+        || overlaps(path, &info.root) && parent(path)? != managed
+    {
+        return Err(unsafe_path("显式路径与主仓、工作树或管理根重叠"));
+    }
+    let pin = same(parent(path)?, &info.volume)?;
+    absent(pin.last(), leaf(path)?)?;
+    outside_worktree(&pin, path)?;
+    Ok(pin)
+}
+fn outside_worktree(pin: &Chain, path: &Path) -> Result<()> {
+    let serial = id(pin.last())?.0;
+    for (dir, identity) in pin.nodes.iter().zip(&pin.ids).rev() {
+        if identity.0 != serial {
+            break;
+        }
+        match child(dir, ".git", None, false) {
+            Ok(_) => return Err(unsafe_path("禁止嵌入其他 Git 工作树").at(path)),
+            Err(e) if e.os_code == Some(2) => (),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+impl Engine {
+    pub fn plan_workspace(&self, opts: &Options) -> Result<Workspace> {
+        self.workspace(opts, false)
+    }
+    pub fn create_workspace(&self, opts: &Options) -> Result<Workspace> {
+        self.workspace(opts, true)
+    }
+    fn workspace(&self, o: &Options, run: bool) -> Result<Workspace> {
+        o.cancel.check()?;
+        let repo = Repo::load(o)?;
+        let info = layout(&repo.main, None)?;
+        same(&repo.path, &info.volume)?;
+        let uid = operation_id();
+        let short = &digest(&uid)[..12];
+        let label = o.name.as_deref().unwrap_or("ws");
+        name(label)?;
+        let dir = format!("{label}-{short}");
+        name(&dir)?;
+        let project = info.root.join("workspaces").join(&repo.key);
+        let path = if let Some(p) = &o.path {
+            local(p)?
+        } else {
+            project.join(&dir)
+        };
+        let _parent = if o.path.is_some() {
+            Some(check_destination(&path, &repo, &info)?)
+        } else {
+            match Chain::open(&project) {
+                Ok(pin) => {
+                    outside_worktree(&pin, &path)?;
+                    absent(pin.last(), &dir)?;
+                    Some(pin)
+                }
+                Err(e) if e.os_code == Some(2) => {
+                    match Chain::open(parent(&project)?) {
+                        Ok(pin) => outside_worktree(&pin, &path)?,
+                        Err(e) if e.os_code == Some(2) => (),
+                        Err(e) => return Err(e),
+                    }
+                    None
+                }
+                Err(e) => return Err(e),
+            }
+        };
+        let mut ws = Workspace {
+            workspace_id: uid,
+            name: o.name.clone().unwrap_or(dir),
+            path,
+            project: repo.key.clone(),
+            repo: repo.path.clone(),
+            commit: repo.oid.clone(),
+            branch: o.branch.clone().or(o.new_branch.clone()),
+            management: info,
+            requested_mode: o.mode,
+            actual_mode: Mode::Standard,
+            projects: vec![],
+            tasks: vec![],
+            transfers: vec![],
+            next_actions: vec![],
+            warnings: vec![],
+            directory_created: false,
+            workspace_created: false,
+            preparation_required: false,
+            source_ready: false,
+            cache_complete: false,
+        };
+        if repo.dirty {
+            ws.warnings
+                .push("来源原始内容可能存在未提交修改，仅检出指定提交".into())
+        }
+        if !repo.special.is_empty() {
+            ws.warnings
+                .push("目标含链接或子模块，不自动初始化子模块".into())
+        }
+        profiles::plan(self, &repo, o, &mut ws)?;
+        o.cancel.check()?;
+        if !run {
+            return Ok(ws);
+        }
+        let result = (|| -> Result<()> {
+            let _root = initialize(&mut ws.management)?;
+            o.cancel.check()?;
+            let records = mkdir(&ws.management.root.join("records"), false)?;
+            let _dirs = if o.path.is_none() {
+                Some((mkdir(parent(&project)?, false)?, mkdir(&project, false)?))
+            } else {
+                None
+            };
+            let _validated = check_destination(&ws.path, &repo, &ws.management)?;
+            let dst = mkdir(&ws.path, true)?;
+            ws.directory_created = true;
+            let mut record = child(
+                records.last(),
+                &format!("{}.json", ws.workspace_id),
+                Some(false),
+                false,
+            )?;
+            write(
+                &mut record,
+                &serde_json::json!({"path":ws.path,"workspaceId":ws.workspace_id,"id":id(dst.last())?,"repo":ws.repo,"commit":ws.commit}),
+            )?;
+            o.cancel.check()?;
+            repo.checkout(o, &ws.path)?;
+            ws.workspace_created = true;
+            repo.verify_checkout(&ws.path)?;
+            ws.source_ready = true;
+            o.cancel.check()?;
+            profiles::execute(self, &repo, o, &mut ws)?;
+            ws.cache_complete = !ws.transfers.is_empty();
+            Ok(())
+        })();
+        if let Err(mut e) = result {
+            ws.preparation_required = true;
+            let details = e.data.take();
+            e.data = Some(Box::new(
+                serde_json::json!({"workspace":ws,"failure":details}),
+            ));
+            return Err(e);
+        }
+        Ok(ws)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn interrupted_registration_preserves_existing_record() {
+        let temp = tempfile::tempdir().unwrap();
+        let pin = Chain::plain(temp.path()).unwrap();
+        let root = temp.path().join("root");
+        let key = "registration.json";
+        std::fs::write(temp.path().join(key), b"existing").unwrap();
+        assert!(register_root(pin.last(), &root, pin.last(), key).is_err());
+        assert!(!root.exists());
+        assert_eq!(std::fs::read(temp.path().join(key)).unwrap(), b"existing");
+        assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 1);
+        let expected = register_root(pin.last(), &root, pin.last(), "new.json").unwrap();
+        assert_eq!(id(Chain::plain(&root).unwrap().last()).unwrap(), expected);
+    }
+    #[test]
+    fn cancellation_precedes_git() {
+        let o = Options::default();
+        o.cancel.cancel();
+        assert_eq!(
+            Engine::new().create_workspace(&o).unwrap_err().exit_code(),
+            130
+        );
+    }
+}

@@ -59,7 +59,7 @@ fn wait<T>(mut f: impl FnMut() -> Result<T>) -> Result<T> {
         }
     }
 }
-fn registry() -> Result<PathBuf> {
+pub(crate) fn registry() -> Result<PathBuf> {
     let p = if let Some(v) = std::env::var_os("YUGFS_HOME") {
         PathBuf::from(v)
     } else {
@@ -93,7 +93,7 @@ fn write_record(parent: &File, rec: &Record) -> Result<()> {
     file.sync_all()?;
     Ok(())
 }
-fn ensure_dir(p: &Path) -> Result<Chain> {
+pub(crate) fn ensure_dir(p: &Path) -> Result<Chain> {
     let parent = Chain::plain(p.parent().ok_or_else(|| unsafe_path("不允许卷根"))?)?;
     let n = p
         .file_name()

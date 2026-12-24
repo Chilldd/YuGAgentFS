@@ -7,6 +7,8 @@ publish = false
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+toml = "0.8"
+sha2 = "0.10"
 windows = { workspace = true, features = [
 "Wdk_Foundation","Wdk_Storage_FileSystem","Win32_Security_Authorization",
 "Win32_Storage_Vhd","Win32_System_IO","Win32_System_Com","Win32_System_Com_StructuredStorage",
@@ -15,4 +17,3 @@ windows = { workspace = true, features = [
 
 [dev-dependencies]
 tempfile.workspace = true
-sha2 = "0.10"

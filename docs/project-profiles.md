@@ -1,6 +1,10 @@
 # Project Profiles 与任务继承计划
 
-**状态为设计建议。** 本文的配置、数据类型和命令尚未实现。已验证部分见[构建缓存](experiments/cache-control.md)、[跨栈实验](experiments/cross-stack.md)和[合并样本](../benchmarks/results/plan-163619-ddcc52.json)。
+**M2 已确认范围**。从目标提交自动识别子项目，按用户显式选择的任务决定继承。无配置和未知项目均可用 Standard。可选的 `.yug-workspace.toml` 仅声明数据，显式参数优先于受信配置、检测及内置默认值。未经信任的分支配置不授予任何权限。第 3 节完整示例包含后续基线与租约设计，并非 M2 全部字段。
+
+优先支持 Rust、NSH、npm、.NET 和混合仓库。Cargo 和 NSH 仅继承已验证任务产物，npm 安装树须显式验证，Vite、React、Vue 不默认继承框架缓存。pnpm、Yarn 建议原生安装，.NET 建议 Restore 和重建。创建结果分别报告源码、缓存、准备状态和可供调用方选择的后续命令，不自动执行。
+
+正式基线在 M3 引入。M2 允许调用方明确指定可信、停止写入的来源并保证整个读取期稳定，检查来源版本、任务兼容性、活动证据及路径冲突。无法确认时拒绝继承，检查锁不能代替停写保证。已验证部分见[构建缓存](experiments/cache-control.md)、[跨栈实验](experiments/cross-stack.md)和[合并样本](../benchmarks/results/plan-163619-ddcc52.json)。
 
 ## 1. 最小边界
 
@@ -42,6 +46,23 @@ Profiles 是 core 内部的有限规则集。输入为目标树文件清单、�
 实现时再评估真实项目收益、版本兼容性、依赖变更及写入隔离。首版不要求实现上述优化，也不自动执行安装脚本。
 
 ## 3. 声明与优先级
+
+M2 从目标提交读取配置，须显式传入 `--trust-config`。当前支持 version、workspace.tasks 和 task 的 id、root、command、inherit、required。未知字段拒绝。CLI 显式任务覆盖默认任务。最小示例如下。
+
+```toml
+version = 1
+[workspace]
+tasks = ["build"]
+
+[[task]]
+id = "build"
+root = "."
+command = ["cargo", "build"]
+inherit = ["target"]
+required = true
+```
+
+当前 command 仅匹配支持的任务入口，不授予执行权限。支持 cargo build（可加 --release）、node scripts/nsh.mjs build、npm ci 或 npm run build、pnpm install 或 pnpm run build、yarn install 或 yarn build、dotnet build 或 restore（可带项目或解决方案文件名）。Cargo 和 npm 继承分别要求受控的普通 Cargo.lock 和 package-lock.json。NSH 要求受控的 scripts/nsh.mjs，仅允许 target、.nsh/out 和 .nsh/rust-describe。扫描排除 .cargo-lock、.vite 和 .cache 及其子树。未实现任意目录白名单、完整依赖图分析、工具版本自动核验、跨提交产物兼容推导或下方完整配置的所有字段。调用方负责核实所选任务的产物来源与兼容条件。
 
 建议项目文件为 `.yug-workspace.toml`，只描述数据。下例展示显式任务和可选目录。命令用于匹配已知调用，不授予执行权限。
 
