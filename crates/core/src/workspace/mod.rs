@@ -80,6 +80,9 @@ impl Options {
 fn invalid(s: &str) -> Error {
     Error::new("INVALID_ARGUMENT", "arguments", s)
 }
+pub(super) fn is_not_found(e: &Error) -> bool {
+    matches!(e.os_code, Some(2 | 3))
+}
 fn digest(s: &str) -> String {
     format!("{:x}", Sha256::digest(s))
 }
@@ -170,12 +173,12 @@ fn registration(v: &str) -> Result<Option<Registration>> {
     let (dir, key) = registry(v)?;
     let pin = match Chain::plain(&dir) {
         Ok(p) => p,
-        Err(e) if e.os_code == Some(2) => return Ok(None),
+        Err(e) if is_not_found(&e) => return Ok(None),
         Err(e) => return Err(e),
     };
     let f = match child(pin.last(), &key, None, true) {
         Ok(f) => f,
-        Err(e) if e.os_code == Some(2) => return Ok(None),
+        Err(e) if is_not_found(&e) => return Ok(None),
         Err(e) => return Err(e),
     };
     reject_link(&f)?;
@@ -384,7 +387,7 @@ fn outside_worktree(pin: &Chain, path: &Path) -> Result<()> {
         }
         match child(dir, ".git", None, false) {
             Ok(_) => return Err(unsafe_path("禁止嵌入其他 Git 工作树").at(path)),
-            Err(e) if e.os_code == Some(2) => (),
+            Err(e) if is_not_found(&e) => (),
             Err(e) => return Err(e),
         }
     }
@@ -435,10 +438,10 @@ impl Engine {
                     absent(pin.last(), &dir)?;
                     Some(pin)
                 }
-                Err(e) if e.os_code == Some(2) => {
+                Err(e) if is_not_found(&e) => {
                     match Chain::open(parent(&project)?) {
                         Ok(pin) => outside_worktree(&pin, &path)?,
-                        Err(e) if e.os_code == Some(2) => (),
+                        Err(e) if is_not_found(&e) => (),
                         Err(e) => return Err(e),
                     }
                     None

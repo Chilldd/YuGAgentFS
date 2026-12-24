@@ -4,14 +4,18 @@ use yugfs_core::{
     workspace::{self, InfoOptions, ListOptions, Mode, Options, RecoverOptions, RemoveOptions},
     *,
 };
-fn invalid() -> Error {
-    Error::new(
-        "INVALID_ARGUMENT",
-        "arguments",
-        "用法：init [--repo 路径] [--root 目录] | workspace create [...] | workspace list [--repo 路径] [--all] | workspace info <目标> [--repo 路径] [--all] | workspace remove <目标> [--repo 路径] [--all] [--force] [--delete-branch] [--dry-run] | workspace recover [目标] [--repo 路径] [--all] [--force] [--dry-run]",
-    )
+fn invalid_usage(msg: &str) -> Error {
+    Error::new("INVALID_ARGUMENT", "arguments", msg)
 }
+const USAGE_INIT: &str = "用法：yugfs init [--repo 路径] [--root 目录] [--dry-run]";
+const USAGE_CREATE: &str = "用法：yugfs workspace create [--repo 路径] [--from 版本] [--branch 名称 | --new-branch 名称] [--name 名称] [--path 路径] [--mode standard|lightweight|cached-copy|auto] [--task ID] [--source 工作树 --source-stable] [--trust-config] [--allow-copy] [--dry-run]";
+const USAGE_LIST: &str = "用法：yugfs workspace list [--repo 路径] [--all]";
+const USAGE_INFO: &str = "用法：yugfs workspace info <目标> [--repo 路径] [--all]";
+const USAGE_REMOVE: &str = "用法：yugfs workspace remove <目标> [--repo 路径] [--all] [--force] [--delete-branch] [--dry-run]";
+const USAGE_RECOVER: &str =
+    "用法：yugfs workspace recover [目标] [--repo 路径] [--all] [--force] [--dry-run]";
 fn parse(args: &[String], init: bool) -> Result<(Options, Option<PathBuf>, bool)> {
+    let usage = if init { USAGE_INIT } else { USAGE_CREATE };
     let mut o = Options::default();
     let mut root = None;
     let mut dry = false;
@@ -19,19 +23,19 @@ fn parse(args: &[String], init: bool) -> Result<(Options, Option<PathBuf>, bool)
     let mut it = args.iter();
     while let Some(flag) = it.next() {
         if flag != "--task" && !seen.insert(flag) {
-            return Err(invalid());
+            return Err(invalid_usage(usage));
         }
         let mut next = || {
             it.next()
                 .filter(|s| !s.is_empty() && !s.starts_with("--"))
                 .cloned()
-                .ok_or_else(invalid)
+                .ok_or_else(|| invalid_usage(usage))
         };
         match flag.as_str() {
             "--repo" => o.repo = next()?.into(),
             "--dry-run" => dry = true,
             "--root" if init => root = Some(next()?.into()),
-            _ if init => return Err(invalid()),
+            _ if init => return Err(invalid_usage(usage)),
             "--name" => o.name = Some(next()?),
             "--path" => o.path = Some(next()?.into()),
             "--from" => o.from = Some(next()?),
@@ -43,7 +47,7 @@ fn parse(args: &[String], init: bool) -> Result<(Options, Option<PathBuf>, bool)
                     "lightweight" => Mode::Lightweight,
                     "cached-copy" => Mode::CachedCopy,
                     "auto" => Mode::Auto,
-                    _ => return Err(invalid()),
+                    _ => return Err(invalid_usage(usage)),
                 }
             }
             "--task" => o.tasks.push(next()?),
@@ -51,7 +55,7 @@ fn parse(args: &[String], init: bool) -> Result<(Options, Option<PathBuf>, bool)
             "--source-stable" => o.source_stable = true,
             "--trust-config" => o.trust_config = true,
             "--allow-copy" => o.allow_copy = true,
-            _ => return Err(invalid()),
+            _ => return Err(invalid_usage(usage)),
         }
     }
     Ok((o, root, dry))
@@ -81,6 +85,7 @@ struct LifecycleArgs {
 }
 fn parse_lifecycle(
     args: &[String],
+    usage: &str,
     allow_target: bool,
     require_target: bool,
     allow_force: bool,
@@ -100,54 +105,56 @@ fn parse_lifecycle(
     while let Some(arg) = it.next() {
         if arg.starts_with("--") {
             if !seen.insert(arg.as_str()) {
-                return Err(invalid());
+                return Err(invalid_usage(usage));
             }
             match arg.as_str() {
                 "--repo" => {
                     let v = it
                         .next()
                         .filter(|s| !s.is_empty() && !s.starts_with("--"))
-                        .ok_or_else(invalid)?;
+                        .ok_or_else(|| invalid_usage(usage))?;
                     out.repo = v.into();
                 }
                 "--all" => out.all = true,
                 "--force" if allow_force => out.force = true,
                 "--delete-branch" if allow_delete_branch => out.delete_branch = true,
                 "--dry-run" if allow_dry_run => out.dry_run = true,
-                _ => return Err(invalid()),
+                _ => return Err(invalid_usage(usage)),
             }
-        } else if allow_target && out.target.is_none() && !arg.is_empty() {
+        } else if allow_target && out.target.is_none() && !arg.is_empty() && !arg.starts_with('-') {
             out.target = Some(arg.clone());
         } else {
-            return Err(invalid());
+            return Err(invalid_usage(usage));
         }
     }
     if require_target && out.target.is_none() {
-        return Err(invalid());
+        return Err(invalid_usage(usage));
     }
     Ok(out)
 }
 pub fn list(engine: &Engine, args: &[String]) -> Result<Value> {
-    let a = parse_lifecycle(args, false, false, false, false, false)?;
+    let a = parse_lifecycle(args, USAGE_LIST, false, false, false, false, false)?;
     Ok(json!(engine.list_workspaces(&ListOptions {
         repo: a.repo,
         all: a.all,
     })?))
 }
 pub fn info(engine: &Engine, args: &[String]) -> Result<Value> {
-    let a = parse_lifecycle(args, true, true, false, false, false)?;
+    let a = parse_lifecycle(args, USAGE_INFO, true, true, false, false, false)?;
+    let target = a.target.ok_or_else(|| invalid_usage(USAGE_INFO))?;
     Ok(json!(engine.workspace_info(&InfoOptions {
         repo: a.repo,
-        target: a.target.unwrap(),
+        target,
         all: a.all,
     })?))
 }
 pub fn remove(engine: &Engine, args: &[String]) -> Result<Value> {
-    let a = parse_lifecycle(args, true, true, true, true, true)?;
+    let a = parse_lifecycle(args, USAGE_REMOVE, true, true, true, true, true)?;
+    let target = a.target.ok_or_else(|| invalid_usage(USAGE_REMOVE))?;
     let cancel = super::cancellation()?;
     Ok(json!(engine.remove_workspace(&RemoveOptions {
         repo: a.repo,
-        target: a.target.unwrap(),
+        target,
         all: a.all,
         force: a.force,
         delete_branch: a.delete_branch,
@@ -156,7 +163,7 @@ pub fn remove(engine: &Engine, args: &[String]) -> Result<Value> {
     })?))
 }
 pub fn recover(engine: &Engine, args: &[String]) -> Result<Value> {
-    let a = parse_lifecycle(args, true, false, true, false, true)?;
+    let a = parse_lifecycle(args, USAGE_RECOVER, true, false, true, false, true)?;
     let cancel = super::cancellation()?;
     Ok(json!(engine.recover_workspaces(&RecoverOptions {
         repo: a.repo,
@@ -306,6 +313,9 @@ fn show_recover(v: &Value) {
         }
         if let Some(reason) = item["reason"].as_str() {
             println!("    说明  {reason}");
+        }
+        for w in item["warnings"].as_array().into_iter().flatten() {
+            println!("    提示  {}", w.as_str().unwrap_or(""));
         }
     }
     for e in v["errors"].as_array().into_iter().flatten() {

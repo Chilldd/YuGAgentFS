@@ -382,7 +382,7 @@ pub(super) fn plan(engine: &Engine, repo: &Repo, o: &Options, ws: &mut Workspace
                 )?;
                 let from = src.join(&path);
                 match Chain::open(&from) {
-                    Err(e) if !needed && e.os_code == Some(2) => {
+                    Err(e) if !needed && is_not_found(&e) => {
                         reason = "来源缺少可选缓存";
                         continue;
                     }

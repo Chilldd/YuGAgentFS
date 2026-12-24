@@ -345,7 +345,7 @@ fn delete_record_file(records_dir: &File, workspace_id: &str) -> Result<bool> {
             crate::storage::platform::remove(&f)?;
             Ok(true)
         }
-        Err(e) if e.os_code == Some(2) => Ok(false),
+        Err(e) if is_not_found(&e) => Ok(false),
         Err(e) => Err(e),
     }
 }
@@ -424,7 +424,7 @@ fn load_all_records(
             }
             c
         }
-        Err(e) if matches!(e.os_code, Some(2 | 3)) => return Ok((vec![], vec![])),
+        Err(e) if is_not_found(&e) => return Ok((vec![], vec![])),
         Err(e) => return Err(e),
     };
 
@@ -569,7 +569,7 @@ fn inspect_record(
             }
             (true, matched)
         }
-        Err(e) if matches!(e.os_code, Some(2 | 3)) => (false, false),
+        Err(e) if is_not_found(&e) => (false, false),
         Err(e) => {
             warnings.push(format!("无法安全打开工作空间目录：{}", e.message));
             (true, false)
@@ -686,7 +686,11 @@ fn inspect_record(
     }
 }
 
-fn select_target<'a>(records: &'a [LoadedRecord], target: &str) -> Result<&'a LoadedRecord> {
+fn select_target<'a>(
+    records: &'a [LoadedRecord],
+    errors: &[Error],
+    target: &str,
+) -> Result<&'a LoadedRecord> {
     if target.is_empty() {
         return Err(invalid("目标工作空间标识不能为空"));
     }
@@ -710,7 +714,20 @@ fn select_target<'a>(records: &'a [LoadedRecord], target: &str) -> Result<&'a Lo
         })
         .collect();
     match matches.len() {
-        0 => Err(Error::new("WORKSPACE_NOT_FOUND", "locate", "未找到匹配的工作空间").at(target)),
+        0 => {
+            if let Ok(expected) = record_file_name(target)
+                && let Some(corrupt) = errors.iter().find(|e| {
+                    e.path
+                        .as_deref()
+                        .and_then(|p| Path::new(p).file_name())
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.eq_ignore_ascii_case(&expected))
+                })
+            {
+                return Err(corrupt.clone());
+            }
+            Err(Error::new("WORKSPACE_NOT_FOUND", "locate", "未找到匹配的工作空间").at(target))
+        }
         1 => Ok(matches.remove(0)),
         _ => {
             let ids: Vec<_> = matches
@@ -787,8 +804,8 @@ pub(super) fn info_in_root(
     project_filter: Option<&str>,
     target: &str,
 ) -> Result<WorkspaceInfo> {
-    let (loaded, _) = load_all_records(root, volume, project_filter, &CancelToken::default())?;
-    Ok(select_target(&loaded, target)?.info.clone())
+    let (loaded, errors) = load_all_records(root, volume, project_filter, &CancelToken::default())?;
+    Ok(select_target(&loaded, &errors, target)?.info.clone())
 }
 
 pub fn remove(opts: &RemoveOptions) -> Result<RemoveResult> {
@@ -816,8 +833,8 @@ pub(super) fn remove_in_root(
     opts: &RemoveOptions,
 ) -> Result<RemoveResult> {
     opts.cancel.check()?;
-    let (loaded, _) = load_all_records(root, volume, project_filter, &opts.cancel)?;
-    let found = select_target(&loaded, &opts.target)?;
+    let (loaded, errors) = load_all_records(root, volume, project_filter, &opts.cancel)?;
+    let found = select_target(&loaded, &errors, &opts.target)?;
     let mut rec = found.raw.clone();
 
     let _lock = WorkspaceLock::try_acquire(&rec.workspace_id)?.ok_or_else(|| {
@@ -907,7 +924,7 @@ pub(super) fn remove_in_root(
         if git::branch_head(main, &b)?.is_none() {
             return Err(Error::new("GIT_ERROR", "preflight", "目标分支不存在"));
         }
-        Some(b)
+        Some((b, main.to_path_buf()))
     } else {
         None
     };
@@ -919,7 +936,7 @@ pub(super) fn remove_in_root(
             dry_run: true,
             directory_removed: false,
             git_unregistered: false,
-            branch_deleted: branch_to_delete,
+            branch_deleted: branch_to_delete.map(|(b, _)| b),
             record_removed: false,
         });
     }
@@ -942,9 +959,8 @@ pub(super) fn remove_in_root(
     cleanup_empty_project_dir(root, info.project.as_deref(), volume);
 
     let mut branch_deleted = None;
-    if let Some(branch) = branch_to_delete {
-        let main = info.main_repo.as_deref().unwrap();
-        match git::delete_branch(main, &branch, opts.force) {
+    if let Some((branch, main)) = branch_to_delete {
+        match git::delete_branch(&main, &branch, opts.force) {
             Ok(()) => branch_deleted = Some(branch),
             Err(mut e) => {
                 let partial = RemoveResult {
@@ -998,7 +1014,7 @@ fn purge_workspace_artifacts(
             let dir_handle = reopen_owned(parent_chain.last(), leaf_name)?;
             let has_regular_git_file = match child(&dir_handle, ".git", None, false) {
                 Ok(f) => !is_link(&f)? && f.metadata()?.is_file(),
-                Err(e) if e.os_code == Some(2) => false,
+                Err(e) if is_not_found(&e) => false,
                 Err(e) => return Err(e),
             };
             if has_regular_git_file {
@@ -1009,7 +1025,7 @@ fn purge_workspace_artifacts(
                     Ok(()) => {
                         git_unregistered = true;
                         match Chain::open(&rec.path) {
-                            Err(e) if matches!(e.os_code, Some(2 | 3)) => directory_removed = true,
+                            Err(e) if is_not_found(&e) => directory_removed = true,
                             Ok(_) => {
                                 remove_tree_verified(
                                     parent_chain.last(),
@@ -1172,7 +1188,7 @@ pub(super) fn recover_in_root(
     let (loaded, mut errors) = load_all_records(root, volume, project_filter, &opts.cancel)?;
 
     let targets: Vec<&LoadedRecord> = if let Some(target) = &opts.target {
-        let found = select_target(&loaded, target)?;
+        let found = select_target(&loaded, &errors, target)?;
         match found.info.status {
             WorkspaceStatus::InProgress => {
                 return Err(Error::new(
@@ -1381,7 +1397,10 @@ pub(super) fn recover_in_root(
             continue;
         }
 
-        let rec_dir = records_chain.as_ref().unwrap().last();
+        let rec_dir = records_chain
+            .as_ref()
+            .ok_or_else(|| Error::new("INTERNAL_ERROR", "recover", "缺少记录目录句柄"))?
+            .last();
         let mut updating = item.raw.clone();
         updating.state = Some(RecordState::Removing);
         updating.updated_at_ms = Some(now_ms());
@@ -1682,6 +1701,11 @@ mod tests {
         assert_eq!(old_info.status, WorkspaceStatus::Ready);
         assert_eq!(old_info.project.as_deref(), Some(fx.project_key.as_str()));
         assert_eq!(old_info.record_state, None);
+
+        // 查询已损坏记录时直接返回记录损坏错误而非误导性的未找到
+        let corrupt =
+            info_in_root(&fx.root, &fx.volume, Some(&fx.project_key), "broken").unwrap_err();
+        assert_eq!(corrupt.code, "PATH_UNSAFE");
     }
 
     #[test]
