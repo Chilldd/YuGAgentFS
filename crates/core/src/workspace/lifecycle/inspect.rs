@@ -1,0 +1,682 @@
+use super::{
+    super::{
+        git::{self, RepoRef, WorktreeEntry, WorktreeStatus},
+        *,
+    },
+    lease::{LeaseInfo, inspect_leases},
+    lock::{WorkspaceLock, has_active_build_lock_once, is_operation_temp_name},
+    record::{
+        RecordError, RecordState, WorkspaceRecord, normalize_rel_path, path_eq, read_record,
+        record_file_name, resolve_scope,
+    },
+};
+use std::collections::HashMap;
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum HeadPreservation {
+    OnBranch,
+    SavedByRef,
+    UnsavedDetached,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum UsageState {
+    Creating,
+    Removing,
+    Building,
+    Leased,
+    Idle,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum WorkspaceStatus {
+    Ready,
+    InProgress,
+    Incomplete,
+    Missing,
+    Unregistered,
+    IdentityMismatch,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceInfo {
+    pub workspace_id: String,
+    pub name: String,
+    pub path: PathBuf,
+    pub project: Option<String>,
+    pub repo: PathBuf,
+    pub main_repo: Option<PathBuf>,
+    pub commit: String,
+    pub branch: Option<String>,
+    pub branch_created: bool,
+    pub requested_mode: Option<Mode>,
+    pub actual_mode: Option<Mode>,
+    pub baseline_id: Option<String>,
+    pub record_state: Option<RecordState>,
+    pub status: WorkspaceStatus,
+    pub usage_state: UsageState,
+    pub active: bool,
+    pub active_leases: Vec<LeaseInfo>,
+    pub active_build_detected: Option<bool>,
+    pub directory_exists: bool,
+    pub identity_matched: bool,
+    pub git_registered: bool,
+    pub git_locked: bool,
+    pub git_prunable: bool,
+    pub dirty: Option<bool>,
+    pub tracked_modified_count: usize,
+    pub untracked_count: usize,
+    pub unknown_ignored_count: usize,
+    pub unknown_ignored_sample: Vec<String>,
+    pub managed_cache_paths: Vec<String>,
+    pub detached_head: bool,
+    pub detached_commit_saved: Option<bool>,
+    pub head_preservation: HeadPreservation,
+    pub actual_head: Option<String>,
+    pub actual_branch: Option<String>,
+    pub directory_created: bool,
+    pub workspace_created: bool,
+    pub source_ready: bool,
+    pub cache_complete: bool,
+    pub recoverable: bool,
+    pub created_at_ms: Option<u64>,
+    pub updated_at_ms: Option<u64>,
+    pub last_error: Option<RecordError>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ListOptions {
+    pub repo: PathBuf,
+    pub all: bool,
+}
+
+impl Default for ListOptions {
+    fn default() -> Self {
+        Self {
+            repo: ".".into(),
+            all: false,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceList {
+    pub management: Option<Initialization>,
+    pub project: Option<String>,
+    pub workspaces: Vec<WorkspaceInfo>,
+    pub errors: Vec<Error>,
+}
+
+#[derive(Clone, Debug)]
+pub struct InfoOptions {
+    pub repo: PathBuf,
+    pub target: String,
+    pub all: bool,
+}
+
+impl InfoOptions {
+    pub fn new(target: impl Into<String>) -> Self {
+        Self {
+            repo: ".".into(),
+            target: target.into(),
+            all: false,
+        }
+    }
+}
+
+pub(super) struct LoadedRecord {
+    pub(super) raw: WorkspaceRecord,
+    pub(super) info: WorkspaceInfo,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct ClassifiedStatus {
+    pub(super) tracked_modified: Vec<String>,
+    pub(super) untracked: Vec<String>,
+    pub(super) unknown_ignored: Vec<String>,
+}
+
+fn is_managed_cache_entry(entry: &str, managed_cache_paths: &[String]) -> bool {
+    let norm = normalize_rel_path(entry).to_ascii_lowercase();
+    if norm.is_empty() {
+        return false;
+    }
+    managed_cache_paths.iter().any(|m| {
+        let base = normalize_rel_path(m).to_ascii_lowercase();
+        !base.is_empty() && (norm == base || norm.starts_with(&format!("{base}/")))
+    })
+}
+
+fn is_tool_temp_path(entry: &str) -> bool {
+    let norm = normalize_rel_path(entry);
+    !norm.is_empty() && norm.split('/').any(is_operation_temp_name)
+}
+
+pub(super) fn classify_worktree_status(
+    raw: WorktreeStatus,
+    managed_cache_paths: &[String],
+) -> ClassifiedStatus {
+    let untracked = raw
+        .untracked
+        .into_iter()
+        .filter(|p| !is_tool_temp_path(p))
+        .collect();
+    let unknown_ignored = raw
+        .ignored
+        .into_iter()
+        .filter(|p| !is_managed_cache_entry(p, managed_cache_paths) && !is_tool_temp_path(p))
+        .collect();
+    ClassifiedStatus {
+        tracked_modified: raw.tracked_modified,
+        untracked,
+        unknown_ignored,
+    }
+}
+
+pub(super) fn format_sample(items: &[String], limit: usize) -> String {
+    let shown: Vec<&str> = items.iter().take(limit).map(String::as_str).collect();
+    if items.len() > limit {
+        format!("{} 等共 {} 项", shown.join("、"), items.len())
+    } else {
+        shown.join("、")
+    }
+}
+
+fn resolve_main_and_project(
+    rec: &WorkspaceRecord,
+) -> (Option<PathBuf>, Option<String>, Option<String>) {
+    if let (Some(main), Some(project)) = (&rec.main_repo, &rec.project) {
+        return (Some(main.clone()), Some(project.clone()), None);
+    }
+    let probe = rec.main_repo.as_deref().unwrap_or(&rec.repo);
+    match RepoRef::load(probe) {
+        Ok(r) => (
+            Some(rec.main_repo.clone().unwrap_or(r.main)),
+            Some(rec.project.clone().unwrap_or(r.key)),
+            None,
+        ),
+        Err(e) => (
+            rec.main_repo.clone(),
+            rec.project.clone(),
+            Some(format!("无法定位主仓：{}", e.message)),
+        ),
+    }
+}
+
+fn cached_worktrees<'a>(
+    cache: &'a mut HashMap<PathBuf, std::result::Result<Vec<WorktreeEntry>, String>>,
+    main: &Path,
+) -> &'a std::result::Result<Vec<WorktreeEntry>, String> {
+    cache
+        .entry(main.to_path_buf())
+        .or_insert_with(|| git::list_worktrees(main).map_err(|e| e.message))
+}
+
+pub(super) fn match_worktree<'a>(
+    entries: &'a [WorktreeEntry],
+    path: &Path,
+    expected_id: Option<&Id>,
+) -> Option<&'a WorktreeEntry> {
+    if let Some(found) = entries.iter().find(|e| path_eq(&e.path, path)) {
+        return Some(found);
+    }
+    let expected = expected_id?;
+    entries.iter().find(|e| {
+        Chain::open(&e.path)
+            .ok()
+            .and_then(|c| id(c.last()).ok())
+            .is_some_and(|actual| &actual == expected)
+    })
+}
+
+pub(super) fn inspect_record(
+    rec: &WorkspaceRecord,
+    volume: &str,
+    lock_held: bool,
+    worktrees_cache: &mut HashMap<PathBuf, std::result::Result<Vec<WorktreeEntry>, String>>,
+) -> WorkspaceInfo {
+    let mut warnings = vec![];
+    let (main_repo, project, repo_warn) = resolve_main_and_project(rec);
+    if let Some(w) = repo_warn {
+        warnings.push(w);
+    }
+
+    let mut lock_check_failed = false;
+    let active = if lock_held {
+        false
+    } else {
+        match WorkspaceLock::try_acquire(&rec.workspace_id) {
+            Ok(Some(_guard)) => false,
+            Ok(None) => true,
+            Err(e) => {
+                lock_check_failed = true;
+                warnings.push(format!("无法检测工作空间锁状态：{}", e.message));
+                true
+            }
+        }
+    };
+
+    let mut lease_check_failed = false;
+    let active_leases: Vec<LeaseInfo> = match inspect_leases(&rec.workspace_id) {
+        Ok(list) => list.into_iter().filter(|l| l.active).collect(),
+        Err(e) => {
+            lease_check_failed = true;
+            warnings.push(format!("无法检查工作空间租约状态：{}", e.message));
+            vec![]
+        }
+    };
+
+    let (directory_exists, identity_matched) = match Chain::open(&rec.path) {
+        Ok(chain) => {
+            let same_vol = capabilities(chain.last())
+                .map(|c| c.volume == volume)
+                .unwrap_or(false);
+            let is_dir = chain.last().metadata().map(|m| m.is_dir()).unwrap_or(false);
+            let matched = same_vol
+                && is_dir
+                && id(chain.last())
+                    .map(|actual| actual == rec.id)
+                    .unwrap_or(false);
+            if !matched {
+                warnings.push("目标路径的文件身份或类型与登记不符，已禁止自动修改".into());
+            }
+            (true, matched)
+        }
+        Err(e) if is_not_found(&e) => (false, false),
+        Err(e) => {
+            warnings.push(format!("无法安全打开工作空间目录：{}", e.message));
+            (true, false)
+        }
+    };
+
+    let mut git_registered = false;
+    let mut git_locked = false;
+    let mut git_prunable = false;
+    let mut detached_head = false;
+    let mut detached_commit_saved = None;
+    let mut head_preservation = HeadPreservation::Unknown;
+    let mut actual_head = None;
+    let mut actual_branch = None;
+
+    if let Some(main) = &main_repo {
+        match cached_worktrees(worktrees_cache, main) {
+            Ok(entries) => {
+                let id_hint = if directory_exists && identity_matched {
+                    Some(&rec.id)
+                } else {
+                    None
+                };
+                if let Some(wt) = match_worktree(entries, &rec.path, id_hint) {
+                    git_registered = true;
+                    git_locked = wt.locked;
+                    git_prunable = wt.prunable;
+                    detached_head = wt.detached;
+                    actual_head = wt.head.clone();
+                    actual_branch = wt.branch.clone();
+                    if wt.branch.is_some() && !wt.detached {
+                        head_preservation = HeadPreservation::OnBranch;
+                    } else if wt.detached {
+                        if let Some(oid) = wt.head.as_deref() {
+                            match git::commit_saved_by_persistent_ref(main, oid) {
+                                Ok(true) => {
+                                    detached_commit_saved = Some(true);
+                                    head_preservation = HeadPreservation::SavedByRef;
+                                }
+                                Ok(false) => {
+                                    detached_commit_saved = Some(false);
+                                    head_preservation = HeadPreservation::UnsavedDetached;
+                                }
+                                Err(e) => {
+                                    warnings.push(format!(
+                                        "无法确认 detached HEAD 提交是否被持久引用保存：{}",
+                                        e.message
+                                    ));
+                                    head_preservation = HeadPreservation::Unknown;
+                                }
+                            }
+                        } else {
+                            head_preservation = HeadPreservation::Unknown;
+                        }
+                    }
+                }
+            }
+            Err(msg) => warnings.push(format!("读取 Git worktree 列表失败：{msg}")),
+        }
+    }
+
+    let mut tracked_modified_count = 0usize;
+    let mut untracked_count = 0usize;
+    let mut unknown_ignored_count = 0usize;
+    let mut unknown_ignored_sample = vec![];
+
+    let dirty = if directory_exists && identity_matched && git_registered && !git_prunable {
+        match git::preflight_status(&rec.path) {
+            Ok(raw) => {
+                let classified = classify_worktree_status(raw, &rec.managed_cache_paths);
+                tracked_modified_count = classified.tracked_modified.len();
+                untracked_count = classified.untracked.len();
+                unknown_ignored_count = classified.unknown_ignored.len();
+                unknown_ignored_sample = classified.unknown_ignored.into_iter().take(5).collect();
+                Some(tracked_modified_count > 0 || untracked_count > 0)
+            }
+            Err(e) => {
+                warnings.push(format!("无法检查工作树修改状态：{}", e.message));
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    let active_build_detected = if directory_exists && identity_matched {
+        match has_active_build_lock_once(&rec.path, &rec.managed_cache_paths) {
+            Ok(b) => Some(b),
+            Err(e) => {
+                warnings.push(format!("无法检测构建活跃锁状态：{}", e.message));
+                None
+            }
+        }
+    } else {
+        Some(false)
+    };
+
+    let status = if active {
+        WorkspaceStatus::InProgress
+    } else if directory_exists && !identity_matched {
+        WorkspaceStatus::IdentityMismatch
+    } else {
+        match rec.state {
+            Some(
+                RecordState::Creating
+                | RecordState::Failed
+                | RecordState::Cancelled
+                | RecordState::Removing,
+            ) => WorkspaceStatus::Incomplete,
+            Some(RecordState::Ready) | None => {
+                if !directory_exists {
+                    WorkspaceStatus::Missing
+                } else if !git_registered || git_prunable {
+                    WorkspaceStatus::Unregistered
+                } else {
+                    WorkspaceStatus::Ready
+                }
+            }
+        }
+    };
+
+    let usage_state = if lock_check_failed {
+        UsageState::Unknown
+    } else if active {
+        match rec.state {
+            Some(RecordState::Creating) => UsageState::Creating,
+            Some(RecordState::Removing) => UsageState::Removing,
+            _ => UsageState::Removing,
+        }
+    } else if active_build_detected == Some(true) {
+        UsageState::Building
+    } else if !active_leases.is_empty() {
+        UsageState::Leased
+    } else if rec.state == Some(RecordState::Removing) {
+        UsageState::Removing
+    } else if rec.state == Some(RecordState::Creating) {
+        UsageState::Creating
+    } else if lease_check_failed
+        || active_build_detected.is_none()
+        || status == WorkspaceStatus::IdentityMismatch
+    {
+        UsageState::Unknown
+    } else {
+        UsageState::Idle
+    };
+
+    let recoverable = matches!(
+        status,
+        WorkspaceStatus::Incomplete | WorkspaceStatus::Missing
+    );
+
+    let name = rec.name.clone().unwrap_or_else(|| {
+        rec.path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&rec.workspace_id)
+            .to_owned()
+    });
+
+    WorkspaceInfo {
+        workspace_id: rec.workspace_id.clone(),
+        name,
+        path: rec.path.clone(),
+        project,
+        repo: rec.repo.clone(),
+        main_repo,
+        commit: rec.commit.clone(),
+        branch: rec.branch.clone(),
+        branch_created: rec.branch_created,
+        requested_mode: rec.requested_mode,
+        actual_mode: rec.actual_mode,
+        baseline_id: rec.baseline_id.clone(),
+        record_state: rec.state,
+        status,
+        usage_state,
+        active,
+        active_leases,
+        active_build_detected,
+        directory_exists,
+        identity_matched,
+        git_registered,
+        git_locked,
+        git_prunable,
+        dirty,
+        tracked_modified_count,
+        untracked_count,
+        unknown_ignored_count,
+        unknown_ignored_sample,
+        managed_cache_paths: rec.managed_cache_paths.clone(),
+        detached_head,
+        detached_commit_saved,
+        head_preservation,
+        actual_head,
+        actual_branch,
+        directory_created: rec.directory_created || directory_exists,
+        workspace_created: rec.workspace_created || git_registered,
+        source_ready: rec.source_ready || (rec.state.is_none() && status == WorkspaceStatus::Ready),
+        cache_complete: rec.cache_complete,
+        recoverable,
+        created_at_ms: rec.created_at_ms,
+        updated_at_ms: rec.updated_at_ms,
+        last_error: rec.last_error.clone(),
+        warnings,
+    }
+}
+
+pub(super) fn load_all_records(
+    root: &Path,
+    volume: &str,
+    project_filter: Option<&str>,
+    cancel: &CancelToken,
+) -> Result<(Vec<LoadedRecord>, Vec<Error>)> {
+    let records_path = root.join("records");
+    let records_dir = match Chain::open(&records_path) {
+        Ok(c) => {
+            if capabilities(c.last())?.volume != volume {
+                return Err(
+                    Error::new("VOLUME_MISMATCH", "probe", "记录目录跨卷").at(&records_path)
+                );
+            }
+            c
+        }
+        Err(e) if is_not_found(&e) => return Ok((vec![], vec![])),
+        Err(e) => return Err(e),
+    };
+
+    let mut files = names(records_dir.last(), cancel)?;
+    files.sort();
+    let mut worktrees_cache: HashMap<PathBuf, std::result::Result<Vec<WorktreeEntry>, String>> =
+        HashMap::new();
+    let mut loaded = vec![];
+    let mut errors = vec![];
+
+    for filename in files {
+        cancel.check()?;
+        if !filename.ends_with(".json") {
+            continue;
+        }
+        let rec_path = records_path.join(&filename);
+        let rec = match read_record(records_dir.last(), &filename) {
+            Ok(r) => r,
+            Err(e) => {
+                errors.push(e.stage("inspect").at(&rec_path));
+                continue;
+            }
+        };
+        let info = inspect_record(&rec, volume, false, &mut worktrees_cache);
+        if let Some(filter) = project_filter
+            && info.project.as_deref() != Some(filter)
+        {
+            continue;
+        }
+        loaded.push(LoadedRecord { raw: rec, info });
+    }
+    loaded.sort_by(|a, b| {
+        b.info
+            .created_at_ms
+            .unwrap_or(0)
+            .cmp(&a.info.created_at_ms.unwrap_or(0))
+            .then_with(|| a.info.workspace_id.cmp(&b.info.workspace_id))
+    });
+    Ok((loaded, errors))
+}
+
+pub(super) fn select_target<'a>(
+    records: &'a [LoadedRecord],
+    errors: &[Error],
+    target: &str,
+) -> Result<&'a LoadedRecord> {
+    if target.is_empty() {
+        return Err(invalid("目标工作空间标识不能为空"));
+    }
+    if let Some(found) = records.iter().find(|r| r.info.workspace_id == target) {
+        return Ok(found);
+    }
+    if let Ok(abs) = local(Path::new(target))
+        && let Some(found) = records.iter().find(|r| path_eq(&r.info.path, &abs))
+    {
+        return Ok(found);
+    }
+    let mut matches: Vec<_> = records
+        .iter()
+        .filter(|r| {
+            r.info.name.eq_ignore_ascii_case(target)
+                || r.info
+                    .path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case(target))
+        })
+        .collect();
+    match matches.len() {
+        0 => {
+            if let Ok(expected) = record_file_name(target)
+                && let Some(corrupt) = errors.iter().find(|e| {
+                    e.path
+                        .as_deref()
+                        .and_then(|p| Path::new(p).file_name())
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.eq_ignore_ascii_case(&expected))
+                })
+            {
+                return Err(corrupt.clone());
+            }
+            Err(Error::new("WORKSPACE_NOT_FOUND", "locate", "未找到匹配的工作空间").at(target))
+        }
+        1 => Ok(matches.remove(0)),
+        _ => {
+            let ids: Vec<_> = matches
+                .iter()
+                .map(|m| m.info.workspace_id.as_str())
+                .collect();
+            Err(Error::new(
+                "AMBIGUOUS_TARGET",
+                "locate",
+                format!(
+                    "匹配到多个同名工作空间，请改用 workspaceId：{}",
+                    ids.join(", ")
+                ),
+            )
+            .at(target))
+        }
+    }
+}
+
+pub fn list(opts: &ListOptions) -> Result<WorkspaceList> {
+    let scope = resolve_scope(&opts.repo, opts.all)?;
+    let Some(mgmt) = scope.management else {
+        return Ok(WorkspaceList {
+            management: None,
+            project: scope.project_filter,
+            workspaces: vec![],
+            errors: vec![],
+        });
+    };
+    let root = mgmt.root.clone();
+    list_in_root(
+        &root,
+        &scope.volume,
+        scope.project_filter.as_deref(),
+        Some(mgmt),
+    )
+}
+
+pub(super) fn list_in_root(
+    root: &Path,
+    volume: &str,
+    project_filter: Option<&str>,
+    management: Option<Initialization>,
+) -> Result<WorkspaceList> {
+    let (loaded, errors) = load_all_records(root, volume, project_filter, &CancelToken::default())?;
+    Ok(WorkspaceList {
+        management,
+        project: project_filter.map(str::to_owned),
+        workspaces: loaded.into_iter().map(|r| r.info).collect(),
+        errors,
+    })
+}
+
+pub fn info(opts: &InfoOptions) -> Result<WorkspaceInfo> {
+    resolve_target_info(&opts.repo, &opts.target, opts.all)
+}
+
+pub(super) fn resolve_target_info(repo: &Path, target: &str, all: bool) -> Result<WorkspaceInfo> {
+    let scope = resolve_scope(repo, all)?;
+    let mgmt = scope.management.ok_or_else(|| {
+        Error::new(
+            "WORKSPACE_NOT_FOUND",
+            "locate",
+            "当前卷尚未初始化工作空间管理根",
+        )
+    })?;
+    info_in_root(
+        &mgmt.root,
+        &scope.volume,
+        scope.project_filter.as_deref(),
+        target,
+    )
+}
+
+pub(super) fn info_in_root(
+    root: &Path,
+    volume: &str,
+    project_filter: Option<&str>,
+    target: &str,
+) -> Result<WorkspaceInfo> {
+    let (loaded, errors) = load_all_records(root, volume, project_filter, &CancelToken::default())?;
+    Ok(select_target(&loaded, &errors, target)?.info.clone())
+}
