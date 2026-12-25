@@ -118,10 +118,7 @@ impl VolumeRecoverReport {
 }
 
 fn norm_path(p: &Path) -> String {
-    p.to_string_lossy()
-        .replace('/', "\\")
-        .trim_end_matches('\\')
-        .to_lowercase()
+    crate::storage::platform::canonical_path_key(p)
 }
 
 fn is_system_volume_entry(name: &str) -> bool {
@@ -1379,6 +1376,9 @@ fn recover_journal_entry(
             virtual_bytes: journal.requested_bytes,
             partition_offset: Some(actual_extent.0),
             partition_length: Some(actual_extent.1),
+            sparse: ops
+                .image_sparse(&journal.vhdx_path)
+                .or(journal.sparse.then_some(true)),
         };
         drop(disk);
         let reg_chain = super::ensure_dir(reg_path)?;

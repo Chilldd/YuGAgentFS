@@ -122,6 +122,7 @@ fn execute(args: &[String]) -> Result<Value> {
         [cmd, op, path, opts @ ..] if cmd == "volume" && op == "create" => {
             let mut size: Option<u64> = None;
             let mut auto_mount = false;
+            let mut sparse_opt: Option<bool> = None;
             let mut it = opts.iter();
             while let Some(opt) = it.next() {
                 match opt.as_str() {
@@ -136,11 +137,18 @@ fn execute(args: &[String]) -> Result<Value> {
                         size = Some(bytes);
                     }
                     "--auto-mount" if !auto_mount => auto_mount = true,
+                    "--sparse" if sparse_opt.is_none() => sparse_opt = Some(true),
+                    "--no-sparse" if sparse_opt.is_none() => sparse_opt = Some(false),
                     _ => return Err(invalid()),
                 }
             }
             let bytes = size.ok_or_else(invalid)?;
-            Ok(json!(volume::create_with_options(path, bytes, auto_mount)?))
+            Ok(json!(volume::create_with_sparse_options(
+                path,
+                bytes,
+                auto_mount,
+                sparse_opt.unwrap_or(true),
+            )?))
         }
         [cmd, op, opts @ ..] if cmd == "volume" && op == "recover" => {
             let mut dry_run = false;

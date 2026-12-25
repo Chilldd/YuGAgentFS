@@ -59,6 +59,8 @@ pub(crate) struct Record {
     pub(crate) partition_offset: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) partition_length: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) sparse: Option<bool>,
 }
 
 #[derive(Serialize, Debug)]
@@ -71,6 +73,8 @@ pub struct Volume {
     pub capabilities: Option<Capabilities>,
     pub image: Option<PathBuf>,
     pub virtual_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_used_bytes: Option<u64>,
     pub image_length: Option<u64>,
     pub host_allocated_bytes: Option<u64>,
     pub host_free_bytes: Option<u64>,
@@ -278,6 +282,7 @@ impl Record {
 fn existing(c: Capabilities) -> Result<Volume> {
     let paths = mounts(&c.volume)?;
     let is_physical_dev_drive = c.can_clone();
+    let volume_used_bytes = native::volume_used_bytes(&c.volume);
     Ok(Volume {
         volume_id: c.volume.clone(),
         managed: false,
@@ -287,6 +292,7 @@ fn existing(c: Capabilities) -> Result<Volume> {
         capabilities: Some(c),
         image: None,
         virtual_bytes: None,
+        volume_used_bytes,
         image_length: None,
         host_allocated_bytes: None,
         host_free_bytes: None,
@@ -341,11 +347,20 @@ pub fn info(id: &str) -> Result<Volume> {
 }
 
 pub fn create(root: impl AsRef<Path>, size: u64) -> Result<Volume> {
-    create_with_options(root, size, false)
+    create_with_sparse_options(root, size, false, true)
 }
 
 pub fn create_with_options(root: impl AsRef<Path>, size: u64, auto_mount: bool) -> Result<Volume> {
-    create_with_ops(root, size, auto_mount, None, &RealVolumeOps)
+    create_with_sparse_options(root, size, auto_mount, true)
+}
+
+pub fn create_with_sparse_options(
+    root: impl AsRef<Path>,
+    size: u64,
+    auto_mount: bool,
+    sparse: bool,
+) -> Result<Volume> {
+    create_with_ops_sparse(root, size, auto_mount, sparse, None, &RealVolumeOps)
 }
 
 /// 完整建卷核心实现：带宿主互斥锁、容量预检、分阶段持久化 Operation Journal 与全身份交叉核验。
@@ -353,6 +368,17 @@ pub fn create_with_ops(
     root: impl AsRef<Path>,
     size: u64,
     auto_mount: bool,
+    home: Option<&Path>,
+    ops: &dyn VolumeOps,
+) -> Result<Volume> {
+    create_with_ops_sparse(root, size, auto_mount, true, home, ops)
+}
+
+pub fn create_with_ops_sparse(
+    root: impl AsRef<Path>,
+    size: u64,
+    auto_mount: bool,
+    sparse: bool,
     home: Option<&Path>,
     ops: &dyn VolumeOps,
 ) -> Result<Volume> {
@@ -419,7 +445,7 @@ pub fn create_with_ops(
 
         // 3. 在产生任何磁盘副作用前，持久化初始 Operation Journal（Creating）
         let jdir_chain = ensure_dir(&journals_dir(&reg_path))?;
-        let j = VolumeJournal::new_creating(
+        let mut j = VolumeJournal::new_creating(
             key.clone(),
             key.clone(),
             root.clone(),
@@ -430,13 +456,14 @@ pub fn create_with_ops(
             size,
             auto_mount,
         );
+        j.sparse = sparse;
         journal::save_journal(jdir_chain.last(), &j)?;
         journal_ctx = Some((jdir_chain, j));
         ops.after_stage(VolumeStage::Creating)?;
 
-        // 4. 创建 VHDX（Created）
+        // 4. 创建 VHDX（Created；默认启用稀疏属性以支持读写挂载期在线自动回收）
         stage = "create";
-        let disk = ops.create_vhdx(&image, size)?;
+        let disk = ops.create_vhdx_with_sparse(&image, size, sparse)?;
         completed.push("create");
         let image_id = ops.image_info(&image)?.0;
         if let Some((ref jdir, ref mut j)) = journal_ctx {
@@ -590,6 +617,7 @@ pub fn create_with_ops(
             virtual_bytes: size,
             partition_offset: Some(part.partition_offset),
             partition_length: Some(part.partition_length),
+            sparse: ops.image_sparse(&image).or(Some(sparse)),
         };
         if let Err(e) = ops
             .before_write_record(&reg_path, &rec.volume_id)

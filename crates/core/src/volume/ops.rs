@@ -78,7 +78,18 @@ pub trait VolumeOps {
     fn image_sparse(&self, _vhdx_path: &Path) -> Option<bool> {
         None
     }
+    fn volume_used_bytes(&self, _volume_guid: &str) -> Option<u64> {
+        None
+    }
     fn create_vhdx(&self, vhdx_path: &Path, size: u64) -> Result<Box<dyn DiskSession>>;
+    fn create_vhdx_with_sparse(
+        &self,
+        vhdx_path: &Path,
+        size: u64,
+        _sparse: bool,
+    ) -> Result<Box<dyn DiskSession>> {
+        self.create_vhdx(vhdx_path, size)
+    }
     fn open_disk(&self, vhdx_path: &Path, write: bool) -> Result<Box<dyn DiskSession>>;
     fn is_mount_point(&self, mount_path: &Path, entry_file: &File) -> Result<bool>;
     fn mount_volume(&self, mount_path: &Path, volume_guid: &str) -> Result<()>;
@@ -183,8 +194,23 @@ impl VolumeOps for RealVolumeOps {
         native::image_sparse(vhdx_path).ok()
     }
 
+    fn volume_used_bytes(&self, volume_guid: &str) -> Option<u64> {
+        native::volume_used_bytes(volume_guid)
+    }
+
     fn create_vhdx(&self, vhdx_path: &Path, size: u64) -> Result<Box<dyn DiskSession>> {
         Ok(Box::new(RealDiskSession(Disk::create(vhdx_path, size)?)))
+    }
+
+    fn create_vhdx_with_sparse(
+        &self,
+        vhdx_path: &Path,
+        size: u64,
+        sparse: bool,
+    ) -> Result<Box<dyn DiskSession>> {
+        Ok(Box::new(RealDiskSession(Disk::create_with_sparse(
+            vhdx_path, size, sparse,
+        )?)))
     }
 
     fn open_disk(&self, vhdx_path: &Path, write: bool) -> Result<Box<dyn DiskSession>> {
@@ -275,8 +301,16 @@ pub(super) fn build_record_info(rec: &Record, ops: &dyn VolumeOps) -> Result<sup
         None
     };
     let (_, len, alloc) = ops.image_info(&rec.image())?;
-    let image_sparse = ops.image_sparse(&rec.image());
+    let image_sparse = ops.image_sparse(&rec.image()).or(rec.sparse);
     let host_caps = ops.host_capabilities(host.last())?;
+    let volume_used_bytes = if mounted {
+        ops.volume_used_bytes(&rec.volume_guid).or_else(|| {
+            caps.as_ref()
+                .and_then(|c| c.free_bytes.map(|f| rec.virtual_bytes.saturating_sub(f)))
+        })
+    } else {
+        None
+    };
     Ok(super::Volume {
         volume_id: rec.volume_id.clone(),
         managed: true,
@@ -289,6 +323,7 @@ pub(super) fn build_record_info(rec: &Record, ops: &dyn VolumeOps) -> Result<sup
         capabilities: caps,
         image: Some(rec.image()),
         virtual_bytes: Some(rec.virtual_bytes),
+        volume_used_bytes,
         image_length: Some(len),
         host_allocated_bytes: Some(alloc),
         host_free_bytes: host_caps.free_bytes,

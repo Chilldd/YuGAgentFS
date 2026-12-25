@@ -128,6 +128,8 @@ pub struct VolumeJournal {
     #[serde(default)]
     pub partition_length: Option<u64>,
     pub requested_bytes: u64,
+    #[serde(default)]
+    pub sparse: bool,
     pub stage: VolumeStage,
     #[serde(default)]
     pub completed_stages: Vec<VolumeStage>,
@@ -170,6 +172,7 @@ impl VolumeJournal {
             partition_offset: None,
             partition_length: None,
             requested_bytes,
+            sparse: false,
             stage: VolumeStage::Creating,
             completed_stages: Vec::new(),
             auto_mount,
@@ -324,11 +327,7 @@ pub fn pending_journal_files(reg: &Path) -> Result<Vec<PathBuf>> {
 
 fn normalized_host_key(host_root: &Path) -> Result<String> {
     let abs = local(host_root)?;
-    let norm = abs
-        .to_string_lossy()
-        .replace('/', "\\")
-        .trim_end_matches('\\')
-        .to_lowercase();
+    let norm = crate::storage::platform::canonical_path_key(&abs);
     let digest = Sha256::digest(norm.as_bytes());
     let mut hex = String::with_capacity(32);
     for b in &digest[..16] {

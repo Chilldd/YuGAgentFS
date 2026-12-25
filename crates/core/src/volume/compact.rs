@@ -365,6 +365,7 @@ mod tests {
             }),
             image: Some(PathBuf::from(r"D:\test\storage.vhdx")),
             virtual_bytes: Some(150 << 30),
+            volume_used_bytes: Some((150 - free_gib) << 30),
             image_length: Some(150 << 30),
             host_allocated_bytes: Some(alloc_gib << 30),
             host_free_bytes: Some(200 << 30),

@@ -56,6 +56,8 @@ pub struct CapacitySnapshot {
     pub volume_guid: Option<String>,
     pub managed: bool,
     pub volume_free_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_used_bytes: Option<u64>,
     pub host_free_bytes: Option<u64>,
     pub virtual_bytes: Option<u64>,
     pub image_length: Option<u64>,
@@ -240,10 +242,12 @@ pub fn evaluate_capacity(snapshot: &CapacitySnapshot, required_bytes: u64) -> Ca
     }
 
     // 3. 评估动态 VHDX 分配膨胀风险
-    let volume_used_bytes = match (snapshot.virtual_bytes, snapshot.volume_free_bytes) {
-        (Some(vb), Some(vf)) => Some(vb.saturating_sub(vf)),
-        _ => None,
-    };
+    let volume_used_bytes = snapshot.volume_used_bytes.or_else(|| {
+        match (snapshot.virtual_bytes, snapshot.volume_free_bytes) {
+            (Some(vb), Some(vf)) => Some(vb.saturating_sub(vf)),
+            _ => None,
+        }
+    });
     let (reclaimable_estimate_bytes, bloat_ratio, vhdx_bloated) = match (
         snapshot.host_allocated_bytes,
         volume_used_bytes,
@@ -265,6 +269,11 @@ pub fn evaluate_capacity(snapshot: &CapacitySnapshot, required_bytes: u64) -> Ca
                 let ratio_text = ratio
                     .map(|r| format!("，膨胀比约 {r:.2}x"))
                     .unwrap_or_default();
+                let suggestion = if snapshot.image_sparse == Some(true) {
+                    "当前为稀疏动态 VHDX，支持读写挂载期自动回收；如刚删除大量文件请等待约 20–30 秒自然回收，或空闲时按需运行 ReTrim，通常无需离线压缩"
+                } else {
+                    "建议在无活跃工作空间写入时安全卸载卷，并手动执行 Optimize-VHD 回收宿主空间"
+                };
                 push_issue(
                     &mut issues,
                     &mut warnings,
@@ -276,8 +285,7 @@ pub fn evaluate_capacity(snapshot: &CapacitySnapshot, required_bytes: u64) -> Ca
                         format_mib(alloc),
                         format_mib(used)
                     ),
-                    "建议在无活跃工作空间写入时安全卸载卷，并手动执行 Optimize-VHD 回收宿主空间"
-                        .into(),
+                    suggestion.into(),
                 );
             }
             (Some(reclaim), ratio, bloated)
@@ -328,6 +336,7 @@ pub fn evaluate_host_for_create(host_root: &Path, host_free_bytes: Option<u64>) 
             volume_guid: None,
             managed: true,
             volume_free_bytes: None,
+            volume_used_bytes: None,
             host_free_bytes,
             virtual_bytes: None,
             image_length: None,
@@ -361,6 +370,7 @@ pub fn evaluate_managed_volume_capacity(v: &Volume, required_bytes: u64) -> Capa
         volume_guid: Some(v.volume_guid.clone()),
         managed: v.managed,
         volume_free_bytes: v.capabilities.as_ref().and_then(|c| c.free_bytes),
+        volume_used_bytes: v.volume_used_bytes,
         host_free_bytes: v.host_free_bytes,
         virtual_bytes: v.virtual_bytes,
         image_length: v.image_length,
@@ -404,6 +414,7 @@ pub fn check_volume_capacity_in(
             volume_guid: Some(caps.volume),
             managed: true,
             volume_free_bytes: caps.free_bytes,
+            volume_used_bytes: v.volume_used_bytes,
             host_free_bytes: v.host_free_bytes,
             virtual_bytes: v.virtual_bytes,
             image_length: v.image_length,
@@ -419,6 +430,7 @@ pub fn check_volume_capacity_in(
             volume_guid: Some(caps.volume),
             managed: false,
             volume_free_bytes: caps.free_bytes,
+            volume_used_bytes: None,
             host_free_bytes: None,
             virtual_bytes: None,
             image_length: None,

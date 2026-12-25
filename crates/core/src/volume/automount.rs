@@ -587,6 +587,7 @@ mod tests {
             virtual_bytes: 52 << 30,
             partition_offset: None,
             partition_length: None,
+            sparse: None,
         };
 
         let created = register_for_record(&rec, &reg_dir, &exe).unwrap();
