@@ -3,8 +3,11 @@ mod execute;
 pub(crate) mod path_identity;
 pub(crate) mod platform;
 use crate::{Error, Result, unsafe_path};
-pub(crate) use batch::BatchExecutionContext;
 pub use batch::{BatchEntry, BatchEntryKind, BatchOptions, BatchPlan, BatchReport, SkipDetail};
+pub(crate) use batch::{
+    BatchExecutionContext, OnBeforePublishCallback, OnPublishedCallback, OnStagingCreatedCallback,
+    PublishedFileProof,
+};
 pub use execute::{Cleanup, Report};
 pub(crate) use execute::{materialize_workspace_junction, verify_junction_targets_in_boundary};
 use platform::*;
@@ -164,14 +167,14 @@ pub struct Plan {
     pub plan_bytes: usize,
 }
 #[derive(Debug, PartialEq, Clone)]
-struct Meta {
+pub(crate) struct Meta {
     id: Id,
     dir: bool,
     len: u64,
     attrs: u32,
     mtime: i64,
     change: i64,
-    nlinks: u32,
+    pub(crate) nlinks: u32,
 }
 impl Meta {
     fn is_sparse(&self) -> bool {

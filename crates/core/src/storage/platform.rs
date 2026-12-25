@@ -115,6 +115,71 @@ pub fn child(parent: &File, s: &str, create_dir: Option<bool>, read: bool) -> Re
 pub fn reopen_owned(parent: &File, s: &str) -> Result<File> {
     open_relative(parent, s, None, false, true)
 }
+/// 以独占共享模式（`share = 0`）按相对父句柄打开普通文件用于安全核验与删除：
+/// 同时请求 `FILE_READ_ATTRIBUTES | FILE_READ_DATA | DELETE | SYNCHRONIZE` 且不跟随重解析点；
+/// 若文件正被用户或外部程序打开，将返回 `SHARING_VIOLATION` 从而保守保留，
+/// 若成功打开，则在核验 `Id`/元数据/SHA-256 与执行 `remove` 之间彻底消除并发修改 TOCTOU。
+pub(crate) fn reopen_owned_exclusive(parent: &File, s: &str) -> Result<File> {
+    name(s)?;
+    let mut buf: Vec<_> = s.encode_utf16().collect();
+    let len = u16::try_from(buf.len() * 2).map_err(|_| unsafe_path("名称过长"))?;
+    let mut us = UNICODE_STRING {
+        Length: len,
+        MaximumLength: len,
+        Buffer: PWSTR(buf.as_mut_ptr()),
+    };
+    let oa = OBJECT_ATTRIBUTES {
+        Length: size_of::<OBJECT_ATTRIBUTES>() as _,
+        RootDirectory: handle(parent),
+        ObjectName: &mut us,
+        Attributes: OBJECT_ATTRIBUTE_FLAGS(0x40),
+        ..Default::default()
+    };
+    let mut h = HANDLE::default();
+    let opts = nt::FILE_OPEN_REPARSE_POINT
+        | nt::FILE_SYNCHRONOUS_IO_NONALERT
+        | nt::FILE_NON_DIRECTORY_FILE;
+    let access = FILE_READ_ATTRIBUTES | FILE_READ_DATA | DELETE | SYNCHRONIZE;
+    let share = FILE_SHARE_NONE;
+    let file = unsafe {
+        let status = nt::NtCreateFile(
+            &mut h,
+            access,
+            &oa,
+            &mut IO_STATUS_BLOCK::default(),
+            None,
+            FILE_ATTRIBUTE_NORMAL,
+            share,
+            nt::FILE_OPEN,
+            opts,
+            None,
+            0,
+        );
+        if status.is_err() {
+            return Err(io::Error::from_raw_os_error(RtlNtStatusToDosError(status) as i32).into());
+        }
+        File::from_raw_handle(h.0)
+    };
+    reject_link(&file)?;
+    Ok(file)
+}
+/// 计算已打开文件句柄的完整 SHA-256 内容摘要（从偏移 0 流式读取，不修改文件内容或修改时间）。
+pub(crate) fn sha256_file_handle(f: &File) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Seek, SeekFrom};
+    let mut reader = f;
+    reader.seek(SeekFrom::Start(0))?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 256 * 1024];
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
 /// 仅用于同组目标硬链接重建后的只读身份/链接数验证（允许与已持有的主成员写/删句柄共存）。
 pub(super) fn open_readonly_verify(parent: &File, s: &str) -> Result<File> {
     name(s)?;
@@ -503,7 +568,7 @@ pub(super) fn verify_link_count(f: &File, expected: u32) -> Result<()> {
 pub(super) fn inspect(f: &File) -> Result<super::Meta> {
     inspect_with_hardlinks(f, false)
 }
-pub(super) fn inspect_with_hardlinks(f: &File, allow_multi_hardlinks: bool) -> Result<super::Meta> {
+pub(crate) fn inspect_with_hardlinks(f: &File, allow_multi_hardlinks: bool) -> Result<super::Meta> {
     let b = basic(f)?;
     reject_link(f)?;
     let st: FILE_STANDARD_INFO = info(f, FileStandardInfo)?;
@@ -1646,7 +1711,7 @@ fn rename_relative(f: &File, parent: &File, n: &str, overwrite: bool) -> Result<
     }
     Ok(())
 }
-pub(super) fn finish(f: &File, m: &super::Meta) -> Result<()> {
+pub(crate) fn finish(f: &File, m: &super::Meta) -> Result<()> {
     let attrs = m.attrs
         & !(FILE_ATTRIBUTE_DIRECTORY.0
             | FILE_ATTRIBUTE_SPARSE_FILE.0

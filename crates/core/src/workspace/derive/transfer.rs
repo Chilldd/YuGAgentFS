@@ -1,7 +1,8 @@
 use super::*;
-use crate::storage::BatchExecutionContext;
+use crate::storage::{
+    BatchExecutionContext, OnBeforePublishCallback, OnPublishedCallback, OnStagingCreatedCallback,
+};
 use std::collections::HashMap;
-use std::sync::Mutex;
 
 /// 在目标工作空间内安全删除单个相对路径（用于同步 `--current` 下的工作树未提交删除）。
 pub(super) fn safe_remove_rel_file(dst_root: &Path, rel: &str, expected: &Id) -> Result<()> {
@@ -175,16 +176,21 @@ fn dir_blocked_by_protected(rel: &str, protected: &HashSet<String>) -> bool {
 
 pub(super) type OnDirsPreparedCallback<'a> =
     &'a mut dyn FnMut(&[(String, Id)], &[(String, Id)], &[String]) -> Result<()>;
+/// `(is_created, rel_path, id)`：目录逐个确认或创建后立即持久化到日志。
+pub(super) type OnDirTrackedCallback<'a> = &'a mut dyn FnMut(bool, &str, &Id) -> Result<()>;
 
-/// 供 External Apply 精确记录归属信息与回调的跟踪结构。
+/// 供 External Apply 精确记录归属信息与实时持久化回调的跟踪结构。
 pub(super) struct TransferOwnershipTracker<'a> {
     pub protected: Option<&'a HashSet<String>>,
     pub staging_prefix: String,
     pub existing_dirs: Vec<(String, Id)>,
     pub created_dirs: Vec<(String, Id)>,
-    pub created_files: Mutex<Vec<(String, Id)>>,
     pub planned_files: Vec<String>,
+    pub on_dir_tracked: Option<OnDirTrackedCallback<'a>>,
     pub on_dirs_prepared: Option<OnDirsPreparedCallback<'a>>,
+    pub on_staging_created: Option<OnStagingCreatedCallback<'a>>,
+    pub on_before_publish: Option<OnBeforePublishCallback<'a>>,
+    pub on_published: Option<OnPublishedCallback<'a>>,
 }
 
 impl<'a> TransferOwnershipTracker<'a> {
@@ -194,21 +200,21 @@ impl<'a> TransferOwnershipTracker<'a> {
             staging_prefix,
             existing_dirs: Vec::new(),
             created_dirs: Vec::new(),
-            created_files: Mutex::new(Vec::new()),
             planned_files: Vec::new(),
+            on_dir_tracked: None,
             on_dirs_prepared: None,
+            on_staging_created: None,
+            on_before_publish: None,
+            on_published: None,
         }
-    }
-
-    pub(super) fn take_created_files(&self) -> Vec<(String, Id)> {
-        self.created_files.lock().unwrap().clone()
     }
 }
 
 /// 沿已打开的目标根目录句柄逐段确保目录存在：
 /// - 原本已存在的目录记录到 `existing_dirs` 并锁定其 `Id` 到 `pinned_dirs`（恢复时绝不删除）
-/// - 本次独占新建的目录记录到 `created_dirs` 并锁定其 `Id` 到 `pinned_dirs`
+/// - 本次独占新建的目录记录到 `created_dirs` 并锁定其 `Id` 到 `pinned_dirs`，并立即回调持久化
 /// - 任何重解析点、普通文件占用或已锁定目录身份变化均立即报错，防止目录替换与路径重定向。
+#[allow(clippy::too_many_arguments)]
 fn ensure_tracked_dir_path(
     dst_root: &File,
     rel_dir: &str,
@@ -217,6 +223,7 @@ fn ensure_tracked_dir_path(
     created_dirs: &mut Vec<(String, Id)>,
     seen_existing: &mut HashSet<String>,
     seen_created: &mut HashSet<String>,
+    on_dir_tracked: &mut Option<OnDirTrackedCallback<'_>>,
 ) -> Result<()> {
     let mut cur: Option<File> = None;
     let mut acc = String::new();
@@ -240,6 +247,9 @@ fn ensure_tracked_dir_path(
                 } else {
                     pinned_dirs.insert(key.clone(), dir_id.clone());
                     if seen_created.insert(key) {
+                        if let Some(cb) = on_dir_tracked.as_mut() {
+                            cb(true, &acc, &dir_id)?;
+                        }
                         created_dirs.push((acc.clone(), dir_id));
                     }
                 }
@@ -259,6 +269,9 @@ fn ensure_tracked_dir_path(
                 } else {
                     pinned_dirs.insert(key.clone(), dir_id.clone());
                     if seen_existing.insert(key) {
+                        if let Some(cb) = on_dir_tracked.as_mut() {
+                            cb(false, &acc, &dir_id)?;
+                        }
                         existing_dirs.push((acc.clone(), dir_id));
                     }
                 }
@@ -492,6 +505,12 @@ pub(super) fn transfer_rel_entries_with_tracking(
         let mut created_dirs = Vec::new();
         let mut seen_created = HashSet::new();
 
+        // 先持久化扫描阶段确认已存在的目录，再逐段确保需要新建的目录并实时写入所有权日志
+        for (rel_dir, dir_id) in &existing_dirs {
+            if let Some(cb) = tr.on_dir_tracked.as_mut() {
+                cb(false, rel_dir, dir_id)?;
+            }
+        }
         // 先收集所有需要创建的目录（显式缺失目录 + 待传输文件的缺失祖先目录）
         let mut all_needed_dirs: BTreeSet<String> = BTreeSet::new();
         for d in &dirs_to_create {
@@ -512,6 +531,7 @@ pub(super) fn transfer_rel_entries_with_tracking(
                 &mut created_dirs,
                 &mut seen_existing,
                 &mut seen_created,
+                &mut tr.on_dir_tracked,
             )?;
         }
 
@@ -532,17 +552,13 @@ pub(super) fn transfer_rel_entries_with_tracking(
         } else {
             None
         };
-        let on_pub = |rel: &str, file_id: &Id| {
-            tr.created_files
-                .lock()
-                .unwrap()
-                .push((rel.to_owned(), file_id.clone()));
-        };
         let ctx = BatchExecutionContext {
             original_readonly: original,
             staging_prefix: Some(&tr.staging_prefix),
             pinned_dirs: Some(&pinned_dirs),
-            on_published: Some(&on_pub),
+            on_staging_created: tr.on_staging_created,
+            on_before_publish: tr.on_before_publish,
+            on_published: tr.on_published,
         };
         let report =
             engine.execute_batch_with_context(src_root, dst_root, &batch_entries, &opts, &ctx)?;

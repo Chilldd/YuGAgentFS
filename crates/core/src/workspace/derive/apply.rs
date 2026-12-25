@@ -1,7 +1,11 @@
 use super::*;
+use crate::storage::PublishedFileProof;
 use crate::workspace::lifecycle::{RecoverItem, RecoverReport, WorkspaceStatus};
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write as IoWrite};
+use std::sync::Mutex;
 
-pub(crate) const APPLY_INTENT_VERSION: u32 = 1;
+pub(crate) const APPLY_INTENT_VERSION: u32 = 2;
 pub(crate) const APPLY_INTENTS_DIR: &str = "apply-intents";
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -21,6 +25,77 @@ pub(crate) struct ApplyIntentEntry {
     pub id: Id,
 }
 
+/// 已发布文件的完整所有权与内容完整性证明（不仅比对 FileId，还校验大小、时间戳与 SHA-256）。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ApplyFileProof {
+    pub rel_path: String,
+    pub id: Id,
+    pub size: u64,
+    pub mtime: i64,
+    pub creation_time: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change_time: Option<i64>,
+    pub sha256: String,
+}
+
+/// 单个 staging 临时文件的所有权证明（绝不仅靠文件名前缀盲删）。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ApplyStagingProof {
+    pub rel_dir: String,
+    pub staging_name: String,
+    pub target_rel: String,
+    pub id: Id,
+    pub creation_time: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_size: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_mtime: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_sha256: Option<String>,
+}
+
+/// 追加写持久化所有权日志事件（每行一条独立 JSON，用于真实进程强杀后的安全恢复）。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "kebab-case")]
+pub(crate) enum ApplyJournalEvent {
+    DirExisting {
+        rel_path: String,
+        id: Id,
+    },
+    DirCreated {
+        rel_path: String,
+        id: Id,
+    },
+    StagingCreated {
+        rel_dir: String,
+        staging_name: String,
+        target_rel: String,
+        id: Id,
+        creation_time: i64,
+    },
+    BeforePublish {
+        rel_path: String,
+        rel_dir: String,
+        staging_name: String,
+        id: Id,
+        size: u64,
+        mtime: i64,
+        creation_time: i64,
+        sha256: String,
+    },
+    Published {
+        rel_path: String,
+        id: Id,
+        size: u64,
+        mtime: i64,
+        creation_time: i64,
+        change_time: i64,
+        sha256: String,
+    },
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ApplyIntentRecord {
@@ -33,6 +108,8 @@ pub(crate) struct ApplyIntentRecord {
     pub source: Option<PathBuf>,
     pub snapshot: Option<String>,
     pub staging_prefix: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub journal_file: Option<String>,
     pub state: ApplyIntentState,
     pub target_head: String,
     pub created_at_ms: u64,
@@ -43,6 +120,8 @@ pub(crate) struct ApplyIntentRecord {
     pub created_dirs: Vec<ApplyIntentEntry>,
     #[serde(default)]
     pub created_files: Vec<ApplyIntentEntry>,
+    #[serde(default)]
+    pub file_proofs: Vec<ApplyFileProof>,
     #[serde(default)]
     pub planned_files: Vec<String>,
     pub last_error: Option<RecordError>,
@@ -57,12 +136,61 @@ pub(crate) struct ApplyIntentCleanupSummary {
     pub warnings: Vec<String>,
 }
 
+struct ApplyJournalWriter {
+    file: Mutex<File>,
+}
+
+impl ApplyJournalWriter {
+    fn create(intents_dir: &File, op_id: &str) -> Result<(Self, String)> {
+        let fname = journal_file_name(op_id)?;
+        let f = child(intents_dir, &fname, Some(false), false)?;
+        Ok((
+            Self {
+                file: Mutex::new(f),
+            },
+            fname,
+        ))
+    }
+
+    fn append(&self, ev: &ApplyJournalEvent, sync: bool) -> Result<()> {
+        let line = serde_json::to_string(ev)
+            .map_err(|_| unsafe_path("无法序列化 apply-intent 所有权日志"))?;
+        let mut f = self
+            .file
+            .lock()
+            .map_err(|_| Error::new("INTERNAL_ERROR", "transfer", "所有权日志锁异常"))?;
+        f.write_all(line.as_bytes())?;
+        f.write_all(b"\n")?;
+        f.flush()?;
+        if sync {
+            f.sync_data()?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct ReplayedApplyState {
+    existing_dirs: HashMap<String, ApplyIntentEntry>,
+    created_dirs: HashMap<String, ApplyIntentEntry>,
+    staging_files: HashMap<(String, String), ApplyStagingProof>,
+    published_files: HashMap<String, ApplyFileProof>,
+    unproven_legacy_files: Vec<String>,
+    warnings: Vec<String>,
+}
+
 fn intent_lock_key(op_id: &str) -> String {
     format!("apply-intent-{op_id}")
 }
 
 fn intent_file_name(op_id: &str) -> Result<String> {
     let fname = format!("{op_id}.json");
+    name(&fname)?;
+    Ok(fname)
+}
+
+fn journal_file_name(op_id: &str) -> Result<String> {
+    let fname = format!("{op_id}.journal.jsonl");
     name(&fname)?;
     Ok(fname)
 }
@@ -89,6 +217,15 @@ fn save_apply_intent(intents_dir: &File, rec: &ApplyIntentRecord, overwrite: boo
 }
 
 fn delete_apply_intent(intents_dir: &File, op_id: &str) -> Result<bool> {
+    let jname = journal_file_name(op_id)?;
+    match reopen_owned(intents_dir, &jname) {
+        Ok(f) => {
+            reject_link(&f)?;
+            let _ = crate::storage::platform::remove(&f);
+        }
+        Err(e) if is_not_found(&e) => {}
+        Err(e) => return Err(e),
+    }
     let fname = intent_file_name(op_id)?;
     match reopen_owned(intents_dir, &fname) {
         Ok(f) => {
@@ -106,7 +243,7 @@ fn read_apply_intent(intents_dir: &File, filename: &str) -> Result<ApplyIntentRe
     reject_link(&f)?;
     let rec: ApplyIntentRecord =
         serde_json::from_reader(f).map_err(|_| unsafe_path("apply-intent 记录损坏"))?;
-    if rec.version != APPLY_INTENT_VERSION {
+    if rec.version != 1 && rec.version != APPLY_INTENT_VERSION {
         return Err(unsafe_path("不支持的 apply-intent 记录版本"));
     }
     let expected = intent_file_name(&rec.operation_id)?;
@@ -117,6 +254,220 @@ fn read_apply_intent(intents_dir: &File, filename: &str) -> Result<ApplyIntentRe
         return Err(unsafe_path("apply-intent 目标路径无效"));
     }
     Ok(rec)
+}
+
+fn replay_apply_state(
+    intents_dir: Option<&File>,
+    rec: &ApplyIntentRecord,
+) -> Result<ReplayedApplyState> {
+    let mut state = ReplayedApplyState::default();
+    for d in &rec.existing_dirs {
+        let norm = normalize_rel_path(&d.rel_path);
+        if !norm.is_empty() {
+            state.existing_dirs.insert(
+                norm.to_ascii_lowercase(),
+                ApplyIntentEntry {
+                    rel_path: norm,
+                    id: d.id.clone(),
+                },
+            );
+        }
+    }
+    for d in &rec.created_dirs {
+        let norm = normalize_rel_path(&d.rel_path);
+        let key = norm.to_ascii_lowercase();
+        if !norm.is_empty() && !state.existing_dirs.contains_key(&key) {
+            state.created_dirs.insert(
+                key,
+                ApplyIntentEntry {
+                    rel_path: norm,
+                    id: d.id.clone(),
+                },
+            );
+        }
+    }
+    for proof in &rec.file_proofs {
+        let norm = normalize_rel_path(&proof.rel_path);
+        if !norm.is_empty() {
+            let mut p = proof.clone();
+            p.rel_path = norm.clone();
+            state.published_files.insert(norm.to_ascii_lowercase(), p);
+        }
+    }
+
+    if let Some(dir_h) = intents_dir {
+        let jname = match rec.journal_file.as_deref() {
+            Some(j) => {
+                name(j)?;
+                j.to_owned()
+            }
+            None => journal_file_name(&rec.operation_id)?,
+        };
+        match child(dir_h, &jname, None, true) {
+            Ok(jf) => {
+                reject_link(&jf)?;
+                let mut reader = BufReader::new(jf);
+                let mut line = String::new();
+                let mut line_no = 0usize;
+                loop {
+                    line.clear();
+                    let n = reader.read_line(&mut line)?;
+                    if n == 0 {
+                        break;
+                    }
+                    line_no += 1;
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let ev = match serde_json::from_str::<ApplyJournalEvent>(trimmed) {
+                        Ok(e) => e,
+                        Err(_) => {
+                            state.warnings.push(format!(
+                                "所有权日志第 {line_no} 行不完整（可能发生于强杀写入瞬间），已保守跳过该未提交条目"
+                            ));
+                            continue;
+                        }
+                    };
+                    match ev {
+                        ApplyJournalEvent::DirExisting { rel_path, id } => {
+                            let norm = normalize_rel_path(&rel_path);
+                            if !norm.is_empty() {
+                                let key = norm.to_ascii_lowercase();
+                                state.created_dirs.remove(&key);
+                                state
+                                    .existing_dirs
+                                    .insert(key, ApplyIntentEntry { rel_path: norm, id });
+                            }
+                        }
+                        ApplyJournalEvent::DirCreated { rel_path, id } => {
+                            let norm = normalize_rel_path(&rel_path);
+                            let key = norm.to_ascii_lowercase();
+                            if !norm.is_empty() && !state.existing_dirs.contains_key(&key) {
+                                state
+                                    .created_dirs
+                                    .insert(key, ApplyIntentEntry { rel_path: norm, id });
+                            }
+                        }
+                        ApplyJournalEvent::StagingCreated {
+                            rel_dir,
+                            staging_name,
+                            target_rel,
+                            id,
+                            creation_time,
+                        } => {
+                            let norm_dir = normalize_rel_path(&rel_dir);
+                            let key = (
+                                norm_dir.to_ascii_lowercase(),
+                                staging_name.to_ascii_lowercase(),
+                            );
+                            state.staging_files.entry(key).or_insert(ApplyStagingProof {
+                                rel_dir: norm_dir,
+                                staging_name,
+                                target_rel: normalize_rel_path(&target_rel),
+                                id,
+                                creation_time,
+                                expected_size: None,
+                                expected_mtime: None,
+                                expected_sha256: None,
+                            });
+                        }
+                        ApplyJournalEvent::BeforePublish {
+                            rel_path,
+                            rel_dir,
+                            staging_name,
+                            id,
+                            size,
+                            mtime,
+                            creation_time,
+                            sha256,
+                        } => {
+                            let norm_rel = normalize_rel_path(&rel_path);
+                            let norm_dir = normalize_rel_path(&rel_dir);
+                            if !staging_name.is_empty() {
+                                let skey = (
+                                    norm_dir.to_ascii_lowercase(),
+                                    staging_name.to_ascii_lowercase(),
+                                );
+                                state
+                                    .staging_files
+                                    .entry(skey)
+                                    .and_modify(|s| {
+                                        s.expected_size = Some(size);
+                                        s.expected_mtime = Some(mtime);
+                                        s.expected_sha256 = Some(sha256.clone());
+                                    })
+                                    .or_insert(ApplyStagingProof {
+                                        rel_dir: norm_dir,
+                                        staging_name,
+                                        target_rel: norm_rel.clone(),
+                                        id: id.clone(),
+                                        creation_time,
+                                        expected_size: Some(size),
+                                        expected_mtime: Some(mtime),
+                                        expected_sha256: Some(sha256.clone()),
+                                    });
+                            }
+                            if !norm_rel.is_empty() {
+                                state
+                                    .published_files
+                                    .entry(norm_rel.to_ascii_lowercase())
+                                    .or_insert(ApplyFileProof {
+                                        rel_path: norm_rel,
+                                        id,
+                                        size,
+                                        mtime,
+                                        creation_time,
+                                        change_time: None,
+                                        sha256,
+                                    });
+                            }
+                        }
+                        ApplyJournalEvent::Published {
+                            rel_path,
+                            id,
+                            size,
+                            mtime,
+                            creation_time,
+                            change_time,
+                            sha256,
+                        } => {
+                            let norm_rel = normalize_rel_path(&rel_path);
+                            if !norm_rel.is_empty() {
+                                state.published_files.insert(
+                                    norm_rel.to_ascii_lowercase(),
+                                    ApplyFileProof {
+                                        rel_path: norm_rel,
+                                        id,
+                                        size,
+                                        mtime,
+                                        creation_time,
+                                        change_time: Some(change_time),
+                                        sha256,
+                                    },
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            Err(e) if is_not_found(&e) => {}
+            Err(e) => return Err(e.at(&jname)),
+        }
+    }
+
+    // 兼容旧版 v1 记录：缺少内容摘要证明的 created_files 无法证明未被用户修改，必须保守保留
+    for legacy in &rec.created_files {
+        let norm = normalize_rel_path(&legacy.rel_path);
+        if !norm.is_empty()
+            && !state
+                .published_files
+                .contains_key(&norm.to_ascii_lowercase())
+        {
+            state.unproven_legacy_files.push(norm);
+        }
+    }
+    Ok(state)
 }
 
 fn open_rel_handle(root: &File, rel: &str, for_delete: bool) -> Result<Option<File>> {
@@ -147,48 +498,136 @@ fn open_rel_handle(root: &File, rel: &str, for_delete: bool) -> Result<Option<Fi
     Ok(cur)
 }
 
-fn clean_staging_in_dir(
-    dir: &File,
-    staging_prefix: &str,
-    dry_run: bool,
-    cancel: &CancelToken,
-    summary: &mut ApplyIntentCleanupSummary,
-) -> Result<()> {
-    if staging_prefix.is_empty() || !staging_prefix.starts_with(".yugfs-b-") {
-        return Ok(());
+/// 打开相对路径下的普通文件用于恢复核验与删除：
+/// - 正式恢复（`exclusive = true`）使用 `reopen_owned_exclusive`（`share = 0`），消除核验与删除之间的并发写入 TOCTOU；
+/// - 预览（`exclusive = false`）使用只读非链接句柄核验。
+fn open_rel_file_for_verified_cleanup(
+    root: &File,
+    rel: &str,
+    exclusive: bool,
+) -> Result<Option<File>> {
+    let norm = normalize_rel_path(rel);
+    if norm.is_empty() {
+        return Ok(None);
     }
-    for entry in names(dir, cancel)? {
-        cancel.check()?;
-        if !entry.starts_with(staging_prefix) {
-            continue;
-        }
-        let f = match reopen_owned(dir, &entry) {
-            Ok(f) => f,
-            Err(e) if is_not_found(&e) => continue,
-            Err(e) => return Err(e.at(&entry)),
+    relative(&norm)?;
+    let parts: Vec<&str> = norm.split('/').collect();
+    let mut cur: Option<File> = None;
+    for (idx, seg) in parts.iter().enumerate() {
+        let parent_ref = cur.as_ref().unwrap_or(root);
+        let is_last = idx + 1 == parts.len();
+        let next = if is_last {
+            if exclusive {
+                reopen_owned_exclusive(parent_ref, seg)
+            } else {
+                child(parent_ref, seg, None, true)
+            }
+        } else {
+            child(parent_ref, seg, None, false)
         };
-        if is_link(&f)? || !f.metadata()?.is_file() {
-            summary.skipped_items += 1;
-            summary
-                .warnings
-                .push(format!("staging 条目 {entry} 类型或链接异常，已保守跳过"));
-            continue;
+        match next {
+            Ok(f) => {
+                reject_link(&f)?;
+                cur = Some(f);
+            }
+            Err(e) if is_not_found(&e) => return Ok(None),
+            Err(e) => return Err(e.at(rel)),
         }
-        if !dry_run {
-            crate::storage::platform::remove(&f)?;
-        }
-        summary.staging_removed += 1;
     }
-    Ok(())
+    Ok(cur)
 }
 
-/// 严格按所有权回滚一次 External Apply 操作：
-/// 1. 仅在目标工作树句柄身份与 `target_id` 一致时操作；
-/// 2. 清理归属本次 `staging_prefix` 的残留临时文件（位于目标根、`existing_dirs` 与 `created_dirs`）；
-/// 3. 仅删除 `created_files` 中 `Id` 严格匹配且未进入当前目标受保护路径（HEAD/Index/staged）的文件；
-/// 4. 按从深到浅顺序仅删除 `created_dirs` 中 `Id` 严格匹配且已为空的目录；
-/// 5. 绝不删除 `existing_dirs` 或任何无法证明属于本次操作的数据。
+fn verify_dir_matches_proof(
+    root: &File,
+    target_id: &Id,
+    rel_dir: &str,
+    replayed: &ReplayedApplyState,
+) -> Result<Option<File>> {
+    let norm = normalize_rel_path(rel_dir);
+    if norm.is_empty() {
+        if id(root)? != *target_id {
+            return Err(unsafe_path("目标工作树根目录身份已变化"));
+        }
+        return Ok(None);
+    }
+    let key = norm.to_ascii_lowercase();
+    let expected_id = replayed
+        .existing_dirs
+        .get(&key)
+        .or_else(|| replayed.created_dirs.get(&key))
+        .map(|e| &e.id)
+        .ok_or_else(|| unsafe_path("staging 所在目录缺少所有权记录").at(&norm))?;
+    let Some(dir_h) = open_rel_handle(root, &norm, false)? else {
+        return Ok(None);
+    };
+    if !dir_h.metadata()?.is_dir() {
+        return Err(unsafe_path("staging 所在目录已被非目录对象占用").at(&norm));
+    }
+    if id(&dir_h)? != *expected_id {
+        return Err(unsafe_path("staging 所在目录身份已变化").at(&norm));
+    }
+    Ok(Some(dir_h))
+}
+
+fn verify_file_matches_proof(
+    f: &File,
+    proof: &ApplyFileProof,
+) -> Result<std::result::Result<(), String>> {
+    if is_link(f)? || !f.metadata()?.is_file() {
+        return Ok(Err("路径已不再是普通文件".into()));
+    }
+    if id(f)? != proof.id {
+        return Ok(Err(
+            "文件对象身份（FileId）与记录不一致（可能已被替换）".into()
+        ));
+    }
+    let meta = f.metadata()?;
+    if meta.len() != proof.size {
+        return Ok(Err(format!(
+            "文件大小已变化（记录 {} B，当前 {} B）",
+            proof.size,
+            meta.len()
+        )));
+    }
+    let b = basic(f)?;
+    if b.CreationTime != proof.creation_time {
+        return Ok(Err("文件创建时间与本次写入记录不一致".into()));
+    }
+    if b.LastWriteTime != proof.mtime {
+        return Ok(Err(
+            "文件修改时间与本次写入记录不一致（可能已被用户编辑）".into()
+        ));
+    }
+    // 仅当文件硬链接数为 1 且记录了发布后 ChangeTime 时校验 ChangeTime（多硬链接重建同组别名会合法更新 ChangeTime）
+    if let Some(expected_ct) = proof.change_time
+        && inspect_with_hardlinks(f, true).is_ok_and(|m| m.nlinks == 1)
+        && b.ChangeTime != expected_ct
+    {
+        return Ok(Err(
+            "文件 ChangeTime 与发布记录不一致（可能已被修改元数据或覆盖）".into(),
+        ));
+    }
+    if proof.sha256.is_empty() {
+        return Ok(Err("缺少内容 SHA-256 摘要证明".into()));
+    }
+    let actual_hash = sha256_file_handle(f)?;
+    if !actual_hash.eq_ignore_ascii_case(&proof.sha256) {
+        return Ok(Err(
+            "文件内容 SHA-256 摘要与本次写入记录不一致（已被用户修改）".into(),
+        ));
+    }
+    Ok(Ok(()))
+}
+
+/// 严格按持久化所有权证明回滚一次 External Apply 操作：
+/// 1. 仅在目标工作树根目录身份与 `target_id` 严格一致时操作；
+/// 2. 必须成功获取当前目标 Git 保护集合（HEAD/Index/staged），失败时拒绝删除任何文件或目录；
+/// 3. 仅清理持久化所有权日志中具备精确 `(父目录Id, staging名, 文件Id, CreationTime, 可选内容摘要)` 证明的 staging 文件，绝不仅凭文件名前缀删除；
+/// 4. 仅删除在独占句柄下通过 `Id + size + mtime + creation_time + ChangeTime + SHA-256` 全部核验且未受 Git 保护的已发布文件；
+/// 5. 仅删除本次新建（绝非 `existing_dirs`）、身份匹配、未受 Git 保护且当前为空的目录；
+/// 6. 任何无法证明所有权或未被用户修改的条目均必须保留。
 pub(crate) fn rollback_apply_intent(
+    intents_dir: Option<&File>,
     rec: &ApplyIntentRecord,
     dry_run: bool,
     cancel: &CancelToken,
@@ -213,57 +652,136 @@ pub(crate) fn rollback_apply_intent(
         .at(&rec.target));
     }
 
-    // 读取当前目标受保护路径（HEAD + Index + staged），哪怕属于 created_files 若用户已将其纳入 Git 跟踪/暂存也绝不删除。
+    // 严禁 unwrap_or_default()：无法获取当前 Git 保护集合时，禁止删除任何文件或目录，避免误删受保护文件。
     let current_protected = capture_target_git_protection(&rec.target)
-        .map(|p| p.protected)
-        .unwrap_or_default();
+        .map_err(|e| {
+            Error::new(
+                "RECOVERY_UNSAFE",
+                "recover",
+                format!(
+                    "无法获取目标工作树当前 Git 保护集合，为防止误删受保护文件已中止恢复清理：{}",
+                    e.message
+                ),
+            )
+            .at(&rec.target)
+        })?
+        .protected;
 
-    // 1) 清理本次操作的 staging 残留（按唯一 staging_prefix 精确归属）
-    clean_staging_in_dir(
-        target_chain.last(),
-        &rec.staging_prefix,
-        dry_run,
-        cancel,
-        &mut summary,
-    )?;
+    let replayed = replay_apply_state(intents_dir, rec)?;
+    summary.warnings.extend(replayed.warnings.clone());
 
-    let mut scan_dirs: Vec<(&str, &Id)> = Vec::new();
-    for entry in rec.existing_dirs.iter().chain(rec.created_dirs.iter()) {
-        scan_dirs.push((entry.rel_path.as_str(), &entry.id));
+    for unproven in &replayed.unproven_legacy_files {
+        summary.skipped_items += 1;
+        summary.warnings.push(format!(
+            "文件 {unproven} 缺少内容完整性摘要证明（旧格式记录），恢复时保守保留"
+        ));
     }
-    for (rel_dir, expected_id) in scan_dirs {
+
+    // 1) 仅清理具备持久化所有权证明的 staging 文件（绝不按文件名前缀盲扫删除）
+    let mut staging_entries: Vec<&ApplyStagingProof> = replayed.staging_files.values().collect();
+    staging_entries.sort_by(|a, b| {
+        a.rel_dir
+            .cmp(&b.rel_dir)
+            .then_with(|| a.staging_name.cmp(&b.staging_name))
+    });
+    for entry in staging_entries {
         cancel.check()?;
-        match open_rel_handle(target_chain.last(), rel_dir, false) {
-            Ok(Some(dir_h)) => {
-                if !dir_h.metadata()?.is_dir() {
-                    summary.skipped_items += 1;
-                    summary.warnings.push(format!(
-                        "目录 {rel_dir} 已被非目录对象占用，跳过 staging 清理"
-                    ));
-                    continue;
-                }
-                if id(&dir_h)? != *expected_id {
-                    summary.skipped_items += 1;
-                    summary
-                        .warnings
-                        .push(format!("目录 {rel_dir} 身份已变化，跳过其内 staging 清理"));
-                    continue;
-                }
-                clean_staging_in_dir(&dir_h, &rec.staging_prefix, dry_run, cancel, &mut summary)?;
-            }
-            Ok(None) => {}
+        let staging_rel = if entry.rel_dir.is_empty() {
+            entry.staging_name.clone()
+        } else {
+            format!("{}/{}", entry.rel_dir, entry.staging_name)
+        };
+        if conflicts_with_tracked(&staging_rel, &current_protected) {
+            summary.skipped_items += 1;
+            summary.warnings.push(format!(
+                "staging 条目 {staging_rel} 位于 Git 保护集合中，恢复时保留"
+            ));
+            continue;
+        }
+        let parent_owned = match verify_dir_matches_proof(
+            target_chain.last(),
+            &rec.target_id,
+            &entry.rel_dir,
+            &replayed,
+        ) {
+            Ok(dir_opt) => dir_opt,
             Err(e) => {
                 summary.skipped_items += 1;
                 summary.warnings.push(format!(
-                    "无法安全打开目录 {rel_dir} 清理 staging：{}",
+                    "无法核验 staging 条目 {staging_rel} 的父目录所有权，已保留：{}",
                     e.message
                 ));
+                continue;
+            }
+        };
+        if !entry.rel_dir.is_empty() && parent_owned.is_none() {
+            continue;
+        }
+        let parent_ref = parent_owned.as_ref().unwrap_or(target_chain.last());
+        let opened = if dry_run {
+            child(parent_ref, &entry.staging_name, None, true)
+        } else {
+            reopen_owned_exclusive(parent_ref, &entry.staging_name)
+        };
+        let f = match opened {
+            Ok(f) => f,
+            Err(e) if is_not_found(&e) => continue,
+            Err(e) => {
+                summary.skipped_items += 1;
+                summary.warnings.push(format!(
+                    "无法独占打开 staging 文件 {staging_rel} 进行核验，已保留：{}",
+                    e.message
+                ));
+                continue;
+            }
+        };
+        if is_link(&f)? || !f.metadata()?.is_file() {
+            summary.skipped_items += 1;
+            summary.warnings.push(format!(
+                "staging 条目 {staging_rel} 类型或链接异常，恢复时保留"
+            ));
+            continue;
+        }
+        if id(&f)? != entry.id {
+            summary.skipped_items += 1;
+            summary.warnings.push(format!(
+                "staging 文件 {staging_rel} 的对象身份与所有权日志不符，恢复时保留"
+            ));
+            continue;
+        }
+        let b = basic(&f)?;
+        if b.CreationTime != entry.creation_time {
+            summary.skipped_items += 1;
+            summary.warnings.push(format!(
+                "staging 文件 {staging_rel} 的创建时间与所有权日志不符，恢复时保留"
+            ));
+            continue;
+        }
+        if let Some(expected_sha) = entry.expected_sha256.as_deref() {
+            let size_ok = entry
+                .expected_size
+                .is_none_or(|sz| f.metadata().is_ok_and(|m| m.len() == sz));
+            let mtime_ok = entry.expected_mtime.is_none_or(|mt| b.LastWriteTime == mt);
+            let hash_ok =
+                sha256_file_handle(&f).is_ok_and(|h| h.eq_ignore_ascii_case(expected_sha));
+            if !size_ok || !mtime_ok || !hash_ok {
+                summary.skipped_items += 1;
+                summary.warnings.push(format!(
+                    "staging 文件 {staging_rel} 内容或元数据与写入记录不符，恢复时保留"
+                ));
+                continue;
             }
         }
+        if !dry_run {
+            crate::storage::platform::remove(&f)?;
+        }
+        summary.staging_removed += 1;
     }
 
-    // 2) 仅清理通过精确文件 Id 确认属于本次操作且未受 Git 保护的文件
-    for entry in &rec.created_files {
+    // 2) 仅清理通过独占句柄 + 完整身份与内容 SHA-256 证明确认未被用户修改、且未受 Git 保护的已发布文件
+    let mut published_entries: Vec<&ApplyFileProof> = replayed.published_files.values().collect();
+    published_entries.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    for entry in published_entries {
         cancel.check()?;
         let norm = normalize_rel_path(&entry.rel_path);
         if norm.is_empty() {
@@ -276,39 +794,34 @@ pub(crate) fn rollback_apply_intent(
             ));
             continue;
         }
-        match open_rel_handle(target_chain.last(), &norm, !dry_run) {
-            Ok(Some(f)) => {
-                if !f.metadata()?.is_file() {
+        match open_rel_file_for_verified_cleanup(target_chain.last(), &norm, !dry_run) {
+            Ok(Some(f)) => match verify_file_matches_proof(&f, entry)? {
+                Ok(()) => {
+                    if !dry_run {
+                        crate::storage::platform::remove(&f)?;
+                    }
+                    summary.files_removed += 1;
+                }
+                Err(reason) => {
                     summary.skipped_items += 1;
                     summary
                         .warnings
-                        .push(format!("路径 {norm} 已不再是普通文件，恢复时保留"));
-                    continue;
+                        .push(format!("文件 {norm} {reason}，恢复时保留"));
                 }
-                if id(&f)? != entry.id {
-                    summary.skipped_items += 1;
-                    summary.warnings.push(format!(
-                        "文件 {norm} 的对象身份与本次写入记录不一致（可能已被用户替换），恢复时保留"
-                    ));
-                    continue;
-                }
-                if !dry_run {
-                    crate::storage::platform::remove(&f)?;
-                }
-                summary.files_removed += 1;
-            }
+            },
             Ok(None) => {}
             Err(e) => {
                 summary.skipped_items += 1;
-                summary
-                    .warnings
-                    .push(format!("无法安全校验文件 {norm}，已保留：{}", e.message));
+                summary.warnings.push(format!(
+                    "无法独占核验文件 {norm}（可能正被占用或无权限），恢复时保留：{}",
+                    e.message
+                ));
             }
         }
     }
 
-    // 3) 按深度从深到浅清理本次新建且当前为空、身份匹配的目录（绝不删除 existing_dirs）
-    let mut dirs_by_depth: Vec<&ApplyIntentEntry> = rec.created_dirs.iter().collect();
+    // 3) 按深度从深到浅清理本次新建且当前为空、身份匹配的目录（绝不删除 existing_dirs 或受保护路径）
+    let mut dirs_by_depth: Vec<&ApplyIntentEntry> = replayed.created_dirs.values().collect();
     dirs_by_depth.sort_by(|a, b| {
         let da = a.rel_path.matches('/').count();
         let db = b.rel_path.matches('/').count();
@@ -317,7 +830,18 @@ pub(crate) fn rollback_apply_intent(
     for entry in dirs_by_depth {
         cancel.check()?;
         let norm = normalize_rel_path(&entry.rel_path);
-        if norm.is_empty() {
+        if norm.is_empty()
+            || replayed
+                .existing_dirs
+                .contains_key(&norm.to_ascii_lowercase())
+        {
+            continue;
+        }
+        if conflicts_with_tracked(&norm, &current_protected) {
+            summary.skipped_items += 1;
+            summary.warnings.push(format!(
+                "新建目录 {norm} 与当前 Git 保护路径存在关联，恢复时保留"
+            ));
             continue;
         }
         match open_rel_handle(target_chain.last(), &norm, !dry_run) {
@@ -429,7 +953,7 @@ pub(in crate::workspace) fn recover_apply_intents(
         };
 
         if dry_run {
-            match rollback_apply_intent(&fresh, true, cancel) {
+            match rollback_apply_intent(Some(intents_chain.last()), &fresh, true, cancel) {
                 Ok(summary) => {
                     report.recovered += 1;
                     report.items.push(RecoverItem {
@@ -452,11 +976,16 @@ pub(in crate::workspace) fn recover_apply_intents(
                 }
                 Err(e) => {
                     report.skipped += 1;
+                    let status = if e.code == "PATH_UNSAFE" {
+                        WorkspaceStatus::IdentityMismatch
+                    } else {
+                        WorkspaceStatus::Incomplete
+                    };
                     report.items.push(RecoverItem {
                         workspace_id: fresh.operation_id.clone(),
                         name: format!("apply-intent:{}", fresh.operation_id),
                         path: fresh.target.clone(),
-                        status: WorkspaceStatus::IdentityMismatch,
+                        status,
                         action: "skipped",
                         directory_removed: false,
                         git_unregistered: false,
@@ -476,7 +1005,7 @@ pub(in crate::workspace) fn recover_apply_intents(
         updating.updated_at_ms = now_ms();
         let _ = save_apply_intent(intents_chain.last(), &updating, true);
 
-        match rollback_apply_intent(&updating, false, cancel) {
+        match rollback_apply_intent(Some(intents_chain.last()), &updating, false, cancel) {
             Ok(summary) => {
                 let rec_removed =
                     delete_apply_intent(intents_chain.last(), &updating.operation_id)?;
@@ -502,13 +1031,18 @@ pub(in crate::workspace) fn recover_apply_intents(
                     error: None,
                 });
             }
-            Err(e) if e.code == "PATH_UNSAFE" => {
+            Err(e) if e.code == "PATH_UNSAFE" || e.code == "RECOVERY_UNSAFE" => {
                 report.skipped += 1;
+                let status = if e.code == "PATH_UNSAFE" {
+                    WorkspaceStatus::IdentityMismatch
+                } else {
+                    WorkspaceStatus::Incomplete
+                };
                 report.items.push(RecoverItem {
                     workspace_id: updating.operation_id.clone(),
                     name: format!("apply-intent:{}", updating.operation_id),
                     path: updating.target.clone(),
-                    status: WorkspaceStatus::IdentityMismatch,
+                    status,
                     action: "skipped",
                     directory_removed: false,
                     git_unregistered: false,
@@ -925,6 +1459,7 @@ fn execute_tracked_external_apply(
     }
 
     let intents_chain = mkdir(&mgmt.root.join(APPLY_INTENTS_DIR), false)?;
+    let (journal, journal_name) = ApplyJournalWriter::create(intents_chain.last(), op_id)?;
     let now = now_ms();
     let mut intent_rec = ApplyIntentRecord {
         version: APPLY_INTENT_VERSION,
@@ -936,6 +1471,7 @@ fn execute_tracked_external_apply(
         source: source_path,
         snapshot: snapshot_id,
         staging_prefix: staging_prefix.to_owned(),
+        journal_file: Some(journal_name),
         state: ApplyIntentState::Applying,
         target_head: target_protection.head_oid.clone(),
         created_at_ms: now,
@@ -943,6 +1479,7 @@ fn execute_tracked_external_apply(
         existing_dirs: Vec::new(),
         created_dirs: Vec::new(),
         created_files: Vec::new(),
+        file_proofs: Vec::new(),
         planned_files: Vec::new(),
         last_error: None,
     };
@@ -950,8 +1487,25 @@ fn execute_tracked_external_apply(
     crate::maybe_fail("apply.after_intent", Some(wt_path))?;
 
     let intents_dir_ref = intents_chain.last();
-    let mut on_dirs_prepared =
-        |existing: &[(String, Id)], created: &[(String, Id)], planned: &[String]| -> Result<()> {
+    let transfer_res = {
+        let mut on_dir_tracked = |is_created: bool, rel_path: &str, dir_id: &Id| -> Result<()> {
+            let ev = if is_created {
+                ApplyJournalEvent::DirCreated {
+                    rel_path: rel_path.to_owned(),
+                    id: dir_id.clone(),
+                }
+            } else {
+                ApplyJournalEvent::DirExisting {
+                    rel_path: rel_path.to_owned(),
+                    id: dir_id.clone(),
+                }
+            };
+            journal.append(&ev, is_created)
+        };
+        let mut on_dirs_prepared = |existing: &[(String, Id)],
+                                    created: &[(String, Id)],
+                                    planned: &[String]|
+         -> Result<()> {
             intent_rec.existing_dirs = existing
                 .iter()
                 .map(|(p, i)| ApplyIntentEntry {
@@ -970,35 +1524,84 @@ fn execute_tracked_external_apply(
             intent_rec.updated_at_ms = now_ms();
             save_apply_intent(intents_dir_ref, &intent_rec, true)
         };
+        let on_staging_created = |rel_dir: &str,
+                                  staging_name: &str,
+                                  target_rel: &str,
+                                  sid: &Id,
+                                  ctime: i64|
+         -> Result<()> {
+            journal.append(
+                &ApplyJournalEvent::StagingCreated {
+                    rel_dir: rel_dir.to_owned(),
+                    staging_name: staging_name.to_owned(),
+                    target_rel: target_rel.to_owned(),
+                    id: sid.clone(),
+                    creation_time: ctime,
+                },
+                true,
+            )
+        };
+        let on_before_publish = |rel_path: &str,
+                                 rel_dir: &str,
+                                 staging_name: &str,
+                                 proof: &PublishedFileProof|
+         -> Result<()> {
+            journal.append(
+                &ApplyJournalEvent::BeforePublish {
+                    rel_path: rel_path.to_owned(),
+                    rel_dir: rel_dir.to_owned(),
+                    staging_name: staging_name.to_owned(),
+                    id: proof.id.clone(),
+                    size: proof.size,
+                    mtime: proof.mtime,
+                    creation_time: proof.creation_time,
+                    sha256: proof.sha256.clone(),
+                },
+                true,
+            )
+        };
+        let on_published = |rel_path: &str, proof: &PublishedFileProof| -> Result<()> {
+            journal.append(
+                &ApplyJournalEvent::Published {
+                    rel_path: rel_path.to_owned(),
+                    id: proof.id.clone(),
+                    size: proof.size,
+                    mtime: proof.mtime,
+                    creation_time: proof.creation_time,
+                    change_time: proof.change_time.unwrap_or(proof.mtime),
+                    sha256: proof.sha256.clone(),
+                },
+                false,
+            )
+        };
 
-    let mut tracker = TransferOwnershipTracker::new(
-        Some(&target_protection.protected),
-        staging_prefix.to_owned(),
-    );
-    tracker.on_dirs_prepared = Some(&mut on_dirs_prepared);
+        let mut tracker = TransferOwnershipTracker::new(
+            Some(&target_protection.protected),
+            staging_prefix.to_owned(),
+        );
+        tracker.on_dir_tracked = Some(&mut on_dir_tracked);
+        tracker.on_dirs_prepared = Some(&mut on_dirs_prepared);
+        tracker.on_staging_created = Some(&on_staging_created);
+        tracker.on_before_publish = Some(&on_before_publish);
+        tracker.on_published = Some(&on_published);
 
-    let transfer_res = transfer_rel_entries_with_tracking(
-        engine,
-        src_tree,
-        wt_path,
-        candidates,
-        conflict,
-        opts.hardlink_policy,
-        opts.allow_copy,
-        false,
-        &opts.cancel,
-        counts,
-        skip_reasons,
-        warnings,
-        Some(&mut tracker),
-    );
-
-    let created_files = tracker.take_created_files();
-    drop(tracker);
-    intent_rec.created_files = created_files
-        .into_iter()
-        .map(|(p, i)| ApplyIntentEntry { rel_path: p, id: i })
-        .collect();
+        transfer_rel_entries_with_tracking(
+            engine,
+            src_tree,
+            wt_path,
+            candidates,
+            conflict,
+            opts.hardlink_policy,
+            opts.allow_copy,
+            false,
+            &opts.cancel,
+            counts,
+            skip_reasons,
+            warnings,
+            Some(&mut tracker),
+        )
+    };
+    drop(journal);
 
     let final_res = match transfer_res {
         Ok(applied) => match verify_after(&opts.cancel) {
@@ -1017,10 +1620,8 @@ fn execute_tracked_external_apply(
             Ok(applied)
         }
         Err(mut e) => {
-            // 模拟进程硬崩溃：持久化截至崩溃时刻的所有权记录并直接返回，由 `workspace recover` 接管恢复。
+            // 模拟进程硬崩溃：绝不在崩溃后补写任何内存状态，完全依赖崩溃前已实时落盘的所有权日志，交由 workspace recover 接管。
             if e.code == "INJECTED_CRASH" {
-                intent_rec.updated_at_ms = now_ms();
-                let _ = save_apply_intent(intents_chain.last(), &intent_rec, true);
                 return Err(e);
             }
 
@@ -1033,9 +1634,14 @@ fn execute_tracked_external_apply(
             intent_rec.updated_at_ms = now_ms();
             let _ = save_apply_intent(intents_chain.last(), &intent_rec, true);
 
-            // 使用独立未取消的令牌执行原地安全回滚（清理仅确认属于本次操作的内容）。
+            // 使用独立未取消的令牌执行原地安全回滚（清理仅确认属于本次操作且未被修改的内容）。
             let rollback_cancel = CancelToken::default();
-            match rollback_apply_intent(&intent_rec, false, &rollback_cancel) {
+            match rollback_apply_intent(
+                Some(intents_chain.last()),
+                &intent_rec,
+                false,
+                &rollback_cancel,
+            ) {
                 Ok(summary) => {
                     let _ = delete_apply_intent(intents_chain.last(), op_id);
                     if summary.files_removed > 0
@@ -1370,9 +1976,9 @@ mod tests {
         assert_eq!(err.code, "INJECTED_CRASH");
         drop(_crash);
 
-        // 验证崩溃后现场：apply-intents 留存，前 2 个文件已落盘，第 3 个留下 staging 临时文件
+        // 验证崩溃后现场：apply-intents 留存 intent JSON 与实时落盘的 journal 日志（共 2 个文件），前 2 个文件已落盘，第 3 个留下 staging 临时文件
         let intents_dir = fx.mgmt.root.join(APPLY_INTENTS_DIR);
-        assert_eq!(fs::read_dir(&intents_dir).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(&intents_dir).unwrap().count(), 2);
         assert!(fx.ext_wt.join("out/a_ok.bin").exists());
         assert!(fx.ext_wt.join("out/created_sub/b_ok.bin").exists());
         assert!(!fx.ext_wt.join("out/created_sub/c_crash.bin").exists());
@@ -1558,5 +2164,372 @@ mod tests {
             })
             .unwrap_err();
         assert_eq!(err.code, "CONFLICTED_INDEX");
+    }
+
+    #[test]
+    fn in_place_edit_same_file_id_and_unproven_staging_prefix_are_preserved_during_recover() {
+        let fx = ApplyFixture::new();
+        fs::create_dir_all(fx.main.join("out/sub")).unwrap();
+        fs::write(fx.main.join("out/a_inplace.bin"), b"12345678").unwrap();
+        fs::write(fx.main.join("out/sub/b_untouched.bin"), b"untouched-owned").unwrap();
+        fs::write(fx.main.join("out/sub/c_crash.bin"), b"c-crash-payload").unwrap();
+
+        fs::create_dir_all(fx.ext_wt.join("out")).unwrap();
+        fs::write(fx.ext_wt.join("out/user_keep.txt"), b"keep").unwrap();
+
+        let _crash = fault::after(
+            "batch.before_file_publish",
+            2,
+            fault::FaultKind::SimulatedCrash,
+        );
+        let err = fx
+            .apply(&ExternalApplyOptions {
+                worktree: fx.ext_wt.clone(),
+                source: Some(fx.main.clone()),
+                inherit_ignored: InheritIgnoredPolicy::SafeDefault,
+                allow_copy: true,
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert_eq!(err.code, "INJECTED_CRASH");
+        drop(_crash);
+
+        // 读取 intent 获取精确 staging_prefix，并在目标目录放一个同名 prefix 但无所有权日志证明的用户文件
+        let intents_dir = fx.mgmt.root.join(APPLY_INTENTS_DIR);
+        let intent_file = fs::read_dir(&intents_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .find(|e| e.file_name().to_string_lossy().ends_with(".json"))
+            .unwrap();
+        let intent: ApplyIntentRecord =
+            serde_json::from_slice(&fs::read(intent_file.path()).unwrap()).unwrap();
+        let decoy_staging = fx
+            .ext_wt
+            .join("out")
+            .join(format!("{}user-unproven-decoy", intent.staging_prefix));
+        fs::write(&decoy_staging, b"user-created-same-prefix").unwrap();
+
+        // 原地覆盖修改 a_inplace.bin（保持完全相同的 Windows FileId、完全相同的 8 字节长度、甚至还原原始修改时间戳！）
+        let inplace_path = fx.ext_wt.join("out/a_inplace.bin");
+        let orig_f = File::open(&inplace_path).unwrap();
+        let orig_id = id(&orig_f).unwrap();
+        let orig_meta = inspect_with_hardlinks(&orig_f, true).unwrap();
+        drop(orig_f);
+
+        {
+            use std::io::Write;
+            let mut f = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .truncate(true)
+                .open(&inplace_path)
+                .unwrap();
+            f.write_all(b"EDITED!!").unwrap();
+            f.sync_all().unwrap();
+            // 故意将 mtime 还原为原始值，验证仅靠 SHA-256 也能拦截原地篡改
+            finish(&f, &orig_meta).unwrap();
+        }
+        let after_id = id(Chain::open(&inplace_path).unwrap().last()).unwrap();
+        assert_eq!(
+            orig_id, after_id,
+            "in-place overwrite must keep the exact same FileId"
+        );
+
+        let run = recover_in_root(
+            &fx.mgmt.root,
+            &fx.mgmt.volume,
+            None,
+            Some(fx.mgmt.clone()),
+            &RecoverOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(run.recovered, 1);
+        assert_eq!(run.failed, 0);
+
+        // 1. 原地编辑（同 FileId + 同大小 + 同 mtime，仅内容变化）必须完整保留！
+        assert_eq!(fs::read(&inplace_path).unwrap(), b"EDITED!!");
+        // 2. 仅匹配文件名前缀但不在所有权日志中的 staging 同前缀文件必须保留！
+        assert_eq!(
+            fs::read(&decoy_staging).unwrap(),
+            b"user-created-same-prefix"
+        );
+        // 3. 未修改且有完整证明的 b_untouched.bin、日志中真实 staging 与空目录 sub 均已清理！
+        assert!(!fx.ext_wt.join("out/sub/b_untouched.bin").exists());
+        assert!(!fx.ext_wt.join("out/sub").exists());
+        assert_eq!(
+            fs::read(fx.ext_wt.join("out/user_keep.txt")).unwrap(),
+            b"keep"
+        );
+    }
+
+    #[test]
+    fn git_protection_failure_refuses_to_delete_any_files_during_recover() {
+        let fx = ApplyFixture::new();
+        fs::create_dir_all(fx.main.join("out/sub")).unwrap();
+        fs::write(fx.main.join("out/a_ok.bin"), b"a-owned").unwrap();
+        fs::write(fx.main.join("out/sub/b_crash.bin"), b"b-crash").unwrap();
+
+        let _crash = fault::after(
+            "batch.before_file_publish",
+            1,
+            fault::FaultKind::SimulatedCrash,
+        );
+        let err = fx
+            .apply(&ExternalApplyOptions {
+                worktree: fx.ext_wt.clone(),
+                source: Some(fx.main.clone()),
+                inherit_ignored: InheritIgnoredPolicy::SafeDefault,
+                allow_copy: true,
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert_eq!(err.code, "INJECTED_CRASH");
+        drop(_crash);
+
+        assert!(fx.ext_wt.join("out/a_ok.bin").exists());
+        // 破坏目标工作树 .git 指针使 Git 保护集合获取必然失败
+        let dot_git = fx.ext_wt.join(".git");
+        let saved_dot_git = fs::read(&dot_git).unwrap();
+        fs::write(&dot_git, b"gitdir: ./nonexistent-broken-gitdir\n").unwrap();
+
+        let run = recover_in_root(
+            &fx.mgmt.root,
+            &fx.mgmt.volume,
+            None,
+            Some(fx.mgmt.clone()),
+            &RecoverOptions::default(),
+        )
+        .unwrap();
+        // 获取 Git 保护集合失败时：必须跳过恢复、绝不删除任何已发布文件或 staging，并保留 intent 记录
+        assert_eq!(run.recovered, 0);
+        assert_eq!(run.skipped, 1);
+        assert!(fx.ext_wt.join("out/a_ok.bin").exists());
+        let intents_dir = fx.mgmt.root.join(APPLY_INTENTS_DIR);
+        assert_eq!(fs::read_dir(&intents_dir).unwrap().count(), 2);
+
+        // 恢复 .git 后再次 recover 可安全完成清理
+        fs::write(&dot_git, saved_dot_git).unwrap();
+        let run2 = recover_in_root(
+            &fx.mgmt.root,
+            &fx.mgmt.volume,
+            None,
+            Some(fx.mgmt.clone()),
+            &RecoverOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(run2.recovered, 1);
+        assert!(!fx.ext_wt.join("out/a_ok.bin").exists());
+        assert_eq!(fs::read_dir(&intents_dir).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn real_child_process_kill_helper() {
+        let Ok(main_str) = std::env::var("YUGFS_TEST_APPLY_CHILD_MAIN") else {
+            return;
+        };
+        let ext_str = std::env::var("YUGFS_TEST_APPLY_CHILD_EXT").unwrap();
+        let mgmt_str = std::env::var("YUGFS_TEST_APPLY_CHILD_MGMT").unwrap();
+        let main = PathBuf::from(main_str);
+        let ext_wt = PathBuf::from(ext_str);
+        let mgmt_root = PathBuf::from(mgmt_str);
+        let volume = capabilities(Chain::open(&mgmt_root).unwrap().last())
+            .unwrap()
+            .volume;
+        let mgmt = Initialization {
+            volume,
+            root: mgmt_root,
+            needs_init: false,
+            initialized: true,
+        };
+        let _ = apply_state_to_worktree_with_layout(
+            &Engine::new(),
+            &ExternalApplyOptions {
+                worktree: ext_wt,
+                source: Some(main),
+                inherit_ignored: InheritIgnoredPolicy::SafeDefault,
+                allow_copy: true,
+                ..Default::default()
+            },
+            move |_| Ok(mgmt),
+        );
+    }
+
+    #[test]
+    fn real_child_process_forced_termination_recovers_safely_from_durable_journal() {
+        let fx = ApplyFixture::new();
+        // 生成足够数量与体积的文件（80 个 × 1 MiB = 80 MiB），确保在真实复制期间有充足窗口可观察到部分文件已发布并执行真实 TerminateProcess 强杀
+        fs::create_dir_all(fx.main.join("out/batch")).unwrap();
+        let payload = vec![0x5Au8; 1024 * 1024];
+        for i in 0..80usize {
+            let mut buf = payload.clone();
+            buf[0] = (i & 0xFF) as u8;
+            fs::write(fx.main.join(format!("out/batch/f_{i:03}.bin")), &buf).unwrap();
+        }
+        fs::create_dir_all(fx.ext_wt.join("out")).unwrap();
+        fs::write(fx.ext_wt.join("out/preexisting.txt"), b"keep-me").unwrap();
+
+        let exe = std::env::current_exe().unwrap();
+        let mut child = Command::new(exe)
+            .args([
+                "--exact",
+                "workspace::derive::apply::tests::real_child_process_kill_helper",
+                "--nocapture",
+            ])
+            .env("YUGFS_TEST_APPLY_CHILD_MAIN", &fx.main)
+            .env("YUGFS_TEST_APPLY_CHILD_EXT", &fx.ext_wt)
+            .env("YUGFS_TEST_APPLY_CHILD_MGMT", &fx.mgmt.root)
+            .spawn()
+            .unwrap();
+
+        // 轮询直到子进程已经真实发布了至少 2 个正式文件（且尚未全部完成），随即发送真实 TerminateProcess 强杀
+        let batch_dir = fx.ext_wt.join("out/batch");
+        let start = Instant::now();
+        let mut published_before_kill = Vec::new();
+        while start.elapsed() < std::time::Duration::from_secs(30) {
+            if batch_dir.is_dir() {
+                let mut cur: Vec<String> = fs::read_dir(&batch_dir)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|e| e.ok())
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .filter(|n| n.starts_with("f_") && n.ends_with(".bin"))
+                    .collect();
+                cur.sort();
+                if cur.len() >= 2 {
+                    published_before_kill = cur;
+                    break;
+                }
+            }
+            if child.try_wait().unwrap().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+
+        // 真实强制终止子进程（Windows TerminateProcess），不会执行任何 Rust Drop 或异常清理逻辑
+        let _ = child.kill();
+        let _ = child.wait();
+
+        assert!(
+            published_before_kill.len() >= 2,
+            "expected at least 2 published files before forced kill, got {:?}",
+            published_before_kill
+        );
+
+        let intents_dir = fx.mgmt.root.join(APPLY_INTENTS_DIR);
+        assert!(
+            intents_dir.is_dir(),
+            "apply-intents must persist after TerminateProcess"
+        );
+        let intent_entries: Vec<PathBuf> = fs::read_dir(&intents_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .collect();
+        assert!(
+            intent_entries
+                .iter()
+                .any(|p| p.to_string_lossy().ends_with(".json")),
+            "intent JSON must exist after TerminateProcess"
+        );
+        assert!(
+            intent_entries
+                .iter()
+                .any(|p| p.to_string_lossy().ends_with(".journal.jsonl")),
+            "durable journal must exist after TerminateProcess"
+        );
+
+        // 收集强杀瞬间磁盘上实际已发布的所有正式文件
+        let mut on_disk_published: Vec<String> = fs::read_dir(&batch_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("f_") && n.ends_with(".bin"))
+            .collect();
+        on_disk_published.sort();
+        assert!(
+            on_disk_published.len() >= 2 && on_disk_published.len() < 80,
+            "child should have been killed mid-transfer, on_disk_published={}",
+            on_disk_published.len()
+        );
+
+        // 对其中一个已发布文件执行原地修改（保持相同 FileId），验证恢复时必保留
+        let edited_name = on_disk_published[0].clone();
+        let edited_path = batch_dir.join(&edited_name);
+        let id_before = id(Chain::open(&edited_path).unwrap().last()).unwrap();
+        {
+            use std::io::Write;
+            let mut f = fs::OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .open(&edited_path)
+                .unwrap();
+            f.write_all(b"user-edited-after-hard-kill").unwrap();
+            f.sync_all().unwrap();
+        }
+        let id_after = id(Chain::open(&edited_path).unwrap().last()).unwrap();
+        assert_eq!(id_before, id_after);
+
+        // 其余已发布文件保持原样，验证恢复时全部精确清理
+        let untouched_names: Vec<String> = on_disk_published[1..].to_vec();
+
+        // 在恢复前记录持久化日志中已证明所有权的 staging 文件，以及添加一个无日志证明的同前缀诱饵文件
+        let intent_json_path = intent_entries
+            .iter()
+            .find(|p| p.to_string_lossy().ends_with(".json"))
+            .unwrap();
+        let intent_rec: ApplyIntentRecord =
+            serde_json::from_slice(&fs::read(intent_json_path).unwrap()).unwrap();
+        let intents_chain = Chain::open(&intents_dir).unwrap();
+        let replayed_before = replay_apply_state(Some(intents_chain.last()), &intent_rec).unwrap();
+        let proven_staging_names: Vec<String> = replayed_before
+            .staging_files
+            .values()
+            .filter(|s| s.rel_dir.eq_ignore_ascii_case("out/batch"))
+            .map(|s| s.staging_name.clone())
+            .collect();
+        drop(intents_chain);
+        let decoy_staging = batch_dir.join(format!("{}unproven-decoy", intent_rec.staging_prefix));
+        fs::write(&decoy_staging, b"user-decoy-after-kill").unwrap();
+
+        // 执行真实恢复
+        let run = recover_in_root(
+            &fx.mgmt.root,
+            &fx.mgmt.volume,
+            None,
+            Some(fx.mgmt.clone()),
+            &RecoverOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(run.recovered, 1, "recover report: {run:?}");
+        assert_eq!(run.failed, 0);
+        assert_eq!(fs::read_dir(&intents_dir).unwrap().count(), 0);
+
+        // 验证：用户原地修改的文件完好保留；所有未修改的已发布文件与有所有权证明的 staging 均被清理；无证明的同前缀诱饵、已有用户文件与 Git 源码无损
+        assert_eq!(
+            fs::read(&edited_path).unwrap(),
+            b"user-edited-after-hard-kill"
+        );
+        for name in &untouched_names {
+            assert!(
+                !batch_dir.join(name).exists(),
+                "untouched published file {name} should be removed by recover"
+            );
+        }
+        for sname in &proven_staging_names {
+            assert!(
+                !batch_dir.join(sname).exists(),
+                "proven staging file {sname} should be removed by recover"
+            );
+        }
+        assert_eq!(fs::read(&decoy_staging).unwrap(), b"user-decoy-after-kill");
+        assert_eq!(
+            fs::read(fx.ext_wt.join("out/preexisting.txt")).unwrap(),
+            b"keep-me"
+        );
+        assert_eq!(
+            fs::read_to_string(fx.ext_wt.join("src/main.rs")).unwrap(),
+            "fn main() {}\n"
+        );
     }
 }
