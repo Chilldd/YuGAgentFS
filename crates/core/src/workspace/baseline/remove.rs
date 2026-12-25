@@ -27,6 +27,18 @@ pub(super) fn cleanup_empty_baseline_project_dir(root: &Path, project: &str, vol
 }
 
 pub fn remove_baseline(opts: &BaselineRemoveOptions) -> Result<BaselineRemoveResult> {
+    if opts.dry_run {
+        return remove_baseline_inner(opts);
+    }
+    let collector = crate::stats::OperationCollector::start("baseline.remove");
+    let res = remove_baseline_inner(opts);
+    collector.finish_result(&res, |c, rep| {
+        c.set_project_key(&rep.baseline.project);
+    });
+    res
+}
+
+fn remove_baseline_inner(opts: &BaselineRemoveOptions) -> Result<BaselineRemoveResult> {
     opts.cancel.check()?;
     let scope = resolve_scope(&opts.repo, opts.all)?;
     let mgmt = scope.management.ok_or_else(|| {

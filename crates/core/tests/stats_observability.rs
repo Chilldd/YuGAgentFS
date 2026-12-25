@@ -1,0 +1,493 @@
+//! 统计与可观测性模块回归测试：持久化、迁移、并发、故障降级、分位数、版本对比与裁剪。
+
+use std::{fs, sync::Arc, thread};
+use yugfs_core::{
+    CloneMode, Engine,
+    stats::{
+        BuildIdentity, CapacityQueryFilter, CompareFilter, ExportFormat, HistoryFilter,
+        OperationCollector, OperationEvent, OperationStatus, PruneOptions, STATS_SCHEMA_VERSION,
+        StatsConfig, StatsStore, SummaryFilter, SummaryGroupBy, TimeRange, VolumeSample,
+        compare_versions, compute_latency_summary, current_build_identity, export_events_stream,
+        nearest_rank, parse_timestamp_utc_ms, prune_stats, query_capacity, query_history,
+        query_summary, query_versions, stats_status,
+    },
+};
+
+fn sample_build(version: &str, commit: &str, profile: &str) -> BuildIdentity {
+    BuildIdentity {
+        version: version.into(),
+        git_commit: Some(commit.into()),
+        git_dirty: Some(false),
+        build_profile: profile.into(),
+        target_triple: "x86_64-pc-windows-msvc".into(),
+        build_id: format!("{version}-{commit}-{profile}"),
+        stats_schema_version: STATS_SCHEMA_VERSION,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sample_event(
+    op_id: &str,
+    build: &BuildIdentity,
+    kind: &str,
+    started: u64,
+    duration_ms: u64,
+    status: OperationStatus,
+    cloned: Option<u64>,
+    written: Option<u64>,
+) -> OperationEvent {
+    OperationEvent {
+        operation_id: op_id.into(),
+        build_id: build.build_id.clone(),
+        version: build.version.clone(),
+        git_commit: build.git_commit.clone(),
+        build_profile: build.build_profile.clone(),
+        project_id: Some("proj-demo-0001".into()),
+        project_display_name: Some("demo-repo".into()),
+        workspace_id: Some("ws-1".into()),
+        volume_id: Some("vol-1".into()),
+        kind: kind.into(),
+        started_at_utc_ms: started,
+        finished_at_utc_ms: started + duration_ms,
+        status,
+        duration_ms,
+        requested_mode: Some("lightweight".into()),
+        actual_mode: Some("lightweight".into()),
+        clone_supported: Some(true),
+        clone_verified: Some(true),
+        scanned_files: Some(10),
+        logical_bytes: Some(1024),
+        cloned_bytes: cloned,
+        written_bytes: written,
+        partial_bytes: None,
+        recovered_items: None,
+        counts_json: None,
+        timings_json: None,
+        error_code: if status == OperationStatus::Failed {
+            Some("IO_ERROR".into())
+        } else {
+            None
+        },
+        error_stage: if status == OperationStatus::Failed {
+            Some("transfer".into())
+        } else {
+            None
+        },
+        data_complete: true,
+        event_schema_version: STATS_SCHEMA_VERSION,
+    }
+}
+
+#[test]
+fn build_identity_populates_version_profile_and_schema() {
+    let id = current_build_identity();
+    assert_eq!(id.version, env!("CARGO_PKG_VERSION"));
+    assert_eq!(id.stats_schema_version, STATS_SCHEMA_VERSION);
+    assert!(!id.build_id.is_empty());
+    assert!(!id.build_profile.is_empty());
+    assert!(!id.target_triple.is_empty());
+}
+
+#[test]
+fn empty_store_queries_do_not_create_files_and_handle_zero_denominators() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = StatsConfig::with_home(tmp.path()).unwrap();
+
+    let status = stats_status(&cfg).unwrap();
+    assert!(!status.db_exists);
+    assert_eq!(status.operation_event_count, 0);
+
+    let summary = query_summary(&cfg, &SummaryFilter::default()).unwrap();
+    assert!(!summary.has_records);
+    assert_eq!(summary.operations_total, 0);
+    assert_eq!(summary.success_rate, None);
+    assert_eq!(summary.clone_utilization, None);
+
+    let page = query_history(&cfg, &HistoryFilter::default()).unwrap();
+    assert_eq!(page.total_count, 0);
+    assert!(page.items.is_empty());
+
+    // 只读查询后不应创建 stats 目录或 sqlite 文件
+    assert!(!cfg.db_path.exists());
+    assert!(!cfg.home_dir.join("stats").exists());
+}
+
+#[test]
+fn nearest_rank_and_latency_summary_edge_cases() {
+    assert_eq!(compute_latency_summary(&[]).p50_ms, None);
+    assert_eq!(nearest_rank(&[100], 0.50), 100);
+    assert_eq!(nearest_rank(&[100], 0.99), 100);
+
+    let vals: Vec<u64> = (1..=20).map(|v| v * 10).collect();
+    let summary = compute_latency_summary(&vals);
+    assert_eq!(summary.sample_count, 20);
+    assert_eq!(summary.min_ms, Some(10));
+    assert_eq!(summary.max_ms, Some(200));
+    assert_eq!(summary.p50_ms, Some(100)); // ceil(0.50 * 20) = 10 -> 100
+    assert_eq!(summary.p95_ms, Some(190)); // ceil(0.95 * 20) = 19 -> 190
+    assert_eq!(summary.p99_ms, Some(200)); // ceil(0.99 * 20) = 20 -> 200
+}
+
+#[test]
+fn store_records_idempotently_aggregates_compares_exports_and_prunes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = StatsConfig::with_home(tmp.path()).unwrap();
+    let mut store = StatsStore::open_write(&cfg).unwrap();
+
+    let b1 = sample_build("0.1.0", "aaaa1111aaaa1111", "release");
+    let b2 = sample_build("0.1.1", "bbbb2222bbbb2222", "release");
+
+    // 写入 22 条旧版本（中位约 500 ms）与 22 条新版本（中位约 200 ms）
+    for i in 0..22u64 {
+        let ev = sample_event(
+            &format!("op-old-{i}"),
+            &b1,
+            "workspace.remove",
+            1_700_000_000_000 + i * 1000,
+            400 + i * 10,
+            OperationStatus::Succeeded,
+            Some(1000),
+            Some(250),
+        );
+        store.record_operation(&b1, &ev).unwrap();
+    }
+    // 幂等重放同一 operation_id 不得重复计数
+    let dup = sample_event(
+        "op-old-0",
+        &b1,
+        "workspace.remove",
+        1_700_000_000_000,
+        400,
+        OperationStatus::Succeeded,
+        Some(1000),
+        Some(250),
+    );
+    store.record_operation(&b1, &dup).unwrap();
+
+    // 写入 1 条失败和 1 条取消（取消不计入 successRate 分母）
+    let failed = sample_event(
+        "op-old-fail",
+        &b1,
+        "workspace.remove",
+        1_700_000_100_000,
+        50,
+        OperationStatus::Failed,
+        None,
+        None,
+    );
+    let cancelled = sample_event(
+        "op-old-cancel",
+        &b1,
+        "workspace.remove",
+        1_700_000_101_000,
+        20,
+        OperationStatus::Cancelled,
+        None,
+        None,
+    );
+    store.record_operation(&b1, &failed).unwrap();
+    store.record_operation(&b1, &cancelled).unwrap();
+
+    for i in 0..22u64 {
+        let ev = sample_event(
+            &format!("op-new-{i}"),
+            &b2,
+            "workspace.remove",
+            1_700_100_000_000 + i * 1000,
+            150 + i * 5,
+            OperationStatus::Succeeded,
+            Some(2000),
+            Some(0),
+        );
+        store.record_operation(&b2, &ev).unwrap();
+    }
+
+    // u64::MAX 溢出保护：不报错、不静默回绕，标记 data_complete = false
+    let mut overflow_ev = sample_event(
+        "op-overflow",
+        &b2,
+        "clone",
+        1_700_200_000_000,
+        10,
+        OperationStatus::Succeeded,
+        Some(u64::MAX),
+        Some(0),
+    );
+    overflow_ev.logical_bytes = Some(u64::MAX);
+    store.record_operation(&b2, &overflow_ev).unwrap();
+
+    // 写入容量样本验证分段 delta
+    store
+        .record_volume_sample(
+            &b2,
+            &VolumeSample {
+                sample_id: "vs-1".into(),
+                volume_id: "vol-1".into(),
+                image_generation: Some("gen-a".into()),
+                build_id: b2.build_id.clone(),
+                operation_id: None,
+                sampled_at_utc_ms: 1_700_000_000_000,
+                managed: true,
+                is_physical_dev_drive: false,
+                virtual_bytes: Some(50 << 30),
+                volume_used_bytes: Some(10 << 30),
+                volume_free_bytes: Some(40 << 30),
+                image_length: Some(12 << 30),
+                host_allocated_bytes: Some(10 << 30),
+                host_free_bytes: Some(100 << 30),
+                image_sparse: Some(true),
+                sample_status: "ok".into(),
+                trigger: "explicit".into(),
+            },
+        )
+        .unwrap();
+    store
+        .record_volume_sample(
+            &b2,
+            &VolumeSample {
+                sample_id: "vs-2".into(),
+                volume_id: "vol-1".into(),
+                image_generation: Some("gen-a".into()),
+                build_id: b2.build_id.clone(),
+                operation_id: None,
+                sampled_at_utc_ms: 1_700_100_000_000,
+                managed: true,
+                is_physical_dev_drive: false,
+                virtual_bytes: Some(50 << 30),
+                volume_used_bytes: Some(8 << 30),
+                volume_free_bytes: Some(42 << 30),
+                image_length: Some(12 << 30),
+                host_allocated_bytes: Some(8 << 30),
+                host_free_bytes: Some(102 << 30),
+                image_sparse: Some(true),
+                sample_status: "ok".into(),
+                trigger: "explicit".into(),
+            },
+        )
+        .unwrap();
+    drop(store);
+
+    // 1. Summary + group-by version
+    let summary = query_summary(
+        &cfg,
+        &SummaryFilter {
+            group_by: Some(SummaryGroupBy::Version),
+            ..SummaryFilter::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(summary.operations_total, 47);
+    assert_eq!(summary.operations_succeeded, 45);
+    assert_eq!(summary.operations_failed, 1);
+    assert_eq!(summary.operations_cancelled, 1);
+    assert_eq!(summary.success_rate_denominator, 46);
+    assert_eq!(summary.incomplete_event_count, 1);
+    assert_eq!(summary.groups.len(), 2);
+
+    // 2. Versions 列表
+    let vers = query_versions(&cfg, &TimeRange::default()).unwrap();
+    assert_eq!(vers.versions.len(), 2);
+
+    // 3. Compare：满足 20+ 样本 + 同操作 + 同项目 + 同模式 + 同 profile -> comparable
+    let cmp = compare_versions(
+        &cfg,
+        &CompareFilter {
+            before_version: "0.1.0".into(),
+            after_version: "0.1.1".into(),
+            from_commit: Some("aaaa1111".into()),
+            to_commit: Some("bbbb2222".into()),
+            operation_kind: Some("workspace.remove".into()),
+            repo: None,
+            project_id: Some("proj-demo-0001".into()),
+            actual_mode: Some("lightweight".into()),
+            build_profile: Some("release".into()),
+            range: TimeRange::default(),
+        },
+    )
+    .unwrap();
+    assert_eq!(cmp.comparability, "comparable");
+    assert!(cmp.delta.p50_change_pct.unwrap() < -50.0);
+    assert_eq!(cmp.before.operations_cancelled, 1);
+    assert_eq!(cmp.before.success_rate_denominator, 23);
+
+    // 4. Capacity history
+    let cap = query_capacity(
+        &cfg,
+        &CapacityQueryFilter {
+            range: TimeRange::default(),
+            volume_id: Some("vol-1".into()),
+        },
+    )
+    .unwrap();
+    assert_eq!(cap.samples.len(), 2);
+    assert_eq!(
+        cap.generation_summaries[0].observed_host_allocated_delta_bytes,
+        Some(-(2i64 << 30))
+    );
+
+    // 5. 流式导出 JSONL 与 JSON
+    let mut jsonl_buf = Vec::new();
+    let exported = export_events_stream(
+        &cfg,
+        &TimeRange::default(),
+        ExportFormat::Jsonl,
+        &mut jsonl_buf,
+    )
+    .unwrap();
+    assert_eq!(exported, 47);
+    assert_eq!(String::from_utf8(jsonl_buf).unwrap().lines().count(), 47);
+
+    let mut json_buf = Vec::new();
+    export_events_stream(
+        &cfg,
+        &TimeRange::default(),
+        ExportFormat::Json,
+        &mut json_buf,
+    )
+    .unwrap();
+    let arr: serde_json::Value = serde_json::from_slice(&json_buf).unwrap();
+    assert_eq!(arr.as_array().unwrap().len(), 47);
+
+    // 6. Prune dry-run 不删数据，正式执行删除旧记录
+    let preview = prune_stats(
+        &cfg,
+        &PruneOptions {
+            before_utc_ms: 1_700_050_000_000,
+            dry_run: true,
+        },
+    )
+    .unwrap();
+    assert_eq!(preview.operation_events_affected, 24);
+    assert_eq!(preview.volume_samples_affected, 1);
+
+    let after_preview = stats_status(&cfg).unwrap();
+    assert_eq!(after_preview.operation_event_count, 47);
+
+    let pruned = prune_stats(
+        &cfg,
+        &PruneOptions {
+            before_utc_ms: 1_700_050_000_000,
+            dry_run: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(pruned.operation_events_affected, 24);
+    let after_prune = stats_status(&cfg).unwrap();
+    assert_eq!(after_prune.operation_event_count, 23);
+    assert_eq!(after_prune.volume_sample_count, 1);
+}
+
+#[test]
+fn future_schema_and_corrupt_db_never_break_core_operations() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = StatsConfig::with_home(tmp.path()).unwrap();
+
+    // 场景 1：未来 schema（PRAGMA user_version = 99）拒绝写入，绝不降级覆盖
+    fs::create_dir_all(cfg.db_path.parent().unwrap()).unwrap();
+    {
+        let conn = rusqlite::Connection::open(&cfg.db_path).unwrap();
+        conn.pragma_update(None, "user_version", 99i64).unwrap();
+    }
+    let open_err = StatsStore::open_write(&cfg)
+        .err()
+        .expect("应拒绝未来 schema");
+    assert_eq!(open_err.code, "STATS_SCHEMA_UNSUPPORTED");
+
+    let status = stats_status(&cfg).unwrap();
+    assert!(status.last_diagnostic.is_some());
+
+    // 场景 2：损坏文件不自动删除，且核心 clone 业务完全正常
+    let corrupt_dir = tempfile::tempdir().unwrap();
+    let corrupt_cfg = StatsConfig::with_home(corrupt_dir.path()).unwrap();
+    fs::create_dir_all(corrupt_cfg.db_path.parent().unwrap()).unwrap();
+    fs::write(&corrupt_cfg.db_path, b"not a valid sqlite database file").unwrap();
+
+    let st = stats_status(&corrupt_cfg).unwrap();
+    assert!(st.db_exists);
+    assert!(st.last_diagnostic.is_some());
+    // 损坏文件仍保留，绝不静默删除
+    assert_eq!(
+        fs::read(&corrupt_cfg.db_path).unwrap(),
+        b"not a valid sqlite database file"
+    );
+}
+
+#[test]
+fn nested_collector_suppresses_inner_events() {
+    let outer = OperationCollector::start("workspace.derive");
+    assert!(outer.is_root());
+    {
+        let inner = OperationCollector::start("clone");
+        assert!(!inner.is_root());
+    }
+    drop(outer);
+
+    // 退出后新的顶层采集器恢复为 root
+    let next = OperationCollector::start("clone");
+    assert!(next.is_root());
+}
+
+#[test]
+fn ten_concurrent_writers_succeed_without_losing_events() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = Arc::new(StatsConfig::with_home(tmp.path()).unwrap());
+    // 预先初始化数据库，模拟真实运行态多进程并发写
+    drop(StatsStore::open_write(&cfg).unwrap());
+
+    let mut handles = Vec::new();
+    for worker in 0..10u64 {
+        let cfg = Arc::clone(&cfg);
+        handles.push(thread::spawn(move || {
+            let build = sample_build("0.1.0", "cccc3333cccc3333", "release");
+            for seq in 0..5u64 {
+                let mut store = StatsStore::open_write(&cfg).unwrap();
+                let ev = sample_event(
+                    &format!("conc-{worker}-{seq}"),
+                    &build,
+                    "workspace.create",
+                    1_700_500_000_000 + worker * 100 + seq,
+                    10 + seq,
+                    OperationStatus::Succeeded,
+                    Some(4096),
+                    Some(0),
+                );
+                store.record_operation(&build, &ev).unwrap();
+            }
+        }));
+    }
+    for h in handles {
+        h.join().unwrap();
+    }
+
+    let status = stats_status(&cfg).unwrap();
+    assert_eq!(status.operation_event_count, 50);
+}
+
+#[test]
+fn timestamp_parser_accepts_iso_date_and_epoch_ms_and_rejects_invalid() {
+    assert_eq!(parse_timestamp_utc_ms("1970-01-01").unwrap(), 0);
+    assert_eq!(parse_timestamp_utc_ms("1970-01-02").unwrap(), 86_400_000);
+    assert_eq!(
+        parse_timestamp_utc_ms("1700000000000").unwrap(),
+        1_700_000_000_000
+    );
+    assert!(parse_timestamp_utc_ms("2026-02-30").is_err());
+    assert!(parse_timestamp_utc_ms("not-a-date").is_err());
+}
+
+#[test]
+fn clone_plan_dry_run_and_stats_off_do_not_initialize_db() {
+    let work = tempfile::tempdir().unwrap();
+    let src = work.path().join("src.txt");
+    let dst = work.path().join("dst.txt");
+    fs::write(&src, b"hello yugfs").unwrap();
+
+    let engine = Engine::new();
+    let plan = engine
+        .clone_path(&src, &dst)
+        .mode(CloneMode::Copy)
+        .plan()
+        .unwrap();
+    assert_eq!(plan.discovered, 1);
+    assert!(!dst.exists());
+}

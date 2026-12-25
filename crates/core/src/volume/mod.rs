@@ -360,7 +360,12 @@ pub fn create_with_sparse_options(
     auto_mount: bool,
     sparse: bool,
 ) -> Result<Volume> {
-    create_with_ops_sparse(root, size, auto_mount, sparse, None, &RealVolumeOps)
+    let collector = crate::stats::OperationCollector::start("volume.create");
+    let res = create_with_ops_sparse(root, size, auto_mount, sparse, None, &RealVolumeOps);
+    collector.finish_result(&res, |c, vol| {
+        c.set_volume_id(&vol.volume_id);
+    });
+    res
 }
 
 /// 完整建卷核心实现：带宿主互斥锁、容量预检、分阶段持久化 Operation Journal 与全身份交叉核验。
@@ -687,7 +692,13 @@ pub fn create_with_ops_sparse(
 }
 
 pub fn mount(id: &str) -> Result<Volume> {
-    mount_in(id, registry()?)
+    let mut collector = crate::stats::OperationCollector::start("volume.mount");
+    collector.set_volume_id(id);
+    let res = registry().and_then(|reg| mount_in(id, reg));
+    collector.finish_result(&res, |c, vol| {
+        c.set_volume_id(&vol.volume_id);
+    });
+    res
 }
 
 pub fn mount_in(id: &str, home: impl AsRef<Path>) -> Result<Volume> {

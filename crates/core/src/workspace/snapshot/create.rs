@@ -194,6 +194,22 @@ fn check_git_unmerged(src: &Path) -> Result<()> {
 }
 
 pub fn create_snapshot(engine: &Engine, opts: &SnapshotCreateOptions) -> Result<Snapshot> {
+    if opts.dry_run {
+        return create_snapshot_inner(engine, opts);
+    }
+    let collector = crate::stats::OperationCollector::start("snapshot.create");
+    let res = create_snapshot_inner(engine, opts);
+    collector.finish_result(&res, |c, snap| {
+        c.set_project_key(&snap.manifest.project);
+        if let Some(ws_id) = &snap.manifest.source_workspace_id {
+            c.set_workspace_id(ws_id);
+        }
+        c.set_counts(&snap.manifest.storage_stats, Some(snap.manifest.file_count));
+    });
+    res
+}
+
+fn create_snapshot_inner(engine: &Engine, opts: &SnapshotCreateOptions) -> Result<Snapshot> {
     opts.cancel.check()?;
     if !opts.source_stable {
         return Err(invalid(

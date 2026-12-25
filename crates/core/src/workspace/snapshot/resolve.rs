@@ -269,6 +269,24 @@ pub fn restore_snapshot(
     engine: &Engine,
     opts: &SnapshotRestoreOptions,
 ) -> Result<SnapshotRestoreResult> {
+    if opts.dry_run {
+        return restore_snapshot_inner(engine, opts);
+    }
+    let collector = crate::stats::OperationCollector::start("snapshot.restore");
+    let res = restore_snapshot_inner(engine, opts);
+    collector.finish_result(&res, |c, rep| {
+        if let Some(ws_id) = &rep.workspace_id {
+            c.set_workspace_id(ws_id);
+        }
+        c.set_counts(&rep.counts, None);
+    });
+    res
+}
+
+fn restore_snapshot_inner(
+    engine: &Engine,
+    opts: &SnapshotRestoreOptions,
+) -> Result<SnapshotRestoreResult> {
     opts.cancel.check()?;
     let scope = resolve_scope(&opts.repo, opts.all)?;
     let mgmt = scope.management.ok_or_else(|| {

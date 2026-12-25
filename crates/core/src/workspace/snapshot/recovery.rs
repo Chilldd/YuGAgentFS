@@ -22,6 +22,21 @@ use crate::{
 use std::path::Path;
 
 pub fn recover_snapshots(opts: &SnapshotRecoverOptions) -> Result<SnapshotRecoverReport> {
+    if opts.dry_run {
+        return recover_snapshots_inner(opts);
+    }
+    let collector = crate::stats::OperationCollector::start("snapshot.recover");
+    let res = recover_snapshots_inner(opts);
+    collector.finish_result(&res, |c, rep| {
+        if let Some(proj) = &rep.project {
+            c.set_project_key(proj);
+        }
+        c.set_recovered_items(rep.recovered as u64);
+    });
+    res
+}
+
+fn recover_snapshots_inner(opts: &SnapshotRecoverOptions) -> Result<SnapshotRecoverReport> {
     opts.cancel.check()?;
     let scope = resolve_scope(&opts.repo, opts.all)?;
     let Some(mgmt) = scope.management else {

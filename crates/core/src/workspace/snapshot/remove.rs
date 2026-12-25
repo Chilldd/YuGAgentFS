@@ -23,6 +23,18 @@ use crate::{
 use std::{collections::HashMap, path::Path};
 
 pub fn remove_snapshot(opts: &SnapshotRemoveOptions) -> Result<SnapshotRemoveResult> {
+    if opts.dry_run {
+        return remove_snapshot_inner(opts);
+    }
+    let collector = crate::stats::OperationCollector::start("snapshot.remove");
+    let res = remove_snapshot_inner(opts);
+    collector.finish_result(&res, |c, rep| {
+        c.set_project_key(&rep.snapshot.project);
+    });
+    res
+}
+
+fn remove_snapshot_inner(opts: &SnapshotRemoveOptions) -> Result<SnapshotRemoveResult> {
     opts.cancel.check()?;
     let scope = resolve_scope(&opts.repo, opts.all)?;
     let mgmt = scope.management.ok_or_else(|| {

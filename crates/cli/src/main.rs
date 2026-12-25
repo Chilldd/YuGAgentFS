@@ -16,7 +16,7 @@ fn invalid() -> Error {
     Error::new(
         "INVALID_ARGUMENT",
         "arguments",
-        "用法：yugfs init [--repo 路径] [--root 目录] | workspace create|derive|apply|stats|list|info|remove|recover|prune-git|lease ... | snapshot create|list|info|restore|remove|prune|recover ... | baseline create|list|info|remove|prune|recover|apply ... | stats [--repo 路径] [--all] [--deep] | doctor [源 目标] | clone 源 目标 [--mode clone|clone-only|copy|auto] [--threads N] [--dry-run] | volume list|info ID|mount ID [--home 路径]|create 路径 --size 52GB [--auto-mount]|recover [--dry-run] [--home 路径] [ID]|compact-preflight ID [--home 路径]|automount enable|disable|status ID。均支持 --json",
+        "用法：yugfs --version | init [--repo 路径] [--root 目录] | workspace create|derive|apply|stats|list|info|remove|recover|prune-git|lease ... | snapshot create|list|info|restore|remove|prune|recover ... | baseline create|list|info|remove|prune|recover|apply ... | stats [--repo 路径] [--all] [--deep] | stats summary|history|versions|compare|capacity|sample|export|status|prune ... | doctor [源 目标] | clone 源 目标 [--mode clone|clone-only|copy|auto] [--threads N] [--dry-run] | volume list|info ID|mount ID [--home 路径]|create 路径 --size 52GB [--auto-mount]|recover [--dry-run] [--home 路径] [ID]|compact-preflight ID [--home 路径]|automount enable|disable|status ID。均支持 --json",
     )
 }
 fn cancellation() -> Result<CancelToken> {
@@ -30,6 +30,7 @@ fn progress(p: Progress) {
 fn execute(args: &[String]) -> Result<Value> {
     let engine = Engine::new();
     match args {
+        [flag] if flag == "--version" || flag == "-V" => Ok(json!(stats::current_build_identity())),
         [cmd, opts @ ..] if cmd == "init" => workspace_cli::init(opts),
         [cmd, sub, opts @ ..] if cmd == "workspace" && sub == "create" => {
             workspace_cli::create(&engine, opts)
@@ -102,6 +103,19 @@ fn execute(args: &[String]) -> Result<Value> {
         }
         [cmd, sub, opts @ ..] if cmd == "snapshot" && sub == "recover" => {
             snapshot_cli::recover(&engine, opts)
+        }
+        [cmd, sub, opts @ ..] if cmd == "stats" && stats_cli::is_subcommand(sub) => {
+            match sub.as_str() {
+                "summary" => stats_cli::summary(opts),
+                "history" => stats_cli::history(opts),
+                "versions" => stats_cli::versions(opts),
+                "compare" => stats_cli::compare(opts),
+                "capacity" => stats_cli::capacity(opts),
+                "sample" => stats_cli::sample(&engine, opts, cancellation()?),
+                "status" => stats_cli::status(opts),
+                "prune" => stats_cli::prune(opts),
+                _ => Err(invalid()),
+            }
         }
         [cmd, opts @ ..] if cmd == "stats" => global_stats(&engine, opts),
         [cmd, op, id, opts @ ..] if cmd == "volume" && op == "compact-preflight" => match opts {
@@ -238,7 +252,13 @@ fn main() -> std::process::ExitCode {
             bad = true
         }
     }
-    let command = if args
+    let command = if matches!(args.as_slice(), [flag] if flag == "--version" || flag == "-V") {
+        "version".to_owned()
+    } else if args.first().is_some_and(|s| s == "stats")
+        && args.get(1).is_some_and(|s| stats_cli::is_subcommand(s))
+    {
+        format!("stats {}", args[1])
+    } else if args
         .first()
         .is_some_and(|s| s == "volume" || s == "workspace" || s == "baseline" || s == "snapshot")
     {
@@ -246,8 +266,38 @@ fn main() -> std::process::ExitCode {
     } else {
         args.first().cloned().unwrap_or_default()
     };
+
+    // 专用流式导出：直接输出 JSONL/JSON 流，不套用普通 JSON envelope（与 --json 互斥）
+    if !bad && command == "stats export" {
+        if json_mode {
+            let err = Error::new(
+                "INVALID_ARGUMENT",
+                "arguments",
+                "stats export 使用 --format jsonl|json 控制导出格式，请勿与 --json 同时使用",
+            );
+            let id = operation_id();
+            println!(
+                "{}",
+                json!({"schemaVersion":1,"operationId":id,"command":command,"success":false,"status":"failed","data":Value::Null,"error":err,"warnings":[]})
+            );
+            return err.exit_code().into();
+        }
+        return match stats_cli::export_to_stdout(&args[2..]) {
+            Ok(()) => 0.into(),
+            Err(e) => {
+                eprintln!("{e}");
+                e.exit_code().into()
+            }
+        };
+    }
+
     let id = operation_id();
+    let op_scope = stats::CliOperationScope::enter(&id);
     let result = if bad { Err(invalid()) } else { execute(&args) };
+    let resolved_id = op_scope
+        .resolved_operation_id()
+        .unwrap_or_else(|| id.clone());
+    drop(op_scope);
     let (data, error, exit, status) = match result {
         Ok(data) => (data, None, 0, "completed"),
         Err(mut e) => {
@@ -269,7 +319,7 @@ fn main() -> std::process::ExitCode {
     if json_mode {
         println!(
             "{}",
-            json!({"schemaVersion":1,"operationId":data.get("operationId").and_then(Value::as_str).unwrap_or(&id),"command":command,"success":exit==0,"status":status,"data":data,"error":error,"warnings":warnings})
+            json!({"schemaVersion":1,"operationId":data.get("operationId").and_then(Value::as_str).unwrap_or(&resolved_id),"command":command,"success":exit==0,"status":status,"data":data,"error":error,"warnings":warnings})
         )
     } else {
         if let Some(e) = error {
@@ -303,6 +353,9 @@ fn show(cmd: &str, v: &Value) {
     }
     if cmd.starts_with("snapshot ") {
         return snapshot_cli::show(cmd, v);
+    }
+    if cmd == "version" || cmd.starts_with("stats ") {
+        return stats_cli::show(cmd, v);
     }
     if cmd == "stats" {
         println!(
@@ -576,6 +629,7 @@ fn show(cmd: &str, v: &Value) {
 }
 mod baseline_cli;
 mod snapshot_cli;
+mod stats_cli;
 mod workspace_cli;
 
 fn global_stats(engine: &Engine, args: &[String]) -> Result<Value> {

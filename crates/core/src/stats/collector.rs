@@ -1,0 +1,363 @@
+//! 根操作统计采集器：单次终态写入、线程局部嵌套防重、CLI/Core operationId 统一与故障静默降级。
+
+use super::{
+    OperationStats,
+    event::{
+        OperationEvent, OperationStatus, STATS_SCHEMA_VERSION, current_build_identity,
+        project_identity_from_key,
+    },
+    store::{StatsConfig, StatsStore, record_diagnostic},
+};
+use crate::{Result, storage::Counts};
+use std::{
+    cell::{Cell, RefCell},
+    time::{Instant, SystemTime, UNIX_EPOCH},
+};
+
+thread_local! {
+    static ACTIVE_DEPTH: Cell<usize> = const { Cell::new(0) };
+    static CLI_OPERATION_ID: RefCell<Option<String>> = const { RefCell::new(None) };
+    static LAST_OPERATION_ID: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// 当前 UTC 毫秒时间戳。
+pub fn now_utc_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+/// CLI 入口作用域：将最外层 `operationId` 绑定到当前线程，使 Core 统计记录与 JSON envelope 共用同一 ID。
+pub struct CliOperationScope {
+    prev_cli: Option<String>,
+}
+
+impl CliOperationScope {
+    pub fn enter(op_id: impl Into<String>) -> Self {
+        let id = op_id.into();
+        let prev_cli = CLI_OPERATION_ID.with(|c| c.replace(Some(id)));
+        LAST_OPERATION_ID.with(|c| *c.borrow_mut() = None);
+        Self { prev_cli }
+    }
+
+    /// 若执行期间 Core 记录了某个根 `operationId`，返回它；否则返回当前绑定的 CLI ID。
+    pub fn resolved_operation_id(&self) -> Option<String> {
+        LAST_OPERATION_ID
+            .with(|c| c.borrow().clone())
+            .or_else(|| CLI_OPERATION_ID.with(|c| c.borrow().clone()))
+    }
+}
+
+impl Drop for CliOperationScope {
+    fn drop(&mut self) {
+        CLI_OPERATION_ID.with(|c| *c.borrow_mut() = self.prev_cli.take());
+        LAST_OPERATION_ID.with(|c| *c.borrow_mut() = None);
+    }
+}
+
+/// 临时抑制当前线程内嵌套的统计上报（例如业务层显式内部调用子原语时）。
+pub struct SuppressStatsGuard;
+
+impl SuppressStatsGuard {
+    pub fn enter() -> Self {
+        ACTIVE_DEPTH.with(|d| d.set(d.get().saturating_add(1)));
+        Self
+    }
+}
+
+impl Drop for SuppressStatsGuard {
+    fn drop(&mut self) {
+        ACTIVE_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+    }
+}
+
+/// 根操作终态采集器。
+///
+/// - 仅当当前线程嵌套深度为 0 时记为根操作；内层嵌套调用（如 `workspace.derive` 内调用 `clone_path`）
+///   自动成为无操作占位，避免双重累计。
+/// - 仅在操作终态时执行单次短事务写入，任何统计异常均被捕获并记入进程诊断状态，绝不干扰业务结果。
+pub struct OperationCollector {
+    is_root: bool,
+    finished: bool,
+    kind: &'static str,
+    operation_id: String,
+    started_at_utc_ms: u64,
+    started_instant: Instant,
+    raw_project_key: Option<String>,
+    workspace_id: Option<String>,
+    volume_id: Option<String>,
+    requested_mode: Option<String>,
+    actual_mode: Option<String>,
+    clone_supported: Option<bool>,
+    clone_verified: Option<bool>,
+    scanned_files: Option<u64>,
+    logical_bytes: Option<u64>,
+    cloned_bytes: Option<u64>,
+    written_bytes: Option<u64>,
+    recovered_items: Option<u64>,
+    counts_json: Option<String>,
+    timings_json: Option<String>,
+    data_complete: bool,
+}
+
+impl OperationCollector {
+    pub fn start(kind: &'static str) -> Self {
+        let prev = ACTIVE_DEPTH.with(|d| {
+            let v = d.get();
+            d.set(v.saturating_add(1));
+            v
+        });
+        let is_root = prev == 0;
+        let operation_id = if is_root {
+            let id = CLI_OPERATION_ID
+                .with(|c| c.borrow().clone())
+                .unwrap_or_else(crate::operation_id);
+            LAST_OPERATION_ID.with(|c| *c.borrow_mut() = Some(id.clone()));
+            id
+        } else {
+            String::new()
+        };
+        Self {
+            is_root,
+            finished: false,
+            kind,
+            operation_id,
+            started_at_utc_ms: now_utc_ms(),
+            started_instant: Instant::now(),
+            raw_project_key: None,
+            workspace_id: None,
+            volume_id: None,
+            requested_mode: None,
+            actual_mode: None,
+            clone_supported: None,
+            clone_verified: None,
+            scanned_files: None,
+            logical_bytes: None,
+            cloned_bytes: None,
+            written_bytes: None,
+            recovered_items: None,
+            counts_json: None,
+            timings_json: None,
+            data_complete: true,
+        }
+    }
+
+    pub fn is_root(&self) -> bool {
+        self.is_root
+    }
+
+    pub fn operation_id(&self) -> &str {
+        &self.operation_id
+    }
+
+    pub fn set_operation_id(&mut self, id: impl Into<String>) {
+        if !self.is_root {
+            return;
+        }
+        let s = id.into();
+        if !s.is_empty() {
+            LAST_OPERATION_ID.with(|c| *c.borrow_mut() = Some(s.clone()));
+            self.operation_id = s;
+        }
+    }
+
+    pub fn set_project_key(&mut self, raw_key: impl Into<String>) {
+        let s = raw_key.into();
+        if !s.is_empty() {
+            self.raw_project_key = Some(s);
+        }
+    }
+
+    pub fn set_workspace_id(&mut self, id: impl Into<String>) {
+        let s = id.into();
+        if !s.is_empty() {
+            self.workspace_id = Some(s);
+        }
+    }
+
+    pub fn set_volume_id(&mut self, id: impl Into<String>) {
+        let s = id.into();
+        if !s.is_empty() {
+            self.volume_id = Some(s);
+        }
+    }
+
+    pub fn set_modes(&mut self, requested: Option<&str>, actual: Option<&str>) {
+        if let Some(r) = requested.filter(|s| !s.is_empty()) {
+            self.requested_mode = Some(r.to_owned());
+        }
+        if let Some(a) = actual.filter(|s| !s.is_empty()) {
+            self.actual_mode = Some(a.to_owned());
+        }
+    }
+
+    pub fn set_clone_flags(&mut self, supported: Option<bool>, verified: Option<bool>) {
+        if supported.is_some() {
+            self.clone_supported = supported;
+        }
+        if verified.is_some() {
+            self.clone_verified = verified;
+        }
+    }
+
+    pub fn set_counts(&mut self, counts: &Counts, scanned_files: Option<u64>) {
+        if scanned_files.is_some() {
+            self.scanned_files = scanned_files;
+        }
+        self.logical_bytes = Some(counts.logical_bytes);
+        self.cloned_bytes = Some(counts.cloned_bytes);
+        self.written_bytes = Some(counts.written_bytes);
+        self.counts_json = serde_json::to_string(counts).ok();
+    }
+
+    pub fn set_bytes(&mut self, logical: Option<u64>, cloned: Option<u64>, written: Option<u64>) {
+        if logical.is_some() {
+            self.logical_bytes = logical;
+        }
+        if cloned.is_some() {
+            self.cloned_bytes = cloned;
+        }
+        if written.is_some() {
+            self.written_bytes = written;
+        }
+    }
+
+    pub fn set_operation_stats(&mut self, stats: &OperationStats) {
+        if let Some(ws_id) = &stats.workspace_id {
+            self.set_workspace_id(ws_id.clone());
+        }
+        if !stats.requested_strategy.is_empty() && self.requested_mode.is_none() {
+            self.requested_mode = Some(stats.requested_strategy.clone());
+        }
+        if !stats.actual_strategy.is_empty() && self.actual_mode.is_none() {
+            self.actual_mode = Some(stats.actual_strategy.clone());
+        }
+        self.set_counts(&stats.counts, Some(stats.scanned_files));
+        // 仅序列化聚合后的分阶段耗时，绝不保存 OperationStats.source_path / target_path / skip_reasons.sample_paths
+        self.timings_json = serde_json::to_string(&stats.timings).ok();
+    }
+
+    pub fn set_recovered_items(&mut self, count: u64) {
+        self.recovered_items = Some(count);
+    }
+
+    pub fn set_data_complete(&mut self, complete: bool) {
+        self.data_complete = complete;
+    }
+
+    /// 根据业务返回值完成终态采集（单次短事务写入，失败仅记诊断、不影响业务结果）。
+    pub fn finish_result<T>(mut self, res: &Result<T>, on_ok: impl FnOnce(&mut Self, &T)) {
+        self.finished = true;
+        if !self.is_root {
+            return;
+        }
+        let (status, error_code, error_stage) = match res {
+            Ok(v) => {
+                on_ok(&mut self, v);
+                (OperationStatus::Succeeded, None, None)
+            }
+            Err(e) => {
+                let st = if e.code == "CANCELLED" {
+                    OperationStatus::Cancelled
+                } else {
+                    OperationStatus::Failed
+                };
+                (st, Some(e.code.to_owned()), Some(e.stage.to_owned()))
+            }
+        };
+        self.flush(status, error_code, error_stage);
+    }
+
+    fn flush(
+        &self,
+        status: OperationStatus,
+        error_code: Option<String>,
+        error_stage: Option<String>,
+    ) {
+        let cfg = match StatsConfig::from_env() {
+            Ok(c) => c,
+            Err(e) => {
+                record_diagnostic(format!("无法解析统计配置：{}", e.message));
+                return;
+            }
+        };
+        if !cfg.enabled {
+            return;
+        }
+        let build = current_build_identity();
+        let (project_id, project_display_name) = match self.raw_project_key.as_deref() {
+            Some(k) => {
+                let (pid, name) = project_identity_from_key(k, cfg.hide_project_name);
+                (Some(pid), name)
+            }
+            None => (None, None),
+        };
+        let duration_ms =
+            u64::try_from(self.started_instant.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let finished_at_utc_ms = now_utc_ms().max(self.started_at_utc_ms);
+
+        // 失败/取消操作中已知传输字节归入 partial_bytes，绝不混入成功操作的 cloned/written 累计
+        let (cloned_bytes, written_bytes, partial_bytes) = if status == OperationStatus::Succeeded {
+            (self.cloned_bytes, self.written_bytes, None)
+        } else {
+            let partial = match (self.cloned_bytes, self.written_bytes) {
+                (Some(c), Some(w)) => Some(c.saturating_add(w)),
+                (Some(c), None) => Some(c),
+                (None, Some(w)) => Some(w),
+                (None, None) => None,
+            };
+            (None, None, partial)
+        };
+
+        let event = OperationEvent {
+            operation_id: self.operation_id.clone(),
+            build_id: build.build_id.clone(),
+            version: build.version.clone(),
+            git_commit: build.git_commit.clone(),
+            build_profile: build.build_profile.clone(),
+            project_id,
+            project_display_name,
+            workspace_id: self.workspace_id.clone(),
+            volume_id: self.volume_id.clone(),
+            kind: self.kind.to_owned(),
+            started_at_utc_ms: self.started_at_utc_ms,
+            finished_at_utc_ms,
+            status,
+            duration_ms,
+            requested_mode: self.requested_mode.clone(),
+            actual_mode: self.actual_mode.clone(),
+            clone_supported: self.clone_supported,
+            clone_verified: self.clone_verified,
+            scanned_files: self.scanned_files,
+            logical_bytes: self.logical_bytes,
+            cloned_bytes,
+            written_bytes,
+            partial_bytes,
+            recovered_items: self.recovered_items,
+            counts_json: self.counts_json.clone(),
+            timings_json: self.timings_json.clone(),
+            error_code,
+            error_stage,
+            data_complete: self.data_complete,
+            event_schema_version: STATS_SCHEMA_VERSION,
+        };
+
+        match StatsStore::open_write(&cfg) {
+            Ok(mut store) => {
+                if let Err(e) = store.record_operation(&build, &event) {
+                    record_diagnostic(format!("写入统计事件失败：{}", e.message));
+                }
+            }
+            Err(e) => {
+                record_diagnostic(format!("打开统计数据库失败：{}", e.message));
+            }
+        }
+    }
+}
+
+impl Drop for OperationCollector {
+    fn drop(&mut self) {
+        ACTIVE_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+    }
+}

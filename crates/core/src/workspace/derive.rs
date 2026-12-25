@@ -372,6 +372,22 @@ fn validate_source_for_repo(is_git_repo: bool, source: &DeriveSource) -> Result<
 }
 
 pub fn derive_workspace(engine: &Engine, opts: &DeriveOptions) -> Result<DeriveReport> {
+    if opts.dry_run {
+        return derive_workspace_inner(engine, opts);
+    }
+    let collector = crate::stats::OperationCollector::start("workspace.derive");
+    let res = derive_workspace_inner(engine, opts);
+    collector.finish_result(&res, |c, rep| {
+        c.set_project_key(&rep.project);
+        c.set_workspace_id(&rep.workspace_id);
+        c.set_modes(Some(rep.requested_mode.as_str()), Some(rep.actual_mode));
+        c.set_clone_flags(Some(rep.clone_supported), rep.clone_verified);
+        c.set_operation_stats(&rep.stats);
+    });
+    res
+}
+
+fn derive_workspace_inner(engine: &Engine, opts: &DeriveOptions) -> Result<DeriveReport> {
     opts.cancel.check()?;
     let total_start = Instant::now();
     let mut timings = StageTimings::default();

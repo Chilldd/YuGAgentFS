@@ -806,7 +806,28 @@ pub(super) fn apply_baseline(
     engine: &Engine,
     o: &BaselineApplyOptions,
 ) -> Result<BaselineApplyReport> {
-    run_apply(engine, o, true)
+    let collector = crate::stats::OperationCollector::start("baseline.apply");
+    let res = run_apply(engine, o, true);
+    collector.finish_result(&res, |c, rep| {
+        c.set_operation_id(rep.operation_id.clone());
+        c.set_project_key(&rep.project);
+        c.set_modes(
+            Some(rep.requested_mode.as_str()),
+            Some(rep.actual_mode.as_str()),
+        );
+        let mut logical = 0u64;
+        let mut cloned = 0u64;
+        let mut written = 0u64;
+        for t in &rep.transfers {
+            if let Some(a) = &t.actual {
+                logical = logical.saturating_add(a.logical_bytes);
+                cloned = cloned.saturating_add(a.cloned_bytes);
+                written = written.saturating_add(a.written_bytes);
+            }
+        }
+        c.set_bytes(Some(logical), Some(cloned), Some(written));
+    });
+    res
 }
 
 fn run_apply(engine: &Engine, o: &BaselineApplyOptions, run: bool) -> Result<BaselineApplyReport> {

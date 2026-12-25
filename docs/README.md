@@ -46,6 +46,7 @@
 | [存储引擎设计](design/storage-engine.md) | 文件级 COW 策略、闭合硬链接 `PreserveInternal`/`SplitInternal`、进程内批量执行与路径安全 |
 | [Snapshot Engine 设计](design/snapshot-engine.md) | 共享 `workspace/immutable/` 基础设施、版本化 Manifest、Git 引用保活、原始只读属性恢复与防篡改校验 |
 | [Statistics 与性能实测](design/statistics-and-performance.md) | 轻量统计、`FSCTL_GET_RETRIEVAL_POINTERS` 深度物理簇探针与 Phase 4 真机实测数据 |
+| [统计与可观测性设计](design/statistics-and-observability.md) | 本地 SQLite 历史库、`BuildIdentity`、终态单次事件采集、显式容量/深度采样、版本对比与 CLI 契约 |
 | [工作卷管理设计](design/volume-manager.md) | 动态 VHDX、Operation Journal、异常恢复、双侧容量预检与 `compact-preflight` |
 | [工作空间生命周期与安全保护设计](design/workspace-lifecycle.md) | 工作空间状态机、非 Git 普通目录支持、安全删除、协作式 Lease 与受限 Git 清理 |
 | [存储能力与 ReFS 解耦设计](design/storage-capability-decoupling.md) | `standard` 模式脱离 ReFS 强依赖（支持 NTFS 等常规卷）的后续演进设计 |

@@ -335,12 +335,76 @@
         "required": ["success", "command"]
       },
       "then": { "properties": { "data": { "$ref": "#/$defs/AutoMount" } } }
+    },
+    {
+      "if": {
+        "properties": { "success": { "const": true }, "command": { "const": "version" } },
+        "required": ["success", "command"]
+      },
+      "then": { "properties": { "data": { "$ref": "#/$defs/BuildIdentity" } } }
+    },
+    {
+      "if": {
+        "properties": { "success": { "const": true }, "command": { "const": "stats summary" } },
+        "required": ["success", "command"]
+      },
+      "then": { "properties": { "data": { "$ref": "#/$defs/StatsSummaryReport" } } }
+    },
+    {
+      "if": {
+        "properties": { "success": { "const": true }, "command": { "const": "stats history" } },
+        "required": ["success", "command"]
+      },
+      "then": { "properties": { "data": { "$ref": "#/$defs/StatsHistoryPage" } } }
+    },
+    {
+      "if": {
+        "properties": { "success": { "const": true }, "command": { "const": "stats versions" } },
+        "required": ["success", "command"]
+      },
+      "then": { "properties": { "data": { "$ref": "#/$defs/StatsVersionsReport" } } }
+    },
+    {
+      "if": {
+        "properties": { "success": { "const": true }, "command": { "const": "stats compare" } },
+        "required": ["success", "command"]
+      },
+      "then": { "properties": { "data": { "$ref": "#/$defs/StatsCompareReport" } } }
+    },
+    {
+      "if": {
+        "properties": { "success": { "const": true }, "command": { "const": "stats capacity" } },
+        "required": ["success", "command"]
+      },
+      "then": { "properties": { "data": { "$ref": "#/$defs/StatsCapacityReport" } } }
+    },
+    {
+      "if": {
+        "properties": { "success": { "const": true }, "command": { "const": "stats sample" } },
+        "required": ["success", "command"]
+      },
+      "then": { "properties": { "data": { "$ref": "#/$defs/StatsSampleReport" } } }
+    },
+    {
+      "if": {
+        "properties": { "success": { "const": true }, "command": { "const": "stats status" } },
+        "required": ["success", "command"]
+      },
+      "then": { "properties": { "data": { "$ref": "#/$defs/StatsStatusReport" } } }
+    },
+    {
+      "if": {
+        "properties": { "success": { "const": true }, "command": { "const": "stats prune" } },
+        "required": ["success", "command"]
+      },
+      "then": { "properties": { "data": { "$ref": "#/$defs/StatsPruneReport" } } }
     }
   ],
   "$defs": {
     "CommandName": {
       "type": "string",
       "enum": [
+        "version",
         "init",
         "doctor",
         "clone",
@@ -362,6 +426,14 @@
         "snapshot prune",
         "snapshot recover",
         "stats",
+        "stats summary",
+        "stats history",
+        "stats versions",
+        "stats compare",
+        "stats capacity",
+        "stats sample",
+        "stats status",
+        "stats prune",
         "baseline create",
         "baseline list",
         "baseline info",
@@ -1985,6 +2057,183 @@
         "copiedBytes": { "type": "integer", "minimum": 0 },
         "operationStats": { "type": ["object", "null"] },
         "deep": { "type": ["object", "null"] }
+      }
+    },
+    "BuildIdentity": {
+      "type": "object",
+      "required": ["version", "buildProfile", "targetTriple", "buildId", "statsSchemaVersion"],
+      "properties": {
+        "version": { "type": "string", "minLength": 1 },
+        "gitCommit": { "$ref": "#/$defs/NullableString" },
+        "gitDirty": { "$ref": "#/$defs/NullableBoolean" },
+        "buildProfile": { "type": "string" },
+        "targetTriple": { "type": "string" },
+        "buildId": { "type": "string", "minLength": 1 },
+        "statsSchemaVersion": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "StatsSummaryReport": {
+      "type": "object",
+      "required": [
+        "statsSchemaVersion",
+        "range",
+        "hasRecords",
+        "operationsTotal",
+        "operationsSucceeded",
+        "operationsFailed",
+        "operationsCancelled",
+        "successRateDenominator",
+        "workspaceCreatedCount",
+        "workspaceRemovedCount",
+        "externalApplyCount",
+        "recoverOperationCount",
+        "recoveredItemCount",
+        "historicalClonedBytes",
+        "historicalWrittenBytes",
+        "partialTransferBytes",
+        "incompleteEventCount",
+        "errorsByCode",
+        "byOperation"
+      ],
+      "properties": {
+        "statsSchemaVersion": { "type": "integer", "minimum": 1 },
+        "range": { "type": "object" },
+        "hasRecords": { "type": "boolean" },
+        "operationsTotal": { "type": "integer", "minimum": 0 },
+        "operationsSucceeded": { "type": "integer", "minimum": 0 },
+        "operationsFailed": { "type": "integer", "minimum": 0 },
+        "operationsCancelled": { "type": "integer", "minimum": 0 },
+        "successRate": { "$ref": "#/$defs/NullableNumber" },
+        "successRateDenominator": { "type": "integer", "minimum": 0 },
+        "workspaceCreatedCount": { "type": "integer", "minimum": 0 },
+        "workspaceRemovedCount": { "type": "integer", "minimum": 0 },
+        "externalApplyCount": { "type": "integer", "minimum": 0 },
+        "recoverOperationCount": { "type": "integer", "minimum": 0 },
+        "recoveredItemCount": { "type": "integer", "minimum": 0 },
+        "historicalClonedBytes": { "type": "integer", "minimum": 0 },
+        "historicalWrittenBytes": { "type": "integer", "minimum": 0 },
+        "partialTransferBytes": { "type": "integer", "minimum": 0 },
+        "cloneUtilization": { "$ref": "#/$defs/NullableNumber" },
+        "incompleteEventCount": { "type": "integer", "minimum": 0 },
+        "errorsByCode": { "type": "array" },
+        "byOperation": { "type": "array" },
+        "groups": { "type": "array" },
+        "latestVolumeSample": { "type": ["object", "null"] },
+        "latestDeepSample": { "type": ["object", "null"] },
+        "notes": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "StatsHistoryPage": {
+      "type": "object",
+      "required": ["statsSchemaVersion", "totalCount", "limit", "offset", "items"],
+      "properties": {
+        "statsSchemaVersion": { "type": "integer", "minimum": 1 },
+        "totalCount": { "type": "integer", "minimum": 0 },
+        "limit": { "type": "integer", "minimum": 1 },
+        "offset": { "type": "integer", "minimum": 0 },
+        "items": { "type": "array" }
+      }
+    },
+    "StatsVersionsReport": {
+      "type": "object",
+      "required": ["statsSchemaVersion", "range", "versions"],
+      "properties": {
+        "statsSchemaVersion": { "type": "integer", "minimum": 1 },
+        "range": { "type": "object" },
+        "versions": { "type": "array" }
+      }
+    },
+    "StatsCompareReport": {
+      "type": "object",
+      "required": [
+        "statsSchemaVersion",
+        "comparisonType",
+        "before",
+        "after",
+        "delta",
+        "comparability",
+        "caveats"
+      ],
+      "properties": {
+        "statsSchemaVersion": { "type": "integer", "minimum": 1 },
+        "comparisonType": { "type": "string" },
+        "before": { "type": "object" },
+        "after": { "type": "object" },
+        "delta": { "type": "object" },
+        "comparability": { "type": "string", "enum": ["comparable", "partial", "insufficient"] },
+        "caveats": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "StatsCapacityReport": {
+      "type": "object",
+      "required": ["statsSchemaVersion", "range", "samples", "generationSummaries", "notes"],
+      "properties": {
+        "statsSchemaVersion": { "type": "integer", "minimum": 1 },
+        "range": { "type": "object" },
+        "samples": { "type": "array" },
+        "generationSummaries": { "type": "array" },
+        "notes": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "StatsSampleReport": {
+      "type": "object",
+      "required": ["sampledAtUtcMs", "persisted", "volumeSamples"],
+      "properties": {
+        "sampledAtUtcMs": { "type": "integer", "minimum": 0 },
+        "persisted": { "type": "boolean" },
+        "volumeSamples": { "type": "array" },
+        "deepSample": { "type": ["object", "null"] },
+        "warnings": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "StatsStatusReport": {
+      "type": "object",
+      "required": [
+        "enabled",
+        "dbPath",
+        "dbExists",
+        "expectedSchemaVersion",
+        "operationEventCount",
+        "volumeSampleCount",
+        "deepSampleCount",
+        "buildCount",
+        "projectCount",
+        "processWriteFailures",
+        "currentBuild"
+      ],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "dbPath": { "type": "string" },
+        "dbExists": { "type": "boolean" },
+        "dbSizeBytes": { "$ref": "#/$defs/NullableUInt" },
+        "expectedSchemaVersion": { "type": "integer", "minimum": 1 },
+        "dbSchemaVersion": { "$ref": "#/$defs/NullableUInt" },
+        "operationEventCount": { "type": "integer", "minimum": 0 },
+        "volumeSampleCount": { "type": "integer", "minimum": 0 },
+        "deepSampleCount": { "type": "integer", "minimum": 0 },
+        "buildCount": { "type": "integer", "minimum": 0 },
+        "projectCount": { "type": "integer", "minimum": 0 },
+        "processWriteFailures": { "type": "integer", "minimum": 0 },
+        "currentBuild": { "$ref": "#/$defs/BuildIdentity" }
+      }
+    },
+    "StatsPruneReport": {
+      "type": "object",
+      "required": [
+        "statsSchemaVersion",
+        "dryRun",
+        "beforeUtcMs",
+        "operationEventsAffected",
+        "volumeSamplesAffected",
+        "deepSamplesAffected"
+      ],
+      "properties": {
+        "statsSchemaVersion": { "type": "integer", "minimum": 1 },
+        "dryRun": { "type": "boolean" },
+        "beforeUtcMs": { "type": "integer", "minimum": 0 },
+        "operationEventsAffected": { "type": "integer", "minimum": 0 },
+        "volumeSamplesAffected": { "type": "integer", "minimum": 0 },
+        "deepSamplesAffected": { "type": "integer", "minimum": 0 }
       }
     },
     "FailureData": {

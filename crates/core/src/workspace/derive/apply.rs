@@ -547,6 +547,26 @@ pub fn apply_state_to_worktree(
     engine: &Engine,
     opts: &ExternalApplyOptions,
 ) -> Result<ExternalApplyReport> {
+    if opts.dry_run {
+        return apply_state_to_worktree_inner(engine, opts);
+    }
+    let collector = crate::stats::OperationCollector::start("workspace.apply");
+    let res = apply_state_to_worktree_inner(engine, opts);
+    collector.finish_result(&res, |c, rep| {
+        c.set_operation_id(rep.operation_id.clone());
+        if let Ok(key) = super::super::resolve_project_key(&rep.worktree) {
+            c.set_project_key(key);
+        }
+        c.set_clone_flags(Some(rep.clone_supported), rep.clone_verified);
+        c.set_operation_stats(&rep.stats);
+    });
+    res
+}
+
+fn apply_state_to_worktree_inner(
+    engine: &Engine,
+    opts: &ExternalApplyOptions,
+) -> Result<ExternalApplyReport> {
     let layout_fn = |main: &Path| -> Result<Initialization> {
         let mut mgmt = layout(main, None)?;
         if !opts.dry_run {

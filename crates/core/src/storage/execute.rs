@@ -614,7 +614,30 @@ impl Request<'_> {
     }
     /// 每次独立预检。发布前的失败会等待工作线程退出，再按句柄清理。
     pub fn run(&self) -> Result<Report> {
-        self.normalized()?.run_local()
+        let collector = crate::stats::OperationCollector::start("clone");
+        let mode_str = match self.mode {
+            CloneMode::Clone => "clone",
+            CloneMode::CloneOnly => "clone-only",
+            CloneMode::Copy => "copy",
+            CloneMode::Auto => "auto",
+        };
+        let res = self.normalized().and_then(|req| req.run_local());
+        collector.finish_result(&res, |c, rep| {
+            c.set_operation_id(rep.operation_id.clone());
+            let actual_str = rep.plan.actual_mode.map(|m| match m {
+                CloneMode::Clone => "clone",
+                CloneMode::CloneOnly => "clone-only",
+                CloneMode::Copy => "copy",
+                CloneMode::Auto => "auto",
+            });
+            c.set_modes(Some(mode_str), actual_str.or(Some(mode_str)));
+            c.set_clone_flags(
+                Some(rep.plan.probe.source.can_clone()),
+                Some(rep.actual.cloned > 0 || rep.actual.cloned_bytes > 0),
+            );
+            c.set_counts(&rep.actual, Some(rep.plan.discovered));
+        });
+        res
     }
     fn run_local(&self) -> Result<Report> {
         let start = Instant::now();

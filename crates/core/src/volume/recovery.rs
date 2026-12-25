@@ -191,7 +191,18 @@ fn describe_attached_state(att: &AttachedDiskInfo) -> String {
 }
 
 pub fn recover(opts: &VolumeRecoverOptions) -> Result<VolumeRecoverReport> {
-    recover_with_ops(opts, &RealVolumeOps)
+    if opts.dry_run || opts.home.is_some() {
+        return recover_with_ops(opts, &RealVolumeOps);
+    }
+    let mut collector = crate::stats::OperationCollector::start("volume.recover");
+    if let Some(vid) = &opts.volume_id {
+        collector.set_volume_id(vid);
+    }
+    let res = recover_with_ops(opts, &RealVolumeOps);
+    collector.finish_result(&res, |c, rep| {
+        c.set_recovered_items(rep.recovered as u64);
+    });
+    res
 }
 
 pub fn recover_with_ops(

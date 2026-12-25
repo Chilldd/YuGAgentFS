@@ -339,6 +339,7 @@ fn schema_document_declares_all_commands_and_exit_codes() {
         "https://json-schema.org/draft/2020-12/schema"
     );
     let expected_cmds = [
+        "version",
         "init",
         "doctor",
         "clone",
@@ -360,6 +361,14 @@ fn schema_document_declares_all_commands_and_exit_codes() {
         "snapshot prune",
         "snapshot recover",
         "stats",
+        "stats summary",
+        "stats history",
+        "stats versions",
+        "stats compare",
+        "stats capacity",
+        "stats sample",
+        "stats status",
+        "stats prune",
         "baseline create",
         "baseline list",
         "baseline info",
@@ -1635,4 +1644,269 @@ fn schema_validator_rejects_contract_violations() {
     let mut bad_plan = json!(sample_plan());
     bad_plan["requestedMode"] = json!("turbo-invalid");
     assert_invalid(envelope_ok("clone", bad_plan), "invalid requestedMode enum");
+}
+
+fn run_cli_in(home: &Path, args: &[&str], extra_env: &[(&str, &str)]) -> (i32, String, String) {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_yugfs"));
+    cmd.env("YUGFS_HOME", home)
+        .env_remove("YUGFS_STATS")
+        .env_remove("YUGFS_STATS_HIDE_PROJECT_NAME")
+        .args(args);
+    for (k, v) in extra_env {
+        cmd.env(k, v);
+    }
+    let out = cmd.output().unwrap();
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn cli_stats_observability_end_to_end_and_fault_isolation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let src = tmp.path().join("src.bin");
+    fs::write(&src, vec![0x42u8; 4096]).unwrap();
+
+    // 1. --version --json 符合契约且不建统计目录
+    let (code, stdout, _) = run_cli_in(&home, &["--version", "--json"], &[]);
+    assert_eq!(code, 0);
+    let ver: Value = serde_json::from_str(&stdout).unwrap();
+    assert_matches_schema(&ver, "version");
+    assert_eq!(ver["command"], "version");
+    assert_eq!(ver["data"]["version"], env!("CARGO_PKG_VERSION"));
+    assert!(!home.join("stats").exists());
+
+    // 2. --dry-run 不创建统计库
+    let dst_dry = tmp.path().join("dst-dry.bin");
+    let (code, stdout, _) = run_cli_in(
+        &home,
+        &[
+            "clone",
+            src.to_str().unwrap(),
+            dst_dry.to_str().unwrap(),
+            "--mode",
+            "copy",
+            "--dry-run",
+            "--json",
+        ],
+        &[],
+    );
+    assert_eq!(code, 0);
+    let dry_v: Value = serde_json::from_str(&stdout).unwrap();
+    assert_matches_schema(&dry_v, "clone dry-run");
+    assert!(!home.join("stats").exists());
+
+    // 3. YUGFS_STATS=off 不创建统计库
+    let dst_off = tmp.path().join("dst-off.bin");
+    let (code, _, _) = run_cli_in(
+        &home,
+        &[
+            "clone",
+            src.to_str().unwrap(),
+            dst_off.to_str().unwrap(),
+            "--mode",
+            "copy",
+            "--json",
+        ],
+        &[("YUGFS_STATS", "off")],
+    );
+    assert_eq!(code, 0);
+    assert!(dst_off.exists());
+    assert!(!home.join("stats").exists());
+
+    // 4. 正常执行 clone 并验证 operationId 与 stats history 一致
+    let dst_real = tmp.path().join("dst-real.bin");
+    let (code, stdout, _) = run_cli_in(
+        &home,
+        &[
+            "clone",
+            src.to_str().unwrap(),
+            dst_real.to_str().unwrap(),
+            "--mode",
+            "copy",
+            "--json",
+        ],
+        &[],
+    );
+    assert_eq!(code, 0);
+    let clone_v: Value = serde_json::from_str(&stdout).unwrap();
+    assert_matches_schema(&clone_v, "clone copy");
+    let op_id = clone_v["operationId"].as_str().unwrap().to_owned();
+
+    // 5. stats status / summary / history / versions / compare / sample / capacity
+    for (label, args) in [
+        ("stats status", vec!["stats", "status", "--json"]),
+        (
+            "stats summary",
+            vec![
+                "stats",
+                "summary",
+                "--days",
+                "7",
+                "--group-by",
+                "version",
+                "--json",
+            ],
+        ),
+        (
+            "stats history",
+            vec!["stats", "history", "--limit", "10", "--json"],
+        ),
+        ("stats versions", vec!["stats", "versions", "--json"]),
+        (
+            "stats compare",
+            vec![
+                "stats",
+                "compare",
+                env!("CARGO_PKG_VERSION"),
+                env!("CARGO_PKG_VERSION"),
+                "--operation",
+                "clone",
+                "--json",
+            ],
+        ),
+        (
+            "stats sample",
+            vec![
+                "stats",
+                "sample",
+                "--repo",
+                tmp.path().to_str().unwrap(),
+                "--json",
+            ],
+        ),
+        (
+            "stats capacity",
+            vec!["stats", "capacity", "--days", "7", "--json"],
+        ),
+    ] {
+        let (code, stdout, stderr) = run_cli_in(&home, &args, &[]);
+        assert_eq!(code, 0, "{label} 失败: stderr={stderr} stdout={stdout}");
+        let v: Value = serde_json::from_str(&stdout).unwrap();
+        assert_matches_schema(&v, label);
+        if label == "stats history" {
+            assert_eq!(v["data"]["totalCount"], 1);
+            assert_eq!(v["data"]["items"][0]["operationId"], op_id);
+        }
+        if label == "stats summary" {
+            assert_eq!(v["data"]["operationsTotal"], 1);
+            assert_eq!(v["data"]["operationsSucceeded"], 1);
+            assert_eq!(v["data"]["historicalWrittenBytes"], 4096);
+        }
+    }
+
+    // 6. stats export 流式 JSONL，且与 --json 互斥
+    let (code, stdout, _) = run_cli_in(&home, &["stats", "export", "--format", "jsonl"], &[]);
+    assert_eq!(code, 0);
+    assert_eq!(stdout.lines().count(), 1);
+
+    let (code, stdout, _) = run_cli_in(
+        &home,
+        &["stats", "export", "--format", "jsonl", "--json"],
+        &[],
+    );
+    assert_eq!(code, 2);
+    let err_v: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(err_v["error"]["code"], "INVALID_ARGUMENT");
+
+    // 7. stats prune --dry-run 与 --yes
+    let (code, stdout, _) = run_cli_in(
+        &home,
+        &[
+            "stats",
+            "prune",
+            "--before",
+            "2099-01-01",
+            "--dry-run",
+            "--json",
+        ],
+        &[],
+    );
+    assert_eq!(code, 0);
+    let preview: Value = serde_json::from_str(&stdout).unwrap();
+    assert_matches_schema(&preview, "stats prune dry-run");
+    assert_eq!(preview["data"]["operationEventsAffected"], 1);
+
+    let (code, stdout, _) = run_cli_in(
+        &home,
+        &[
+            "stats",
+            "prune",
+            "--before",
+            "2099-01-01",
+            "--yes",
+            "--json",
+        ],
+        &[],
+    );
+    assert_eq!(code, 0);
+    let pruned: Value = serde_json::from_str(&stdout).unwrap();
+    assert_matches_schema(&pruned, "stats prune yes");
+    assert_eq!(pruned["data"]["operationEventsAffected"], 1);
+
+    // 8. 统计库损坏时，核心 clone 业务退出码与结果完全不受影响
+    let corrupt_home = tmp.path().join("corrupt-home");
+    fs::create_dir_all(corrupt_home.join("stats")).unwrap();
+    fs::write(
+        corrupt_home.join("stats").join("observability.sqlite3"),
+        b"corrupt sqlite bytes",
+    )
+    .unwrap();
+    let dst_corrupt = tmp.path().join("dst-corrupt.bin");
+    let (code, stdout, _) = run_cli_in(
+        &corrupt_home,
+        &[
+            "clone",
+            src.to_str().unwrap(),
+            dst_corrupt.to_str().unwrap(),
+            "--mode",
+            "copy",
+            "--json",
+        ],
+        &[],
+    );
+    assert_eq!(code, 0);
+    assert!(dst_corrupt.exists());
+    let v: Value = serde_json::from_str(&stdout).unwrap();
+    assert_matches_schema(&v, "clone with corrupt stats db");
+
+    // 9. 10 并发 CLI 子进程同时执行 clone，全部成功且事件完整记录
+    let conc_home = tmp.path().join("conc-home");
+    fs::create_dir_all(&conc_home).unwrap();
+    let mut handles = Vec::new();
+    for i in 0..10usize {
+        let h = conc_home.clone();
+        let s = src.clone();
+        let d = tmp.path().join(format!("conc-dst-{i}.bin"));
+        handles.push(std::thread::spawn(move || {
+            let (code, stdout, stderr) = run_cli_in(
+                &h,
+                &[
+                    "clone",
+                    s.to_str().unwrap(),
+                    d.to_str().unwrap(),
+                    "--mode",
+                    "copy",
+                    "--json",
+                ],
+                &[],
+            );
+            assert_eq!(
+                code, 0,
+                "并发子进程 {i} 失败: stderr={stderr} stdout={stdout}"
+            );
+            assert!(d.exists());
+        }));
+    }
+    for h in handles {
+        h.join().unwrap();
+    }
+    let (code, stdout, _) = run_cli_in(&conc_home, &["stats", "status", "--json"], &[]);
+    assert_eq!(code, 0);
+    let st: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(st["data"]["operationEventCount"], 10);
 }

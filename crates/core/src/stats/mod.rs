@@ -4,16 +4,43 @@
 //! 可选深度物理簇分析（`DeepClusterStats`，基于 `FSCTL_GET_RETRIEVAL_POINTERS`）。
 //! 严禁将逻辑块克隆字节数（`clonedBytes`）直接等同于实际物理磁盘节省（`savedBytes`）。
 
+pub mod collector;
+pub mod compare;
 pub mod deep;
+pub mod event;
+pub mod query;
+pub mod sample;
+pub mod store;
 
 use crate::storage::Counts;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+pub use collector::{CliOperationScope, OperationCollector, SuppressStatsGuard, now_utc_ms};
+pub use compare::{
+    CompareDelta, CompareFilter, CompareReport, LatencySummary, MIN_RECOMMENDED_SAMPLES,
+    VersionSliceMetrics, compare_versions, compute_latency_summary, nearest_rank,
+};
 pub use deep::{
     DeepProbeOptions, FileExtentSummary, probe_deep_clusters, probe_deep_clusters_multi,
     query_file_extents,
 };
+pub use event::{
+    BuildIdentity, DeepSample, OperationEvent, OperationStatus, STATS_SCHEMA_VERSION, StatsStatus,
+    VolumeSample, current_build_identity, project_identity_from_key,
+};
+pub use query::{
+    CapacityHistoryReport, CapacityQueryFilter, DEFAULT_HISTORY_LIMIT, ErrorCodeCount,
+    ExportFormat, HistoryFilter, HistoryPage, MAX_HISTORY_LIMIT, OperationKindStats, PruneOptions,
+    PruneReport, SummaryFilter, SummaryGroupBy, SummaryGroupRow, SummaryReport, TimeRange,
+    VersionRow, VersionsReport, VolumeGenerationDelta, export_events_stream,
+    parse_timestamp_utc_ms, prune_stats, query_capacity, query_history, query_summary,
+    query_versions,
+};
+pub use sample::{
+    SampleOptions, SampleReport, collect_and_record_sample, collect_and_record_sample_with_config,
+};
+pub use store::{StatsConfig, StatsStore, process_diagnostics, stats_status};
 
 /// 各阶段耗时统计（毫秒）。
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,6 +123,14 @@ pub struct DeepClusterStats {
     pub cluster_bytes: u64,
     pub measurement_scope: String,
     pub probe_ms: u128,
+    #[serde(default)]
+    pub file_count: u64,
+    #[serde(default)]
+    pub failed_count: u64,
+    #[serde(default)]
+    pub skipped_links: u64,
+    #[serde(default)]
+    pub measurement_complete: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub caveats: Vec<String>,
 }

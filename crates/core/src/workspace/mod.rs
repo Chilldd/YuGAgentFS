@@ -66,6 +66,26 @@ pub enum Mode {
     CachedCopy,
     Auto,
 }
+
+impl Mode {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::Lightweight => "lightweight",
+            Self::CachedCopy => "cached-copy",
+            Self::Auto => "auto",
+        }
+    }
+}
+
+/// 根据给定仓库或普通目录路径解析稳定项目键（供统计查询过滤复用）。
+pub(crate) fn resolve_project_key(path: &Path) -> Result<String> {
+    let norm = local(path)?;
+    if let Some(repo) = git::try_load_repo_ref(&norm)? {
+        return Ok(repo.key);
+    }
+    lifecycle::dir_project_key(&norm)
+}
 #[derive(Clone, Debug)]
 pub struct Options {
     pub repo: PathBuf,
@@ -451,7 +471,25 @@ impl Engine {
         self.workspace(opts, false)
     }
     pub fn create_workspace(&self, opts: &Options) -> Result<Workspace> {
-        self.workspace(opts, true)
+        let mut collector = crate::stats::OperationCollector::start("workspace.create");
+        collector.set_modes(Some(opts.mode.as_str()), None);
+        let res = self.workspace(opts, true);
+        collector.finish_result(&res, |c, ws| {
+            c.set_project_key(&ws.project);
+            c.set_workspace_id(&ws.workspace_id);
+            c.set_modes(
+                Some(ws.requested_mode.as_str()),
+                Some(ws.actual_mode.as_str()),
+            );
+            c.set_clone_flags(Some(ws.clone_supported), ws.clone_verified);
+            let logical: u64 = ws
+                .transfers
+                .iter()
+                .map(|t| t.plan.planned.logical_bytes)
+                .fold(0u64, u64::saturating_add);
+            c.set_bytes(Some(logical), Some(ws.cloned_bytes), Some(ws.copied_bytes));
+        });
+        res
     }
     pub fn list_workspaces(&self, opts: &ListOptions) -> Result<WorkspaceList> {
         list(opts)

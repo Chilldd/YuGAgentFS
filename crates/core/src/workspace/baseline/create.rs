@@ -25,6 +25,33 @@ pub(in crate::workspace) fn create_baseline(
     engine: &Engine,
     o: &BaselineCreateOptions,
 ) -> Result<Baseline> {
+    if o.dry_run {
+        return create_baseline_inner(engine, o);
+    }
+    let collector = crate::stats::OperationCollector::start("baseline.create");
+    let res = create_baseline_inner(engine, o);
+    collector.finish_result(&res, |c, bl| {
+        c.set_project_key(&bl.project);
+        c.set_modes(
+            Some(bl.requested_mode.as_str()),
+            Some(bl.actual_mode.as_str()),
+        );
+        let mut logical = 0u64;
+        let mut cloned = 0u64;
+        let mut written = 0u64;
+        for t in &bl.transfers {
+            if let Some(a) = &t.actual {
+                logical = logical.saturating_add(a.logical_bytes);
+                cloned = cloned.saturating_add(a.cloned_bytes);
+                written = written.saturating_add(a.written_bytes);
+            }
+        }
+        c.set_bytes(Some(logical), Some(cloned), Some(written));
+    });
+    res
+}
+
+fn create_baseline_inner(engine: &Engine, o: &BaselineCreateOptions) -> Result<Baseline> {
     o.cancel.check()?;
     let repo = Repo::load(&Options {
         repo: o.repo.clone(),

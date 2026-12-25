@@ -23,6 +23,21 @@ use crate::{
 use std::path::Path;
 
 pub fn recover_baselines(opts: &BaselineRecoverOptions) -> Result<BaselineRecoverReport> {
+    if opts.dry_run {
+        return recover_baselines_inner(opts);
+    }
+    let collector = crate::stats::OperationCollector::start("baseline.recover");
+    let res = recover_baselines_inner(opts);
+    collector.finish_result(&res, |c, rep| {
+        if let Some(proj) = &rep.project {
+            c.set_project_key(proj);
+        }
+        c.set_recovered_items(rep.recovered as u64);
+    });
+    res
+}
+
+fn recover_baselines_inner(opts: &BaselineRecoverOptions) -> Result<BaselineRecoverReport> {
     opts.cancel.check()?;
     let scope = resolve_scope(&opts.repo, opts.all)?;
     let Some(mgmt) = scope.management else {

@@ -75,6 +75,21 @@ pub struct RecoverReport {
 }
 
 pub fn recover(opts: &RecoverOptions) -> Result<RecoverReport> {
+    if opts.dry_run {
+        return recover_inner(opts);
+    }
+    let collector = crate::stats::OperationCollector::start("workspace.recover");
+    let res = recover_inner(opts);
+    collector.finish_result(&res, |c, rep| {
+        if let Some(proj) = &rep.project {
+            c.set_project_key(proj);
+        }
+        c.set_recovered_items(rep.recovered as u64);
+    });
+    res
+}
+
+fn recover_inner(opts: &RecoverOptions) -> Result<RecoverReport> {
     opts.cancel.check()?;
     let scope = resolve_scope(&opts.repo, opts.all)?;
     let Some(mgmt) = scope.management else {

@@ -249,6 +249,7 @@ pub fn probe_deep_clusters_multi(
     let mut hardlink_deduped_files = 0u64;
     let mut cluster_bytes: u64 = 0;
     let mut mixed_cluster_sizes = false;
+    let mut file_count = 0u64;
     let mut skipped_links = 0u64;
     let mut unreadable_files = 0u64;
     let mut non_refs_detected = false;
@@ -290,6 +291,7 @@ pub fn probe_deep_clusters_multi(
                 .ok_or_else(|| crate::unsafe_path("必须指定非根路径"))?;
             match child(parent, leaf_name, None, true).and_then(|f| query_file_extents(&f)) {
                 Ok(ext) => {
+                    file_count += 1;
                     logical_bytes = logical_bytes.saturating_add(ext.logical_bytes);
                     allocated_bytes = allocated_bytes.saturating_add(ext.allocated_bytes);
                     unallocated_or_delayed_bytes = unallocated_or_delayed_bytes.saturating_add(
@@ -351,6 +353,7 @@ pub fn probe_deep_clusters_multi(
                 }
                 match query_file_extents(&item) {
                     Ok(ext) => {
+                        file_count += 1;
                         logical_bytes = logical_bytes.saturating_add(ext.logical_bytes);
                         allocated_bytes = allocated_bytes.saturating_add(ext.allocated_bytes);
                         unallocated_or_delayed_bytes = unallocated_or_delayed_bytes.saturating_add(
@@ -426,6 +429,10 @@ pub fn probe_deep_clusters_multi(
         cluster_bytes: eff_cluster,
         measurement_scope: scope,
         probe_ms: start.elapsed().as_millis(),
+        file_count,
+        failed_count: unreadable_files,
+        skipped_links,
+        measurement_complete: unreadable_files == 0,
         caveats,
     })
 }

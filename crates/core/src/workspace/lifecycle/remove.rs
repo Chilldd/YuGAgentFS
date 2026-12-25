@@ -324,6 +324,25 @@ pub(super) fn cleanup_empty_project_dir(root: &Path, project: Option<&str>, volu
 }
 
 pub fn remove(opts: &RemoveOptions) -> Result<RemoveResult> {
+    if opts.dry_run {
+        return remove_inner(opts);
+    }
+    let collector = crate::stats::OperationCollector::start("workspace.remove");
+    let res = remove_inner(opts);
+    collector.finish_result(&res, |c, rep| {
+        if let Some(proj) = &rep.workspace.project {
+            c.set_project_key(proj);
+        }
+        c.set_workspace_id(&rep.workspace.workspace_id);
+        c.set_modes(
+            rep.workspace.requested_mode.map(Mode::as_str),
+            rep.workspace.actual_mode.map(Mode::as_str),
+        );
+    });
+    res
+}
+
+fn remove_inner(opts: &RemoveOptions) -> Result<RemoveResult> {
     opts.cancel.check()?;
     let scope = resolve_scope(&opts.repo, opts.all)?;
     let mgmt = scope.management.ok_or_else(|| {
