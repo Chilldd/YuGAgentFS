@@ -303,7 +303,11 @@ fn real_workspace() {
     fs::write(p.join("target/.cargo-lock"), []).unwrap();
     let create = ["workspace", "create"];
     let before = git(p, &["worktree", "list", "--porcelain"]);
-    let preview = cli(p, &["workspace", "create", "--dry-run"], true);
+    let preview = cli(
+        p,
+        &["workspace", "create", "--mode", "standard", "--dry-run"],
+        true,
+    );
     assert_eq!(preview["data"]["projects"].as_array().unwrap().len(), 3);
     assert!(!Path::new(preview["data"]["path"].as_str().unwrap()).exists());
     assert_eq!(before, git(p, &["worktree", "list", "--porcelain"]));
@@ -639,7 +643,11 @@ fn real_workspace() {
     fs::write(p.join("legacy/yarn.lock"), "").unwrap();
     git(p, &["add", "native", "web", "legacy"]);
     git(p, &["commit", "-qm", "test: 嵌套项目和多包管理器"]);
-    let preview = cli(p, &["workspace", "create", "--dry-run"], true);
+    let preview = cli(
+        p,
+        &["workspace", "create", "--mode", "standard", "--dry-run"],
+        true,
+    );
     for name in ["nolock", "unknown", "conflict"] {
         let action = preview["data"]["nextActions"]
             .as_array()
@@ -656,7 +664,15 @@ fn real_workspace() {
     }
     let past = cli(
         p,
-        &["workspace", "create", "--from", "HEAD~1", "--dry-run"],
+        &[
+            "workspace",
+            "create",
+            "--mode",
+            "standard",
+            "--from",
+            "HEAD~1",
+            "--dry-run",
+        ],
         true,
     );
     assert_eq!(past["data"]["projects"].as_array().unwrap().len(), 3);
@@ -889,7 +905,11 @@ required = true
     fs::write(repo.join("custom-target/debug/.cargo-lock"), b"").unwrap();
 
     // 验证 P2 技术栈发现
-    let preview = cli(&repo, &["workspace", "create", "--dry-run"], true);
+    let preview = cli(
+        &repo,
+        &["workspace", "create", "--mode", "standard", "--dry-run"],
+        true,
+    );
     let projects = preview["data"]["projects"].as_array().unwrap();
     for kind in ["cargo", "pnpm", "maven", "gradle", "python", "cmake", "go"] {
         assert!(
@@ -1307,7 +1327,11 @@ fn real_ops_stability_suite() {
     // 清理测试准备阶段触发的探针，验证预览不触发过滤器
     let _ = fs::remove_file(&lfs_probe);
 
-    let complex_dry = cli(&complex_repo, &["workspace", "create", "--dry-run"], true);
+    let complex_dry = cli(
+        &complex_repo,
+        &["workspace", "create", "--mode", "standard", "--dry-run"],
+        true,
+    );
     assert!(!lfs_probe.exists(), "预览阶段不得触发外部 LFS 过滤器");
     assert!(
         complex_dry["warnings"]
