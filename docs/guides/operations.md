@@ -8,9 +8,10 @@
 
 | 操作类别 | 所需权限 | 说明 |
 |---|---|---|
-| `volume create` | **管理员** | 创建动态 VHDX、初始化 GPT、格式化 ReFS 并建立目录挂载点 |
+| `volume create` | **管理员** | 创建动态 VHDX、初始化 GPT、格式化 ReFS 并建立目录挂载点（加 `--auto-mount` 可同步注册开机自动挂载） |
 | `volume mount` | **管理员** | Windows 重启后恢复已登记受管卷的目录挂载 |
-| `doctor`、`volume list/info`、`clone`、`init`、`workspace *`、`baseline *` | **普通用户即可** | 卷挂载完成后，所有日常操作无需管理员权限；跨进程协调锁已支持跨权限协同 |
+| `volume automount enable/disable` | **管理员** | 开启或关闭受管卷的 Windows 任务计划程序开机自动挂载 |
+| `doctor`、`volume list/info`、`volume automount status`、`clone`、`init`、`workspace *`、`baseline *` | **普通用户即可** | 卷挂载完成后，所有日常操作与状态查询无需管理员权限；跨进程协调锁已支持跨权限协同 |
 
 > [!TIP]
 > 建议仅在首次初始化机器或系统重启后打开一次管理员终端完成挂载，日常开发与 Coding Agent 运行一律使用普通用户权限终端。
@@ -25,11 +26,25 @@
 
 ---
 
-## 3. 系统重启后恢复挂载
+## 3. 系统重启后恢复挂载与开机自动挂载
 
 Windows 重启后，动态 VHDX 镜像默认处于**未挂载（Detached）**状态。此时挂载目录入口可能仍表现为普通空文件夹，但 `yugfs` 会通过卷身份核验自动阻断写入，不会误写入宿主盘。
 
-恢复步骤：
+### 3.1 开启开机自动挂载（推荐）
+
+可在建卷时直接加 `--auto-mount`，或对已有受管卷在**管理员终端**执行一次：
+
+```powershell
+yugfs volume automount enable <volume-id>
+```
+
+该命令通过 Windows Task Scheduler 2.0 原生接口在 `\YuG-Agents-FS\Mount-<volume-id>` 注册系统启动任务：
+- 以 `NT AUTHORITY\SYSTEM` 最高权限静默运行，直接调用当前 `yugfs.exe volume mount <volume-id> --home <登记目录>`（不经过外部 shell）；
+- 允许电池供电开机运行，失败最多自动重试 3 次，不影响普通用户查看任务状态（`yugfs volume automount status <volume-id>`）。
+- 若之后移动或替换了 `yugfs.exe` 位置，`yugfs doctor` 会发出提醒，管理员重新执行一次 `yugfs volume automount enable <volume-id>` 即可更新路径。
+- 如需关闭，管理员执行 `yugfs volume automount disable <volume-id>`。
+
+### 3.2 手动恢复挂载步骤
 1. 普通或管理员终端运行诊断，确认未挂载的受管卷 ID：
    ```powershell
    yugfs doctor

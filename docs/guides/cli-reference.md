@@ -1,6 +1,6 @@
 # CLI 命令与契约参考
 
-`yugfs` 提供 **18 个命令/子命令**，覆盖环境诊断、受管卷管理、独立块克隆、工作空间生命周期与不可变 Baseline 管理。
+`yugfs` 提供 **19 个命令/子命令**，覆盖环境诊断、受管卷管理（含开机自动挂载）、独立块克隆、工作空间生命周期与不可变 Baseline 管理。
 
 所有命令均支持 `--json`（可放在参数任意位置），所有写入或变更类命令均支持 `--dry-run` 只读预览。
 
@@ -41,10 +41,11 @@ yugfs clone <源路径> <目标路径> [--mode clone|clone-only|copy|auto] [--th
 
 | 命令 | 权限 | 用法与说明 |
 |---|---|---|
-| `volume create` | **需管理员** | `yugfs volume create <宿主目录> --size <容量> [--json]`<br>在孤立宿主目录下新建动态 VHDX、初始化 GPT、格式化 ReFS 并挂载至 `<宿主目录>\yugfs.volume`。容量单位 `GB` / `GiB` 均按 `2³⁰ B` 计算（例如 `--size 100GB` 或 `--size 52GiB`）。 |
-| `volume list` | 普通用户 | `yugfs volume list [--json]`<br>列出所有已登记受管卷（含未挂载状态）及本机已挂载的 ReFS 卷。 |
-| `volume info` | 普通用户 | `yugfs volume info <volume-id> [--json]`<br>查看指定受管卷的镜像路径、挂载点、卷 GUID、块克隆能力、虚拟容量、卷内可用空间、宿主分配与宿主剩余空间。 |
-| `volume mount` | **需管理员** | `yugfs volume mount <volume-id> [--json]`<br>重启后核验虚拟磁盘与卷身份并恢复目录挂载，绝不重新初始化或格式化。 |
+| `volume create` | **需管理员** | `yugfs volume create <宿主目录> --size <容量> [--auto-mount] [--json]`<br>在孤立宿主目录下新建动态 VHDX、初始化 GPT、格式化 ReFS 并挂载至 `<宿主目录>\yugfs.volume`。容量单位 `GB` / `GiB` 均按 `2³⁰ B` 计算（例如 `--size 100GB` 或 `--size 52GiB`）。加 `--auto-mount` 可同步注册 Windows 开机自动挂载任务。 |
+| `volume list` | 普通用户 | `yugfs volume list [--json]`<br>列出所有已登记受管卷（含未挂载与开机自动挂载状态）及本机已挂载的 ReFS 卷。 |
+| `volume info` | 普通用户 | `yugfs volume info <volume-id> [--json]`<br>查看指定受管卷的镜像路径、挂载点、卷 GUID、块克隆能力、虚拟容量、卷内可用空间、宿主分配、宿主剩余空间与开机自动挂载状态。 |
+| `volume mount` | **需管理员** | `yugfs volume mount <volume-id> [--home <登记目录>] [--json]`<br>重启后核验虚拟磁盘与卷身份并恢复目录挂载，绝不重新初始化或格式化。`--home` 用于在跨账户环境（如 `SYSTEM` 开机任务）显式指定受管卷登记目录。 |
+| `volume automount` | `enable` / `disable` **需管理员**；`status` 普通用户可读 | `yugfs volume automount enable\|disable\|status <volume-id> [--json]`<br>通过 Windows Task Scheduler 2.0 COM 管理受管卷开机自动挂载任务（`\YuG-Agents-FS\Mount-<volume-id>`），以 `NT AUTHORITY\SYSTEM` 最高权限开机静默执行 `yugfs.exe volume mount <id> --home <登记目录>`。 |
 
 ---
 

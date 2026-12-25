@@ -46,13 +46,13 @@ yugfs doctor
 
 ### 第一步：准备 ReFS 工作卷（已有 ReFS 盘可跳过）
 
-如果本机还没有 ReFS 卷（如 Dev Drive），由**管理员终端**在宿主 NTFS 目录下创建一个受管工作卷（无需占用盘符，自动挂载到 `<宿主目录>\yugfs.volume`）：
+如果本机还没有 ReFS 卷（如 Dev Drive），由**管理员终端**在宿主 NTFS 目录下创建一个受管工作卷（无需占用盘符，自动挂载到 `<宿主目录>\yugfs.volume`；推荐附加 `--auto-mount` 开启开机自动挂载，省去重启后手动重挂）：
 
 ```powershell
-yugfs volume create D:\YuG-Workspaces --size 100GB
+yugfs volume create D:\YuG-Workspaces --size 100GB --auto-mount
 ```
 
-> 仅 `volume create` 和重启后的 `volume mount` 需要管理员权限。卷挂载后，后续所有日常命令均可在**普通用户终端**运行。
+> 仅 `volume create`、`volume automount enable/disable` 和手动 `volume mount` 需要管理员权限。开启 `--auto-mount` 后，系统重启会自动以 `SYSTEM` 权限恢复挂载，后续所有日常命令均可在**普通用户终端**运行。
 
 将你的主项目放在该 ReFS 卷入口内（例如 `D:\YuG-Workspaces\yugfs.volume\projects\my-app`），因为 Workspace 和 Baseline 要求主仓、基线与所有工作空间位于**同一个 ReFS 卷**。
 

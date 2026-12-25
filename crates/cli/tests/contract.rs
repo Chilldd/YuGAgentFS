@@ -33,9 +33,30 @@ fn six_commands() {
     cli(p, &["doctor", "source", "dst"], 0);
     cli(p, &["volume", "list"], 0);
     cli(p, &["volume", "mount", "deadbeef"], 1);
+    cli(
+        p,
+        &["volume", "mount", "deadbeef", "--home", "missing-reg"],
+        1,
+    );
+    cli(p, &["volume", "mount", "deadbeef", "--bad"], 2);
     cli(p, &["volume", "info", "deadbeef"], 1);
     cli(p, &["volume", "create", "host", "--size", "0GB"], 2);
+    cli(
+        p,
+        &["volume", "create", "host", "--size", "52GB", "--unknown"],
+        2,
+    );
     assert!(!p.join("host").exists());
+    let am_status = cli(p, &["volume", "automount", "status", "deadbeef"], 0);
+    assert_eq!(am_status["command"], "volume automount");
+    assert_eq!(am_status["data"]["enabled"], false);
+    assert_eq!(
+        am_status["data"]["taskPath"],
+        r"\YuG-Agents-FS\Mount-deadbeef"
+    );
+    cli(p, &["volume", "automount", "status", "../escape"], 5);
+    cli(p, &["volume", "automount", "bad", "deadbeef"], 2);
+    cli(p, &["volume", "automount", "enable"], 2);
     cli(p, &["clone", "source", "out", "--threads", "0"], 2);
     cli(p, &["clone", "source", "out"], 4);
     cli(p, &["clone", "source", "SOURCE"], 5);

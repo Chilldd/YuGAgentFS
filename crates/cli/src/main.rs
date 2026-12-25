@@ -16,7 +16,7 @@ fn invalid() -> Error {
     Error::new(
         "INVALID_ARGUMENT",
         "arguments",
-        "用法：yugfs init [--repo 路径] [--root 目录] | workspace create|list|info|remove|recover ... | baseline create|list|info|remove|prune|recover ... | doctor [源 目标] | clone 源 目标 [--mode clone|clone-only|copy|auto] [--threads N] [--dry-run] | volume list|info ID|mount ID|create 路径 --size 52GB。均支持 --json",
+        "用法：yugfs init [--repo 路径] [--root 目录] | workspace create|list|info|remove|recover ... | baseline create|list|info|remove|prune|recover ... | doctor [源 目标] | clone 源 目标 [--mode clone|clone-only|copy|auto] [--threads N] [--dry-run] | volume list|info ID|mount ID [--home 路径]|create 路径 --size 52GB [--auto-mount]|automount enable|disable|status ID。均支持 --json",
     )
 }
 fn cancellation() -> Result<CancelToken> {
@@ -66,16 +66,40 @@ fn execute(args: &[String]) -> Result<Value> {
         }
         [cmd, op] if cmd == "volume" && op == "list" => Ok(json!(volume::list()?)),
         [cmd, op, id] if cmd == "volume" && op == "info" => Ok(json!(volume::info(id)?)),
-        [cmd, op, id] if cmd == "volume" && op == "mount" => Ok(json!(volume::mount(id)?)),
-        [cmd, op, path, flag, size] if cmd == "volume" && op == "create" && flag == "--size" => {
-            let bytes = size
-                .strip_suffix("GiB")
-                .or_else(|| size.strip_suffix("GB"))
-                .and_then(|n| n.parse::<u64>().ok())
-                .and_then(|n| n.checked_mul(1 << 30))
-                .ok_or_else(invalid)?;
-            Ok(json!(volume::create(path, bytes)?))
+        [cmd, op, id, opts @ ..] if cmd == "volume" && op == "mount" => match opts {
+            [] => Ok(json!(volume::mount(id)?)),
+            [flag, home] if flag == "--home" => Ok(json!(volume::mount_in(id, home)?)),
+            _ => Err(invalid()),
+        },
+        [cmd, op, path, opts @ ..] if cmd == "volume" && op == "create" => {
+            let mut size: Option<u64> = None;
+            let mut auto_mount = false;
+            let mut it = opts.iter();
+            while let Some(opt) = it.next() {
+                match opt.as_str() {
+                    "--size" if size.is_none() => {
+                        let raw = it.next().ok_or_else(invalid)?;
+                        let bytes = raw
+                            .strip_suffix("GiB")
+                            .or_else(|| raw.strip_suffix("GB"))
+                            .and_then(|n| n.parse::<u64>().ok())
+                            .and_then(|n| n.checked_mul(1 << 30))
+                            .ok_or_else(invalid)?;
+                        size = Some(bytes);
+                    }
+                    "--auto-mount" if !auto_mount => auto_mount = true,
+                    _ => return Err(invalid()),
+                }
+            }
+            let bytes = size.ok_or_else(invalid)?;
+            Ok(json!(volume::create_with_options(path, bytes, auto_mount)?))
         }
+        [cmd, op, action, id] if cmd == "volume" && op == "automount" => match action.as_str() {
+            "enable" => Ok(json!(volume::enable_auto_mount(id)?)),
+            "disable" => Ok(json!(volume::disable_auto_mount(id)?)),
+            "status" => Ok(json!(volume::auto_mount_status(id)?)),
+            _ => Err(invalid()),
+        },
         [cmd] if cmd == "doctor" => Ok(doctor_summary(&engine)?),
         [cmd, a, b] if cmd == "doctor" => Ok(json!(engine.probe(a, b)?)),
         [cmd, src, dst, opts @ ..] if cmd == "clone" => {
@@ -225,10 +249,16 @@ fn show(cmd: &str, v: &Value) {
             }
             if let Some(vols) = v["managedVolumes"].as_array() {
                 for mv in vols {
+                    let am = match mv["autoMountEnabled"].as_bool() {
+                        Some(true) => "已开启",
+                        Some(false) => "未开启",
+                        None => "未知",
+                    };
                     println!(
-                        "受管卷 {}  已挂载 {}  宿主分配 {} B  宿主剩余 {} B",
+                        "受管卷 {}  已挂载 {}  开机自动挂载 {}  宿主分配 {} B  宿主剩余 {} B",
                         mv["volumeId"].as_str().unwrap_or(""),
                         mv["mounted"],
+                        am,
                         mv["hostAllocatedBytes"],
                         mv["hostFreeBytes"]
                     );
@@ -279,6 +309,32 @@ fn show(cmd: &str, v: &Value) {
                 }
             }
         }
+        "volume automount" => {
+            let enabled = v["enabled"].as_bool().unwrap_or(false);
+            println!(
+                "卷 {}  开机自动挂载 {}  任务 {}",
+                v["volumeId"].as_str().unwrap_or(""),
+                if enabled { "已开启" } else { "未开启" },
+                v["taskPath"].as_str().unwrap_or("")
+            );
+            if enabled {
+                println!(
+                    "触发 {}  账户 {}  状态 {}  可执行文件 {}",
+                    v["trigger"].as_str().unwrap_or("未知"),
+                    v["runAs"].as_str().unwrap_or("未知"),
+                    v["state"].as_str().unwrap_or("未知"),
+                    v["executable"].as_str().unwrap_or("未知")
+                );
+                if let Some(reg) = v["registry"].as_str() {
+                    println!("登记目录 {reg}");
+                }
+                if v["executableExists"] == Value::Bool(false) {
+                    println!(
+                        "提示  任务指向的可执行文件不存在，请以管理员重新执行 yugfs volume automount enable 更新"
+                    );
+                }
+            }
+        }
         "volume list" => {
             if let Some(rows) = v["volumes"].as_array() {
                 for row in rows {
@@ -308,7 +364,17 @@ fn show(cmd: &str, v: &Value) {
                     v["imageLength"],
                     v["hostAllocatedBytes"],
                     v["hostFreeBytes"]
-                )
+                );
+                if let Some(am) = v.get("autoMount").filter(|a| !a.is_null()) {
+                    if am["enabled"] == Value::Bool(true) {
+                        println!(
+                            "开机自动挂载 已开启（任务 {}）",
+                            am["taskPath"].as_str().unwrap_or("")
+                        );
+                    } else {
+                        println!("开机自动挂载 未开启");
+                    }
+                }
             }
         }
     }
@@ -340,9 +406,24 @@ fn doctor_summary(engine: &Engine) -> Result<Value> {
             const BLOAT_MIN_ALLOC_BYTES: u64 = 4 << 30;
             const BLOAT_MIN_DELTA_BYTES: u64 = 2 << 30;
             for v in inv.volumes.into_iter().filter(|v| v.managed) {
+                let am_enabled = v.auto_mount.as_ref().map(|a| a.enabled);
+                let am_exe_exists = v.auto_mount.as_ref().and_then(|a| a.executable_exists);
                 if !v.mounted {
+                    if am_enabled == Some(true) {
+                        warnings.push(format!(
+                            "受管卷 {} 已开启开机自动挂载但当前未挂载，可由管理员执行 yugfs volume mount {} 手动恢复，并运行 yugfs volume automount status {} 检查计划任务状态",
+                            v.volume_id, v.volume_id, v.volume_id
+                        ));
+                    } else {
+                        warnings.push(format!(
+                            "受管卷 {} 当前未挂载，系统重启后请由管理员执行 yugfs volume mount {} 恢复，或执行 yugfs volume automount enable {} 开启开机自动挂载",
+                            v.volume_id, v.volume_id, v.volume_id
+                        ));
+                    }
+                }
+                if am_enabled == Some(true) && am_exe_exists == Some(false) {
                     warnings.push(format!(
-                        "受管卷 {} 当前未挂载，系统重启后请由管理员执行 yugfs volume mount {} 恢复",
+                        "受管卷 {} 的开机自动挂载任务指向的可执行文件已不存在，请由管理员重新执行 yugfs volume automount enable {} 更新",
                         v.volume_id, v.volume_id
                     ));
                 }
@@ -384,6 +465,9 @@ fn doctor_summary(engine: &Engine) -> Result<Value> {
                     "imageLength": v.image_length,
                     "hostAllocatedBytes": v.host_allocated_bytes,
                     "hostFreeBytes": v.host_free_bytes,
+                    "autoMountEnabled": am_enabled,
+                    "autoMountTaskPath": v.auto_mount.as_ref().map(|a| a.task_path.as_str()),
+                    "autoMountExecutableExists": am_exe_exists,
                 }));
             }
             for err in inv.errors {

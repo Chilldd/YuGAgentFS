@@ -1,7 +1,11 @@
 //! 只管理本工具新建并登记的动态 VHDX。挂载路径和镜像身份每次重新验证。
+mod automount;
 mod native;
 mod provider;
 use crate::{storage::platform::*, *};
+pub use automount::{
+    AutoMount, auto_mount_status, disable_auto_mount, enable_auto_mount, enable_auto_mount_with_exe,
+};
 use native::*;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -38,6 +42,7 @@ pub struct Volume {
     pub host_free_bytes: Option<u64>,
     pub virtual_disk_id: Option<String>,
     pub volume_guid: String,
+    pub auto_mount: Option<AutoMount>,
 }
 pub fn is_admin() -> bool {
     native::admin().is_ok()
@@ -80,8 +85,11 @@ fn record_name(id: &str) -> Result<String> {
     Ok(format!("{id}.json"))
 }
 fn read_record(id: &str) -> Result<Record> {
+    read_record_in(id, &registry()?)
+}
+fn read_record_in(id: &str, reg: &Path) -> Result<Record> {
     let name = record_name(id)?;
-    let parent = Chain::plain(&registry()?)?;
+    let parent = Chain::plain(reg)?;
     let f = child(parent.last(), &name, None, true)?;
     reject_link(&f)?;
     let rec: Record = serde_json::from_reader(f).map_err(|_| unsafe_path("登记记录损坏"))?;
@@ -213,6 +221,7 @@ impl Record {
             host_free_bytes: capabilities(host.last())?.free_bytes,
             virtual_disk_id: Some(self.virtual_disk_id.clone()),
             volume_guid: self.volume_guid.clone(),
+            auto_mount: automount::status_optional(&self.volume_id),
         })
     }
 }
@@ -231,6 +240,7 @@ fn existing(c: Capabilities) -> Result<Volume> {
         host_allocated_bytes: None,
         host_free_bytes: None,
         virtual_disk_id: None,
+        auto_mount: None,
     })
 }
 pub fn list() -> Result<Inventory> {
@@ -272,6 +282,9 @@ pub fn info(id: &str) -> Result<Volume> {
     read_record(id)?.info()
 }
 pub fn create(root: impl AsRef<Path>, size: u64) -> Result<Volume> {
+    create_with_options(root, size, false)
+}
+pub fn create_with_options(root: impl AsRef<Path>, size: u64, auto_mount: bool) -> Result<Volume> {
     let root = local(root.as_ref())?;
     let mut stage = "preflight";
     let key = operation_id();
@@ -293,7 +306,8 @@ pub fn create(root: impl AsRef<Path>, size: u64) -> Result<Volume> {
             return Err(unsafe_path("需要可用空间至少 1 GiB 的 NTFS 宿主"));
         }
         absent(host.last(), "storage.vhdx")?;
-        let reg = ensure_dir(&registry()?)?;
+        let reg_path = registry()?;
+        let reg = ensure_dir(&reg_path)?;
         absent(reg.last(), &record_name(&key)?)?;
         let dir = ensure_dir(&path)?;
         empty(&path)?;
@@ -333,6 +347,12 @@ pub fn create(root: impl AsRef<Path>, size: u64) -> Result<Volume> {
         stage = "register";
         write_record(reg.last(), &rec)?;
         completed.push("register");
+        if auto_mount {
+            stage = "automount";
+            let exe = std::env::current_exe()?;
+            automount::register_for_record(&rec, &reg_path, &exe)?;
+            completed.push("automount");
+        }
         stage = "reopen";
         rec.info()
     })();
@@ -342,7 +362,11 @@ pub fn create(root: impl AsRef<Path>, size: u64) -> Result<Volume> {
  })
 }
 pub fn mount(id: &str) -> Result<Volume> {
-    let rec = read_record(id)?;
+    mount_in(id, registry()?)
+}
+pub fn mount_in(id: &str, home: impl AsRef<Path>) -> Result<Volume> {
+    let reg_path = local(home.as_ref())?;
+    let rec = read_record_in(id, &reg_path)?;
     let mut completed = vec![];
     let mut stage = "preflight";
     let result = (|| -> Result<Volume> {

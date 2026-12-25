@@ -85,6 +85,17 @@ fn restricted_token_allows_daily_clone_and_list_while_denying_mount() {
         assert_eq!(fs::read(&dst).unwrap(), b"non-admin-daily-copy");
         let inv = volume::list().unwrap();
         assert!(inv.volumes.iter().all(|v| !v.volume_id.is_empty()));
+
+        let am_enable_err = volume::enable_auto_mount("deadbeef").unwrap_err();
+        assert_eq!(am_enable_err.code, "ACCESS_DENIED");
+        assert_eq!(am_enable_err.stage, "preflight");
+
+        let am_disable_err = volume::disable_auto_mount("deadbeef").unwrap_err();
+        assert_eq!(am_disable_err.code, "ACCESS_DENIED");
+        assert_eq!(am_disable_err.stage, "preflight");
+
+        let am_status = volume::auto_mount_status("deadbeef").unwrap();
+        assert!(!am_status.enabled);
     });
 }
 

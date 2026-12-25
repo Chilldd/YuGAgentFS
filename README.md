@@ -13,9 +13,9 @@
 - **极速派生与物理块共享**：基于 Win32 `FSCTL_DUPLICATE_EXTENTS_TO_FILE` 按实测簇大小块克隆构建缓存，写入、删除与 `cargo clean` 完全隔离。
 - **不可变 Baseline 并发分发**：从已停写来源发布只读基线，支持多 Agent 并发持读锁派生独立工作空间，自动校验树签名与 `BuildFacts` 兼容性。
 - **多技术栈智能识别**：零副作用扫描 Rust、NSH、Node/npm、pnpm、.NET 及常见 P2 技术栈；自动对受控 Cargo / NSH `target` 内的闭环多硬链接执行 CoW 拆分。
-- **Windows 原生受管工作卷**：Rust 直调 Win32 + WMI 创建动态 VHDX、格式化 ReFS 并目录挂载（无需独立盘符）；仅建卷与重启重挂需管理员，日常操作普通用户可用。
+- **Windows 原生受管工作卷**：Rust 直调 Win32 + WMI 创建动态 VHDX、格式化 ReFS 并目录挂载（无需独立盘符）；支持 `--auto-mount` / `volume automount` 原生注册 Windows 开机自动挂载任务，日常操作普通用户可用。
 - **严格安全边界与可恢复性**：逐级句柄锚定防换链，硬拒绝 `.git`/`.env*`/敏感路径与目录嵌套；支持 `--dry-run`、`Ctrl+C`/`Ctrl+Break` 取消、`workspace/baseline recover` 安全清理。
-- **可编程 CLI + Rust Library**：18 个子命令全部支持版本化 `--json` 输出与稳定退出码；`yugfs-core` 提供同步 Rust API 供上层工具直接集成。
+- **可编程 CLI + Rust Library**：19 个子命令全部支持版本化 `--json` 输出与稳定退出码；`yugfs-core` 提供同步 Rust API 供上层工具直接集成。
 
 ---
 
@@ -47,10 +47,11 @@ cargo build --release --locked
 ### 2. 准备受管 ReFS 工作卷（已有 ReFS 盘可跳过）
 
 ```powershell
-# 管理员终端执行一次：创建动态 VHDX 并挂载到 D:\YuG-Workspaces\yugfs.volume
-yugfs volume create D:\YuG-Workspaces --size 100GB
+# 管理员终端执行一次：创建动态 VHDX 并挂载到 D:\YuG-Workspaces\yugfs.volume（加 --auto-mount 可同步开启开机自动挂载）
+yugfs volume create D:\YuG-Workspaces --size 100GB --auto-mount
 
-# 系统重启后由管理员恢复挂载（核验身份后重挂，绝不重新格式化）
+# 为已有受管卷管理开机自动挂载，或重启后手动恢复挂载（核验身份后重挂，绝不重新格式化）
+yugfs volume automount enable <volume-id>
 yugfs volume mount <volume-id>
 ```
 
