@@ -1292,6 +1292,7 @@ fn run_apply(engine: &Engine, o: &BaselineApplyOptions, run: bool) -> Result<Bas
 
     let rec_key = apply_record_key(&wt_id);
     let records_path = mgmt.root.join("apply-records");
+    super::preflight_volume_capacity(&wt_path, &transfers, !run, &mut warnings)?;
 
     // 预览阶段也检查幂等状态或已有冲突，避免 --dry-run 通过但实跑才报冲突
     if !run {

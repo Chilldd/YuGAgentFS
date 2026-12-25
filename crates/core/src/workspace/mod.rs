@@ -127,6 +127,28 @@ fn overlaps(a: &Path, b: &Path) -> bool {
     let b = b.to_string_lossy().replace('/', "\\").to_lowercase();
     Path::new(&a).starts_with(&b) || Path::new(&b).starts_with(&a)
 }
+fn preflight_volume_capacity(
+    path: &Path,
+    transfers: &[Transfer],
+    dry_run: bool,
+    warnings: &mut Vec<String>,
+) -> Result<()> {
+    let required_bytes = transfers
+        .iter()
+        .map(|t| t.plan.planned.written_bytes)
+        .fold(0u64, u64::saturating_add);
+    let report = if dry_run {
+        volume::check_volume_capacity(path, required_bytes)?
+    } else {
+        volume::enforce_volume_capacity(path, required_bytes)?
+    };
+    for w in report.warnings {
+        if !warnings.contains(&w) {
+            warnings.push(w);
+        }
+    }
+    Ok(())
+}
 fn volume_of(p: &Path) -> Result<String> {
     let cap = capabilities(Chain::open(p)?.last())?;
     if !cap.can_clone() {
@@ -555,6 +577,7 @@ impl Engine {
         }
         let cache_source = profiles::plan(self, &repo, o, &mut ws)?;
         o.cancel.check()?;
+        preflight_volume_capacity(&repo.main, &ws.transfers, !run, &mut ws.warnings)?;
         if !run {
             return Ok(ws);
         }

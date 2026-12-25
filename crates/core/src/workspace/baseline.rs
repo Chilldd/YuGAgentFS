@@ -1488,6 +1488,7 @@ pub(super) fn create_baseline_with_layout(
     };
 
     o.cancel.check()?;
+    preflight_volume_capacity(&repo.main, &bl.transfers, o.dry_run, &mut bl.warnings)?;
     if o.dry_run {
         return Ok(bl);
     }
