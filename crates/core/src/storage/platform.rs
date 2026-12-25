@@ -112,6 +112,72 @@ pub fn child(parent: &File, s: &str, create_dir: Option<bool>, read: bool) -> Re
 pub fn reopen_owned(parent: &File, s: &str) -> Result<File> {
     open_relative(parent, s, None, false, true)
 }
+pub(crate) fn open_lock_file(parent: &File, s: &str, writable: bool) -> Result<File> {
+    name(s)?;
+    let mut buf: Vec<_> = s.encode_utf16().collect();
+    let len = u16::try_from(buf.len() * 2).map_err(|_| unsafe_path("名称过长"))?;
+    let mut us = UNICODE_STRING {
+        Length: len,
+        MaximumLength: len,
+        Buffer: PWSTR(buf.as_mut_ptr()),
+    };
+    let oa = OBJECT_ATTRIBUTES {
+        Length: size_of::<OBJECT_ATTRIBUTES>() as _,
+        RootDirectory: handle(parent),
+        ObjectName: &mut us,
+        Attributes: OBJECT_ATTRIBUTE_FLAGS(0x40),
+        ..Default::default()
+    };
+    let mut h = HANDLE::default();
+    let opts = nt::FILE_OPEN_REPARSE_POINT
+        | nt::FILE_SYNCHRONOUS_IO_NONALERT
+        | nt::FILE_NON_DIRECTORY_FILE;
+    let access = if writable {
+        FILE_READ_ATTRIBUTES | FILE_READ_DATA | FILE_WRITE_DATA | DELETE | SYNCHRONIZE
+    } else {
+        FILE_READ_ATTRIBUTES | FILE_READ_DATA | SYNCHRONIZE
+    };
+    let disposition = if writable {
+        nt::FILE_OPEN_IF
+    } else {
+        nt::FILE_OPEN
+    };
+    let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    let file = unsafe {
+        let status = nt::NtCreateFile(
+            &mut h,
+            access,
+            &oa,
+            &mut IO_STATUS_BLOCK::default(),
+            None,
+            FILE_ATTRIBUTE_NORMAL,
+            share,
+            disposition,
+            opts,
+            None,
+            0,
+        );
+        if status.is_err() {
+            return Err(io::Error::from_raw_os_error(RtlNtStatusToDosError(status) as i32).into());
+        }
+        File::from_raw_handle(h.0)
+    };
+    reject_link(&file)?;
+    Ok(file)
+}
+pub(crate) fn try_lock_file(f: &File, exclusive: bool) -> Result<bool> {
+    use windows::Win32::System::IO::OVERLAPPED;
+    let mut flags = LOCKFILE_FAIL_IMMEDIATELY;
+    if exclusive {
+        flags |= LOCKFILE_EXCLUSIVE_LOCK;
+    }
+    let mut ov = OVERLAPPED::default();
+    match unsafe { LockFileEx(handle(f), flags, Some(0), 1, 0, &mut ov) } {
+        Ok(()) => Ok(true),
+        Err(e) if e.code() == ERROR_LOCK_VIOLATION.to_hresult() => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
 fn open_relative(
     parent: &File,
     s: &str,
@@ -342,21 +408,7 @@ fn inherited_acl(f: &File) -> Result<()> {
         check
     }
 }
-pub(super) fn inspect(f: &File) -> Result<super::Meta> {
-    let b = basic(f)?;
-    reject_link(f)?;
-    let st: FILE_STANDARD_INFO = info(f, FileStandardInfo)?;
-    let dir = st.Directory;
-    if !dir && st.NumberOfLinks != 1 {
-        return Err(unsupported("不支持多硬链接"));
-    }
-    if b.FileAttributes & !(0x01 | 0x02 | 0x04 | 0x10 | 0x20 | 0x80 | 0x2000) != 0 {
-        return Err(unsupported(&format!(
-            "不支持的属性 0x{:x}，包括稀疏、压缩、加密或完整性设置",
-            b.FileAttributes
-        )));
-    }
-    inherited_acl(f)?;
+fn check_no_extra_streams(f: &File, dir: bool) -> Result<()> {
     let mut buf = [0u64; 128];
     let streams = unsafe {
         GetFileInformationByHandleEx(
@@ -391,6 +443,32 @@ pub(super) fn inspect(f: &File) -> Result<super::Meta> {
         }
         Err(e) => return Err(e.into()),
     }
+    Ok(())
+}
+pub(super) fn inspect(f: &File) -> Result<super::Meta> {
+    let b = basic(f)?;
+    reject_link(f)?;
+    let st: FILE_STANDARD_INFO = info(f, FileStandardInfo)?;
+    let dir = st.Directory;
+    if !dir && st.NumberOfLinks != 1 {
+        return Err(unsupported("不支持多硬链接"));
+    }
+    let allowed = 0x01
+        | 0x02
+        | 0x04
+        | 0x10
+        | 0x20
+        | 0x80
+        | 0x2000
+        | if dir { 0 } else { FILE_ATTRIBUTE_SPARSE_FILE.0 };
+    if b.FileAttributes & !allowed != 0 {
+        return Err(unsupported(&format!(
+            "不支持的属性 0x{:x}，包括压缩、加密或完整性设置",
+            b.FileAttributes
+        )));
+    }
+    inherited_acl(f)?;
+    check_no_extra_streams(f, dir)?;
     Ok(super::Meta {
         id: id(f)?,
         dir,
@@ -401,6 +479,30 @@ pub(super) fn inspect(f: &File) -> Result<super::Meta> {
                 .try_into()
                 .map_err(|_| unsafe_path("长度异常"))?
         },
+        attrs: b.FileAttributes,
+        mtime: b.LastWriteTime,
+        change: b.ChangeTime,
+    })
+}
+pub(super) fn inspect_junction(f: &File) -> Result<super::Meta> {
+    let b = basic(f)?;
+    let st: FILE_STANDARD_INFO = info(f, FileStandardInfo)?;
+    if b.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0 || !st.Directory {
+        return Err(unsupported("不支持非目录重解析点"));
+    }
+    let allowed = 0x01 | 0x02 | 0x04 | 0x10 | 0x20 | 0x80 | 0x2000 | FILE_ATTRIBUTE_REPARSE_POINT.0;
+    if b.FileAttributes & !allowed != 0 {
+        return Err(unsupported(&format!(
+            "不支持的属性 0x{:x}，包括压缩、加密或完整性设置",
+            b.FileAttributes
+        )));
+    }
+    inherited_acl(f)?;
+    check_no_extra_streams(f, true)?;
+    Ok(super::Meta {
+        id: id(f)?,
+        dir: true,
+        len: 0,
         attrs: b.FileAttributes,
         mtime: b.LastWriteTime,
         change: b.ChangeTime,
@@ -550,7 +652,10 @@ fn rename_relative(f: &File, parent: &File, n: &str, overwrite: bool) -> Result<
     Ok(())
 }
 pub(super) fn finish(f: &File, m: &super::Meta) -> Result<()> {
-    let attrs = m.attrs & !FILE_ATTRIBUTE_DIRECTORY.0;
+    let attrs = m.attrs
+        & !(FILE_ATTRIBUTE_DIRECTORY.0
+            | FILE_ATTRIBUTE_SPARSE_FILE.0
+            | FILE_ATTRIBUTE_REPARSE_POINT.0);
     let data = FILE_BASIC_INFO {
         LastWriteTime: m.mtime,
         FileAttributes: if attrs == 0 {
@@ -582,6 +687,8 @@ pub(super) fn finish(f: &File, m: &super::Meta) -> Result<()> {
     Ok(())
 }
 use windows::Win32::System::{IO::DeviceIoControl, Ioctl::*};
+const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
+const MAXIMUM_REPARSE_DATA_BUFFER_SIZE: usize = 16 * 1024;
 fn control<T>(f: &File, op: u32, v: &T) -> Result<()> {
     unsafe {
         DeviceIoControl(
@@ -604,6 +711,221 @@ pub fn sparse(f: &File, enable: bool) -> Result<()> {
         &FILE_SET_SPARSE_BUFFER { SetSparse: enable },
     )
 }
+pub fn query_allocated_ranges(f: &File, len: u64) -> Result<Vec<(u64, u64)>> {
+    query_allocated_ranges_with_cap(f, len, 64)
+}
+fn query_allocated_ranges_with_cap(
+    f: &File,
+    len: u64,
+    batch_size: usize,
+) -> Result<Vec<(u64, u64)>> {
+    if len == 0 {
+        return Ok(Vec::new());
+    }
+    i64::try_from(len).map_err(|_| unsafe_path("长度异常"))?;
+    let mut out = vec![FILE_ALLOCATED_RANGE_BUFFER::default(); batch_size.max(1)];
+    let mut ranges = Vec::new();
+    let mut start = 0u64;
+    while start < len {
+        let query = FILE_ALLOCATED_RANGE_BUFFER {
+            FileOffset: start as i64,
+            Length: (len - start) as i64,
+        };
+        let mut returned = 0u32;
+        let res = unsafe {
+            DeviceIoControl(
+                handle(f),
+                FSCTL_QUERY_ALLOCATED_RANGES,
+                Some((&query as *const FILE_ALLOCATED_RANGE_BUFFER).cast()),
+                size_of::<FILE_ALLOCATED_RANGE_BUFFER>() as _,
+                Some(out.as_mut_ptr().cast()),
+                (out.len() * size_of::<FILE_ALLOCATED_RANGE_BUFFER>()) as _,
+                Some(&mut returned),
+                None,
+            )
+        };
+        let more = match res {
+            Ok(()) => false,
+            Err(e) if e.code() == ERROR_MORE_DATA.to_hresult() => true,
+            Err(e) => return Err(e.into()),
+        };
+        let count = (returned as usize) / size_of::<FILE_ALLOCATED_RANGE_BUFFER>();
+        if count == 0 {
+            if more {
+                return Err(Error::new("IO_ERROR", "transfer", "稀疏区间查询未前进"));
+            }
+            break;
+        }
+        for r in &out[..count] {
+            let off = u64::try_from(r.FileOffset).map_err(|_| unsafe_path("稀疏区间偏移异常"))?;
+            let rlen = u64::try_from(r.Length).map_err(|_| unsafe_path("稀疏区间长度异常"))?;
+            if rlen == 0 {
+                continue;
+            }
+            let end = off
+                .checked_add(rlen)
+                .ok_or_else(|| unsafe_path("稀疏区间溢出"))?
+                .min(len);
+            if end > off {
+                ranges.push((off, end - off));
+            }
+        }
+        if !more {
+            break;
+        }
+        let last = &out[count - 1];
+        let next = u64::try_from(last.FileOffset)
+            .ok()
+            .and_then(|o| {
+                u64::try_from(last.Length)
+                    .ok()
+                    .and_then(|l| o.checked_add(l))
+            })
+            .ok_or_else(|| unsafe_path("稀疏区间溢出"))?;
+        if next <= start {
+            return Err(Error::new("IO_ERROR", "transfer", "稀疏区间查询未前进"));
+        }
+        start = next;
+    }
+    Ok(ranges)
+}
+pub(crate) fn clean_local_path_str(p: &Path) -> Result<String> {
+    let raw = p
+        .to_str()
+        .ok_or_else(|| unsafe_path("路径编码无效"))?
+        .replace('/', "\\");
+    let stripped = raw
+        .strip_prefix(r"\\?\")
+        .or_else(|| raw.strip_prefix(r"\??\"))
+        .unwrap_or(&raw);
+    let trimmed = if stripped.len() > 3 {
+        stripped.trim_end_matches('\\')
+    } else {
+        stripped
+    };
+    let bytes = trimmed.as_bytes();
+    if bytes.len() < 3 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' || bytes[2] != b'\\' {
+        return Err(unsafe_path("仅支持本地驱动器路径").at(p));
+    }
+    Ok(trimmed.to_owned())
+}
+fn parse_mount_point_reparse_buffer(buf: &[u8]) -> Result<PathBuf> {
+    if buf.len() < 8 {
+        return Err(unsafe_path("重解析数据不完整"));
+    }
+    let tag = u32::from_le_bytes(buf[0..4].try_into().unwrap());
+    let data_len = u16::from_le_bytes(buf[4..6].try_into().unwrap()) as usize;
+    if tag != IO_REPARSE_TAG_MOUNT_POINT {
+        return Err(unsupported("不支持符号链接或未知重解析点"));
+    }
+    if data_len < 8 || 8 + data_len > buf.len() {
+        return Err(unsafe_path("重解析数据长度无效"));
+    }
+    let sub_off = u16::from_le_bytes(buf[8..10].try_into().unwrap()) as usize;
+    let sub_len = u16::from_le_bytes(buf[10..12].try_into().unwrap()) as usize;
+    let path_buf = &buf[16..8 + data_len];
+    if !sub_off.is_multiple_of(2)
+        || !sub_len.is_multiple_of(2)
+        || sub_len == 0
+        || sub_off + sub_len > path_buf.len()
+    {
+        return Err(unsafe_path("重解析目标偏移或长度无效"));
+    }
+    let wide: Vec<u16> = path_buf[sub_off..sub_off + sub_len]
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .collect();
+    let raw = String::from_utf16(&wide).map_err(|_| unsafe_path("重解析目标编码无效"))?;
+    let stripped = raw
+        .strip_prefix(r"\??\")
+        .ok_or_else(|| unsafe_path("重解析目标缺少本地前缀"))?;
+    if stripped
+        .as_bytes()
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"Volume{"))
+    {
+        return Err(unsafe_path("不支持卷挂载点"));
+    }
+    let clean = clean_local_path_str(Path::new(stripped))?;
+    Ok(PathBuf::from(clean))
+}
+pub fn read_junction_target(f: &File) -> Result<Option<PathBuf>> {
+    let b = basic(f)?;
+    if b.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0 {
+        return Ok(None);
+    }
+    if b.FileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 == 0 {
+        return Err(unsupported("不支持非目录重解析点"));
+    }
+    let mut buf = vec![0u64; MAXIMUM_REPARSE_DATA_BUFFER_SIZE / 8];
+    let mut returned = 0u32;
+    unsafe {
+        DeviceIoControl(
+            handle(f),
+            FSCTL_GET_REPARSE_POINT,
+            None,
+            0,
+            Some(buf.as_mut_ptr().cast()),
+            MAXIMUM_REPARSE_DATA_BUFFER_SIZE as _,
+            Some(&mut returned),
+            None,
+        )?;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), returned as usize) };
+    parse_mount_point_reparse_buffer(bytes).map(Some)
+}
+pub fn create_junction(parent: &File, s: &str, target: &Path) -> Result<File> {
+    let clean = clean_local_path_str(target)?;
+    let sub = format!(r"\??\{clean}");
+    let sub_u16: Vec<u16> = sub.encode_utf16().collect();
+    let print_u16: Vec<u16> = clean.encode_utf16().collect();
+    let sub_bytes = u16::try_from(sub_u16.len() * 2).map_err(|_| unsafe_path("目标路径过长"))?;
+    let print_bytes =
+        u16::try_from(print_u16.len() * 2).map_err(|_| unsafe_path("目标路径过长"))?;
+    let print_off = sub_bytes
+        .checked_add(2)
+        .ok_or_else(|| unsafe_path("目标路径过长"))?;
+    let path_bytes = usize::from(sub_bytes) + 2 + usize::from(print_bytes) + 2;
+    let data_len = u16::try_from(8 + path_bytes).map_err(|_| unsafe_path("目标路径过长"))?;
+    let total_bytes = 8 + usize::from(data_len);
+    if total_bytes > MAXIMUM_REPARSE_DATA_BUFFER_SIZE {
+        return Err(unsafe_path("重解析数据超出系统上限"));
+    }
+    let mut buf = Vec::with_capacity(total_bytes);
+    buf.extend_from_slice(&IO_REPARSE_TAG_MOUNT_POINT.to_le_bytes());
+    buf.extend_from_slice(&data_len.to_le_bytes());
+    buf.extend_from_slice(&0u16.to_le_bytes());
+    buf.extend_from_slice(&0u16.to_le_bytes());
+    buf.extend_from_slice(&sub_bytes.to_le_bytes());
+    buf.extend_from_slice(&print_off.to_le_bytes());
+    buf.extend_from_slice(&print_bytes.to_le_bytes());
+    for u in sub_u16 {
+        buf.extend_from_slice(&u.to_le_bytes());
+    }
+    buf.extend_from_slice(&0u16.to_le_bytes());
+    for u in print_u16 {
+        buf.extend_from_slice(&u.to_le_bytes());
+    }
+    buf.extend_from_slice(&0u16.to_le_bytes());
+    let dir = child(parent, s, Some(true), false)?;
+    let set = unsafe {
+        DeviceIoControl(
+            handle(&dir),
+            FSCTL_SET_REPARSE_POINT,
+            Some(buf.as_ptr().cast()),
+            buf.len() as _,
+            None,
+            0,
+            Some(&mut 0),
+            None,
+        )
+    };
+    if let Err(e) = set {
+        let _ = remove(&dir);
+        return Err(e.into());
+    }
+    Ok(dir)
+}
 pub fn duplicate(src: &File, dst: &File, offset: u64, len: u64) -> Result<()> {
     let v = DUPLICATE_EXTENTS_DATA {
         FileHandle: handle(src),
@@ -615,4 +937,114 @@ pub fn duplicate(src: &File, dst: &File, offset: u64, len: u64) -> Result<()> {
         e.code = "CLONE_FAILED";
         e
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Seek, SeekFrom, Write};
+
+    #[test]
+    fn sparse_query_ranges_and_pagination() {
+        let tmp = tempfile::tempdir().unwrap();
+        let empty = tmp.path().join("empty");
+        let f = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&empty)
+            .unwrap();
+        sparse(&f, true).unwrap();
+        assert!(query_allocated_ranges(&f, 0).unwrap().is_empty());
+
+        let path = tmp.path().join("multi");
+        let mut f = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        sparse(&f, true).unwrap();
+        // 使用 256 KiB 间隔确保 NTFS 保留多个独立空洞与分配区间。
+        let offsets = [256 * 1024u64, 768 * 1024, 1280 * 1024, 1792 * 1024];
+        for off in offsets {
+            f.seek(SeekFrom::Start(off)).unwrap();
+            f.write_all(&[0x5Au8; 4096]).unwrap();
+        }
+        let total_len = 2 * 1024 * 1024 + 137;
+        f.set_len(total_len).unwrap();
+        let all = query_allocated_ranges(&f, total_len).unwrap();
+        assert!(all.len() >= 2, "应存在多个独立分配区间: {all:?}");
+        // 容量为 1 时强制触发 ERROR_MORE_DATA 分页。
+        let paged = query_allocated_ranges_with_cap(&f, total_len, 1).unwrap();
+        assert_eq!(all, paged);
+    }
+
+    #[test]
+    fn junction_roundtrip_and_reparse_tag_rejection() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("real_target");
+        std::fs::create_dir(&target).unwrap();
+        let parent = Chain::open(tmp.path()).unwrap();
+        let j = create_junction(parent.last(), "junc", &target).unwrap();
+        let read = read_junction_target(&j).unwrap().unwrap();
+        assert!(
+            clean_local_path_str(&read)
+                .unwrap()
+                .eq_ignore_ascii_case(&clean_local_path_str(&target).unwrap())
+        );
+        remove(&j).unwrap();
+        drop(j);
+        assert!(target.exists());
+
+        // 验证包含中文字符（第 7 字节位于多字节 UTF-8 字符内部）的目标路径不会触发切片 panic。
+        let cn_target = tmp.path().join("中文项目").join("子目录");
+        std::fs::create_dir_all(&cn_target).unwrap();
+        let cn_link = create_junction(parent.last(), "cn_junc", &cn_target).unwrap();
+        let cn_read = read_junction_target(&cn_link).unwrap().unwrap();
+        assert!(
+            clean_local_path_str(&cn_read)
+                .unwrap()
+                .eq_ignore_ascii_case(&clean_local_path_str(&cn_target).unwrap())
+        );
+        remove(&cn_link).unwrap();
+        drop(cn_link);
+        assert!(cn_target.is_dir());
+
+        // 构造 IO_REPARSE_TAG_SYMLINK (0xA000000C) 缓冲区，验证一律返回 UNSUPPORTED_FILE。
+        let mut symlink_buf = Vec::new();
+        symlink_buf.extend_from_slice(&0xA000_000Cu32.to_le_bytes());
+        symlink_buf.extend_from_slice(&12u16.to_le_bytes());
+        symlink_buf.extend_from_slice(&0u16.to_le_bytes());
+        symlink_buf.extend_from_slice(&[0u8; 12]);
+        assert_eq!(
+            parse_mount_point_reparse_buffer(&symlink_buf)
+                .unwrap_err()
+                .code,
+            "UNSUPPORTED_FILE"
+        );
+
+        // 构造卷挂载点缓冲区 (\??\Volume{...}\) 验证返回 PATH_UNSAFE。
+        let vol: Vec<u16> = r"\??\Volume{00000000-0000-0000-0000-000000000001}\"
+            .encode_utf16()
+            .collect();
+        let sub_bytes = (vol.len() * 2) as u16;
+        let data_len = 8 + sub_bytes + 4;
+        let mut vol_buf = Vec::new();
+        vol_buf.extend_from_slice(&IO_REPARSE_TAG_MOUNT_POINT.to_le_bytes());
+        vol_buf.extend_from_slice(&data_len.to_le_bytes());
+        vol_buf.extend_from_slice(&0u16.to_le_bytes());
+        vol_buf.extend_from_slice(&0u16.to_le_bytes());
+        vol_buf.extend_from_slice(&sub_bytes.to_le_bytes());
+        vol_buf.extend_from_slice(&(sub_bytes + 2).to_le_bytes());
+        vol_buf.extend_from_slice(&0u16.to_le_bytes());
+        for u in vol {
+            vol_buf.extend_from_slice(&u.to_le_bytes());
+        }
+        vol_buf.extend_from_slice(&[0u8; 4]);
+        assert_eq!(
+            parse_mount_point_reparse_buffer(&vol_buf).unwrap_err().code,
+            "PATH_UNSAFE"
+        );
+    }
 }

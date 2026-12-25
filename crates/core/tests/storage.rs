@@ -361,23 +361,22 @@ fn readonly_empty_and_worker_failure() {
     )
 }
 #[test]
-fn junction_and_sparse() {
-    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+fn sparse_files_end_to_end() {
+    use sha2::{Digest, Sha256};
+    use std::{
+        io::{Read, Seek, SeekFrom, Write},
+        os::windows::{fs::MetadataExt, io::AsRawHandle},
+    };
     use windows::Win32::{
-        Foundation::HANDLE,
+        Foundation::{ERROR_MORE_DATA, HANDLE},
+        Storage::FileSystem::FILE_ATTRIBUTE_SPARSE_FILE,
         System::{
             IO::DeviceIoControl,
-            Ioctl::{FSCTL_SET_REPARSE_POINT, FSCTL_SET_SPARSE},
+            Ioctl::{FILE_ALLOCATED_RANGE_BUFFER, FSCTL_QUERY_ALLOCATED_RANGES, FSCTL_SET_SPARSE},
         },
     };
-    let t = tempfile::tempdir().unwrap();
-    let s = t.path().join("s");
-    let d = t.path().join("d");
-    let e = Engine::new();
-    fs::create_dir(&s).unwrap();
-    let file = s.join("sparse");
-    let f = fs::File::create_new(&file).unwrap();
-    unsafe {
+
+    let set_sparse = |f: &fs::File| unsafe {
         DeviceIoControl(
             HANDLE(f.as_raw_handle()),
             FSCTL_SET_SPARSE,
@@ -388,17 +387,207 @@ fn junction_and_sparse() {
             Some(&mut 0),
             None,
         )
-        .unwrap()
-    }
+        .unwrap();
+    };
+    let allocated_ranges = |path: &std::path::Path| -> Vec<(u64, u64)> {
+        let f = fs::File::open(path).unwrap();
+        let len = f.metadata().unwrap().len();
+        if len == 0 {
+            return Vec::new();
+        }
+        let mut out = vec![FILE_ALLOCATED_RANGE_BUFFER::default(); 64];
+        let mut ranges = Vec::new();
+        let mut start = 0u64;
+        while start < len {
+            let q = FILE_ALLOCATED_RANGE_BUFFER {
+                FileOffset: start as i64,
+                Length: (len - start) as i64,
+            };
+            let mut returned = 0u32;
+            let res = unsafe {
+                DeviceIoControl(
+                    HANDLE(f.as_raw_handle()),
+                    FSCTL_QUERY_ALLOCATED_RANGES,
+                    Some((&q as *const FILE_ALLOCATED_RANGE_BUFFER).cast()),
+                    size_of::<FILE_ALLOCATED_RANGE_BUFFER>() as _,
+                    Some(out.as_mut_ptr().cast()),
+                    (out.len() * size_of::<FILE_ALLOCATED_RANGE_BUFFER>()) as _,
+                    Some(&mut returned),
+                    None,
+                )
+            };
+            let more = match res {
+                Ok(()) => false,
+                Err(e) if e.code() == ERROR_MORE_DATA.to_hresult() => true,
+                Err(e) => panic!("query allocated ranges failed: {e:?}"),
+            };
+            let count = (returned as usize) / size_of::<FILE_ALLOCATED_RANGE_BUFFER>();
+            for r in &out[..count] {
+                ranges.push((r.FileOffset as u64, r.Length as u64));
+            }
+            if !more || count == 0 {
+                break;
+            }
+            let last = &out[count - 1];
+            start = (last.FileOffset + last.Length) as u64;
+        }
+        ranges
+    };
+    let sha256 = |path: &std::path::Path| -> [u8; 32] {
+        let mut f = fs::File::open(path).unwrap();
+        let mut h = Sha256::new();
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            let n = f.read(&mut buf).unwrap();
+            if n == 0 {
+                break;
+            }
+            h.update(&buf[..n]);
+        }
+        h.finalize().into()
+    };
+
+    let t = tempfile::tempdir().unwrap();
+    let s = t.path().join("src");
+    let d = t.path().join("dst");
+    fs::create_dir(&s).unwrap();
+
+    // 1) 0 字节稀疏文件
+    let empty = s.join("empty.bin");
+    let f = fs::File::create_new(&empty).unwrap();
+    set_sparse(&f);
     drop(f);
+
+    // 2) 簇对齐稀疏文件：空洞 + 数据 + 空洞 + 数据 + 空洞（2 MiB）
+    let aligned = s.join("aligned.bin");
+    let mut f = fs::File::create_new(&aligned).unwrap();
+    set_sparse(&f);
+    f.seek(SeekFrom::Start(256 * 1024)).unwrap();
+    f.write_all(&[0x11u8; 8192]).unwrap();
+    f.seek(SeekFrom::Start(1024 * 1024)).unwrap();
+    f.write_all(&[0x22u8; 4096]).unwrap();
+    f.set_len(2 * 1024 * 1024).unwrap();
+    drop(f);
+
+    // 3) 非对齐稀疏文件（尾部有数据）：空洞 + 数据 + 非对齐尾部数据
+    let unaligned_tail_data = s.join("unaligned_data.bin");
+    let mut f = fs::File::create_new(&unaligned_tail_data).unwrap();
+    set_sparse(&f);
+    f.seek(SeekFrom::Start(512 * 1024)).unwrap();
+    f.write_all(&[0x33u8; 4096]).unwrap();
+    let tail_off = 1024 * 1024 + 17;
+    f.seek(SeekFrom::Start(tail_off)).unwrap();
+    f.write_all(&[0x44u8; 300]).unwrap();
+    drop(f);
+
+    // 4) 非对齐稀疏文件（尾部为空洞）：数据 + 尾部空洞，且清除 ARCHIVE 位测试纯稀疏属性还原
+    let unaligned_tail_hole = s.join("unaligned_hole.bin");
+    let mut f = fs::File::create_new(&unaligned_tail_hole).unwrap();
+    set_sparse(&f);
+    f.seek(SeekFrom::Start(256 * 1024)).unwrap();
+    f.write_all(&[0x55u8; 4096]).unwrap();
+    f.set_len(1024 * 1024 + 317).unwrap();
+    drop(f);
+    {
+        use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_NORMAL, SetFileAttributesW};
+        use windows::core::HSTRING;
+        unsafe {
+            SetFileAttributesW(
+                &HSTRING::from(unaligned_tail_hole.as_os_str()),
+                FILE_ATTRIBUTE_NORMAL,
+            )
+            .unwrap();
+        }
+    }
+
+    let names = [
+        "empty.bin",
+        "aligned.bin",
+        "unaligned_data.bin",
+        "unaligned_hole.bin",
+    ];
+    let expected: Vec<_> = names
+        .iter()
+        .map(|n| {
+            let p = s.join(n);
+            (
+                *n,
+                fs::metadata(&p).unwrap().len(),
+                allocated_ranges(&p),
+                sha256(&p),
+            )
+        })
+        .collect();
+
+    let e = Engine::new();
+    let report = e.clone_path(&s, &d).mode(CloneMode::Auto).run().unwrap();
+    assert!(report.plan.published);
     assert_eq!(
-        e.clone_path(&file, &d)
-            .mode(CloneMode::Auto)
-            .plan()
-            .unwrap_err()
-            .code,
-        "UNSUPPORTED_FILE"
+        report.actual.logical_bytes,
+        report.actual.cloned_bytes + report.actual.written_bytes + report.actual.sparse_hole_bytes
     );
+    assert!(report.actual.sparse_hole_bytes > 0);
+    assert_eq!(report.actual.empty, 1);
+
+    // 删除源目录后，目标仍应完整可读且稀疏属性与区间一致
+    fs::remove_dir_all(&s).unwrap();
+    for (name, len, src_ranges, src_hash) in expected {
+        let p = d.join(name);
+        let meta = fs::metadata(&p).unwrap();
+        assert_ne!(
+            meta.file_attributes() & FILE_ATTRIBUTE_SPARSE_FILE.0,
+            0,
+            "{name} 应保留稀疏属性"
+        );
+        assert_eq!(meta.len(), len, "{name} 长度不符");
+        let dst_ranges = allocated_ranges(&p);
+        assert_eq!(dst_ranges, src_ranges, "{name} 分配区间不一致");
+        assert_eq!(sha256(&p), src_hash, "{name} 内容哈希不一致");
+    }
+}
+#[test]
+fn junction_and_sparse() {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows::Win32::{
+        Foundation::HANDLE,
+        System::{
+            IO::DeviceIoControl,
+            Ioctl::{FSCTL_SET_COMPRESSION, FSCTL_SET_REPARSE_POINT},
+        },
+    };
+    let t = tempfile::tempdir().unwrap();
+    let s = t.path().join("s");
+    let d = t.path().join("d");
+    let e = Engine::new();
+    fs::create_dir(&s).unwrap();
+    // 压缩属性（0x0800）仍应被拒绝
+    let file = s.join("compressed");
+    let f = fs::File::create_new(&file).unwrap();
+    let mode: u16 = 1; // COMPRESSION_FORMAT_DEFAULT
+    let compressed = unsafe {
+        DeviceIoControl(
+            HANDLE(f.as_raw_handle()),
+            FSCTL_SET_COMPRESSION,
+            Some((&mode as *const u16).cast()),
+            size_of::<u16>() as _,
+            None,
+            0,
+            Some(&mut 0),
+            None,
+        )
+        .is_ok()
+    };
+    drop(f);
+    if compressed {
+        assert_eq!(
+            e.clone_path(&file, &d)
+                .mode(CloneMode::Auto)
+                .plan()
+                .unwrap_err()
+                .code,
+            "UNSUPPORTED_FILE"
+        );
+    }
     fs::remove_file(file).unwrap();
     let outside = t.path().join("sentinel");
     fs::create_dir(&outside).unwrap();

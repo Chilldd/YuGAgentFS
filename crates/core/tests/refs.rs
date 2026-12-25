@@ -256,3 +256,147 @@ fn busy_volume_and_pinned_parent() {
     );
     assert_eq!(fs::read_dir(parent).unwrap().count(), 0);
 }
+
+#[test]
+#[ignore = "需要明确授权的 ReFS 隔离镜像"]
+fn refs_sparse_files() {
+    use std::io::{Seek, SeekFrom};
+    use std::os::windows::{fs::MetadataExt, io::AsRawHandle};
+    use windows::Win32::{
+        Foundation::HANDLE,
+        Storage::FileSystem::FILE_ATTRIBUTE_SPARSE_FILE,
+        System::{
+            IO::DeviceIoControl,
+            Ioctl::{FILE_ALLOCATED_RANGE_BUFFER, FSCTL_QUERY_ALLOCATED_RANGES, FSCTL_SET_SPARSE},
+        },
+    };
+
+    fn make_sparse(path: &Path, len: u64, writes: &[(u64, &[u8])]) {
+        let mut f = File::create_new(path).unwrap();
+        let enable: u8 = 1;
+        unsafe {
+            DeviceIoControl(
+                HANDLE(f.as_raw_handle()),
+                FSCTL_SET_SPARSE,
+                Some((&enable as *const u8).cast()),
+                1,
+                None,
+                0,
+                Some(&mut 0),
+                None,
+            )
+            .unwrap();
+        }
+        f.set_len(len).unwrap();
+        for (off, data) in writes {
+            f.seek(SeekFrom::Start(*off)).unwrap();
+            f.write_all(data).unwrap();
+        }
+        f.sync_all().unwrap();
+    }
+
+    fn allocated_ranges(path: &Path) -> Vec<(u64, u64)> {
+        let f = File::open(path).unwrap();
+        let len = f.metadata().unwrap().len();
+        if len == 0 {
+            return vec![];
+        }
+        let query = FILE_ALLOCATED_RANGE_BUFFER {
+            FileOffset: 0,
+            Length: len as i64,
+        };
+        let mut out = vec![FILE_ALLOCATED_RANGE_BUFFER::default(); 64];
+        let mut returned = 0u32;
+        unsafe {
+            DeviceIoControl(
+                HANDLE(f.as_raw_handle()),
+                FSCTL_QUERY_ALLOCATED_RANGES,
+                Some((&query as *const FILE_ALLOCATED_RANGE_BUFFER).cast()),
+                size_of::<FILE_ALLOCATED_RANGE_BUFFER>() as u32,
+                Some(out.as_mut_ptr().cast()),
+                (out.len() * size_of::<FILE_ALLOCATED_RANGE_BUFFER>()) as u32,
+                Some(&mut returned),
+                None,
+            )
+            .unwrap();
+        }
+        let count = returned as usize / size_of::<FILE_ALLOCATED_RANGE_BUFFER>();
+        out[..count]
+            .iter()
+            .map(|r| (r.FileOffset as u64, r.Length as u64))
+            .collect()
+    }
+
+    let t = tempfile::tempdir_in(root()).unwrap();
+    let src = t.path().join("sparse-src");
+    let dst = t.path().join("sparse-dst");
+    fs::create_dir(&src).unwrap();
+
+    // 1) 0 字节稀疏文件
+    make_sparse(&src.join("empty.bin"), 0, &[]);
+    // 2) 对齐多空洞稀疏文件（前洞 + 中段数据 + 后洞 + 末尾对齐数据）
+    let block_a = vec![0x3Au8; 8192];
+    let block_b = vec![0x7Cu8; 4096];
+    make_sparse(
+        &src.join("aligned.bin"),
+        256 * 1024,
+        &[(64 * 1024, &block_a), (192 * 1024, &block_b)],
+    );
+    // 3) 非对齐尾部有数据的稀疏文件
+    let tail_data = vec![0xA5u8; 777];
+    make_sparse(
+        &src.join("unaligned-data.bin"),
+        128 * 1024 + 777,
+        &[(32 * 1024, &block_b), (128 * 1024, &tail_data)],
+    );
+    // 4) 非对齐尾部为空洞的稀疏文件
+    make_sparse(
+        &src.join("unaligned-hole.bin"),
+        128 * 1024 + 513,
+        &[(16 * 1024, &block_b)],
+    );
+
+    let report = Engine::new().clone_path(&src, &dst).run().unwrap();
+    assert!(report.plan.published);
+    assert_eq!(report.plan.actual_mode, Some(CloneMode::Clone));
+    assert!(report.actual.cloned_bytes > 0);
+    assert_eq!(
+        report.actual.logical_bytes,
+        report.actual.cloned_bytes + report.actual.written_bytes + report.actual.sparse_hole_bytes
+    );
+    assert!(report.actual.sparse_hole_bytes > 0);
+
+    for name in [
+        "empty.bin",
+        "aligned.bin",
+        "unaligned-data.bin",
+        "unaligned-hole.bin",
+    ] {
+        let s = src.join(name);
+        let d = dst.join(name);
+        let dm = fs::metadata(&d).unwrap();
+        assert_eq!(dm.len(), fs::metadata(&s).unwrap().len(), "{name}");
+        assert_ne!(
+            dm.file_attributes() & FILE_ATTRIBUTE_SPARSE_FILE.0,
+            0,
+            "{name} 必须保留稀疏属性"
+        );
+        assert_eq!(hash(&s), hash(&d), "{name} SHA-256 必须一致");
+        if name != "empty.bin" {
+            let dr = allocated_ranges(&d);
+            let total_alloc: u64 = dr.iter().map(|(_, l)| *l).sum();
+            assert!(
+                total_alloc < dm.len(),
+                "{name} 稀疏空洞未保留: alloc={total_alloc}, len={}",
+                dm.len()
+            );
+        }
+    }
+
+    // 删除源后副本内容仍完整独立
+    let expected_aligned = hash(&dst.join("aligned.bin"));
+    let expected_unaligned = hash(&dst.join("unaligned-data.bin"));
+    fs::remove_dir_all(&src).unwrap();
+    assert_eq!(hash(&dst.join("aligned.bin")), expected_aligned);
+    assert_eq!(hash(&dst.join("unaligned-data.bin")), expected_unaligned);
+}

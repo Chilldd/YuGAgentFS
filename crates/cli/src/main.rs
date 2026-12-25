@@ -16,7 +16,7 @@ fn invalid() -> Error {
     Error::new(
         "INVALID_ARGUMENT",
         "arguments",
-        "用法：yugfs init [--repo 路径] [--root 目录] | workspace create|list|info|remove|recover ... | doctor [源 目标] | clone 源 目标 [--mode clone|clone-only|copy|auto] [--threads N] [--dry-run] | volume list|info ID|mount ID|create 路径 --size 52GB。均支持 --json",
+        "用法：yugfs init [--repo 路径] [--root 目录] | workspace create|list|info|remove|recover ... | baseline create|list|info|remove|prune|recover ... | doctor [源 目标] | clone 源 目标 [--mode clone|clone-only|copy|auto] [--threads N] [--dry-run] | volume list|info ID|mount ID|create 路径 --size 52GB。均支持 --json",
     )
 }
 fn cancellation() -> Result<CancelToken> {
@@ -45,6 +45,24 @@ fn execute(args: &[String]) -> Result<Value> {
         }
         [cmd, sub, opts @ ..] if cmd == "workspace" && sub == "recover" => {
             workspace_cli::recover(&engine, opts)
+        }
+        [cmd, sub, opts @ ..] if cmd == "baseline" && sub == "create" => {
+            baseline_cli::create(&engine, opts)
+        }
+        [cmd, sub, opts @ ..] if cmd == "baseline" && sub == "list" => {
+            baseline_cli::list(&engine, opts)
+        }
+        [cmd, sub, opts @ ..] if cmd == "baseline" && sub == "info" => {
+            baseline_cli::info(&engine, opts)
+        }
+        [cmd, sub, opts @ ..] if cmd == "baseline" && sub == "remove" => {
+            baseline_cli::remove(&engine, opts)
+        }
+        [cmd, sub, opts @ ..] if cmd == "baseline" && sub == "prune" => {
+            baseline_cli::prune(&engine, opts)
+        }
+        [cmd, sub, opts @ ..] if cmd == "baseline" && sub == "recover" => {
+            baseline_cli::recover(&engine, opts)
         }
         [cmd, op] if cmd == "volume" && op == "list" => Ok(json!(volume::list()?)),
         [cmd, op, id] if cmd == "volume" && op == "info" => Ok(json!(volume::info(id)?)),
@@ -120,7 +138,7 @@ fn main() -> std::process::ExitCode {
     }
     let command = if args
         .first()
-        .is_some_and(|s| s == "volume" || s == "workspace")
+        .is_some_and(|s| s == "volume" || s == "workspace" || s == "baseline")
     {
         args.iter().take(2).cloned().collect::<Vec<_>>().join(" ")
     } else {
@@ -143,6 +161,7 @@ fn main() -> std::process::ExitCode {
     let warnings = data
         .get("warnings")
         .or_else(|| data.get("workspace").and_then(|w| w.get("warnings")))
+        .or_else(|| data.get("baseline").and_then(|b| b.get("warnings")))
         .cloned()
         .unwrap_or_else(|| json!([]));
     if json_mode {
@@ -171,6 +190,9 @@ fn show(cmd: &str, v: &Value) {
             | "workspace recover"
     ) {
         return workspace_cli::show(cmd, v);
+    }
+    if cmd.starts_with("baseline ") {
+        return baseline_cli::show(cmd, v);
     }
     fn volume(v: &Value) {
         println!(
@@ -251,4 +273,5 @@ fn show(cmd: &str, v: &Value) {
         }
     }
 }
+mod baseline_cli;
 mod workspace_cli;

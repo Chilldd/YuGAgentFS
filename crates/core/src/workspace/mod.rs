@@ -1,8 +1,16 @@
 //! 同卷工作空间。创建失败时保留已登记的现场，不按路径递归删除。
+mod baseline;
 mod git;
 mod lifecycle;
 mod profiles;
 use crate::{storage::platform::*, *};
+pub use baseline::{
+    Baseline, BaselineCreateOptions, BaselineEntry, BaselineInfo, BaselineInfoOptions,
+    BaselineList, BaselineListOptions, BaselinePruneItem, BaselinePruneOptions,
+    BaselinePruneReport, BaselineRecoverItem, BaselineRecoverOptions, BaselineRecoverReport,
+    BaselineRemoveOptions, BaselineRemoveResult, BaselineStatus, baseline_info, list_baselines,
+    prune_baselines, recover_baselines, remove_baseline,
+};
 use git::Repo;
 pub use lifecycle::{
     InfoOptions, ListOptions, RecordError, RecordState, RecoverItem, RecoverOptions, RecoverReport,
@@ -10,7 +18,10 @@ pub use lifecycle::{
     recover, remove,
 };
 use lifecycle::{WorkspaceLock, WorkspaceRecord, now_ms, save_record};
-pub use profiles::{Action, Project, Transfer};
+pub use profiles::{
+    Action, BuildFacts, CompatibilityResult, CompatibilityStatus, PnpmRebaseReport, Project,
+    Transfer,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -39,6 +50,7 @@ pub struct Options {
     pub mode: Mode,
     pub tasks: Vec<String>,
     pub source: Option<PathBuf>,
+    pub baseline: Option<String>,
     pub source_stable: bool,
     pub trust_config: bool,
     pub allow_copy: bool,
@@ -57,6 +69,7 @@ impl Default for Options {
             mode: Mode::Standard,
             tasks: vec![],
             source: None,
+            baseline: None,
             source_stable: false,
             trust_config: false,
             allow_copy: false,
@@ -351,6 +364,7 @@ pub struct Workspace {
     pub management: Initialization,
     pub requested_mode: Mode,
     pub actual_mode: Mode,
+    pub baseline_id: Option<String>,
     pub projects: Vec<Project>,
     pub tasks: Vec<String>,
     pub transfers: Vec<Transfer>,
@@ -412,6 +426,32 @@ impl Engine {
     pub fn recover_workspaces(&self, opts: &RecoverOptions) -> Result<RecoverReport> {
         recover(opts)
     }
+    pub fn plan_baseline(&self, opts: &BaselineCreateOptions) -> Result<Baseline> {
+        let mut dry = opts.clone();
+        dry.dry_run = true;
+        baseline::create_baseline(self, &dry)
+    }
+    pub fn create_baseline(&self, opts: &BaselineCreateOptions) -> Result<Baseline> {
+        baseline::create_baseline(self, opts)
+    }
+    pub fn list_baselines(&self, opts: &BaselineListOptions) -> Result<BaselineList> {
+        list_baselines(opts)
+    }
+    pub fn baseline_info(&self, opts: &BaselineInfoOptions) -> Result<BaselineInfo> {
+        baseline_info(opts)
+    }
+    pub fn remove_baseline(&self, opts: &BaselineRemoveOptions) -> Result<BaselineRemoveResult> {
+        remove_baseline(opts)
+    }
+    pub fn prune_baselines(&self, opts: &BaselinePruneOptions) -> Result<BaselinePruneReport> {
+        prune_baselines(opts)
+    }
+    pub fn recover_baselines(
+        &self,
+        opts: &BaselineRecoverOptions,
+    ) -> Result<BaselineRecoverReport> {
+        recover_baselines(opts)
+    }
     fn workspace(&self, o: &Options, run: bool) -> Result<Workspace> {
         o.cancel.check()?;
         let repo = Repo::load(o)?;
@@ -460,6 +500,7 @@ impl Engine {
             management: info,
             requested_mode: o.mode,
             actual_mode: Mode::Standard,
+            baseline_id: None,
             projects: vec![],
             tasks: vec![],
             transfers: vec![],
@@ -479,7 +520,7 @@ impl Engine {
             ws.warnings
                 .push("目标含链接或子模块，不自动初始化子模块".into())
         }
-        profiles::plan(self, &repo, o, &mut ws)?;
+        let cache_source = profiles::plan(self, &repo, o, &mut ws)?;
         o.cancel.check()?;
         if !run {
             return Ok(ws);
@@ -516,6 +557,7 @@ impl Engine {
                 branch_created: o.new_branch.is_some(),
                 requested_mode: Some(ws.requested_mode),
                 actual_mode: Some(ws.actual_mode),
+                baseline_id: ws.baseline_id.clone(),
                 state: Some(RecordState::Creating),
                 directory_created: true,
                 workspace_created: false,
@@ -539,7 +581,7 @@ impl Engine {
             save_record(records_pin.as_ref().unwrap().last(), &rec, true)?;
             saved_record = Some(rec.clone());
             o.cancel.check()?;
-            profiles::execute(self, &repo, o, &mut ws)?;
+            profiles::execute(self, &repo, o, &mut ws, cache_source.as_ref())?;
             ws.cache_complete = !ws.transfers.is_empty();
             rec.actual_mode = Some(ws.actual_mode);
             rec.cache_complete = ws.cache_complete;

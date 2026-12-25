@@ -2,7 +2,7 @@
 
 面向 Coding Agent 和本地开发者的轻量化工作空间引擎。Git 检出源码，操作系统提供写时复制，构建工具判断缓存有效性。引擎管理工作卷、独立副本、缓存继承与生命周期。
 
-**当前进度 · 2026-12-25**　M2 已接入原生 Git Worktree、项目识别、任务预览与受控缓存继承。仅用于可信、可丢弃的本地项目。见 [M2 验证记录](docs/work-logs/m2-workspace.md)和 [M1 存储与卷验收](docs/work-logs/m1-final.md)。
+**当前进度 · 2026-12-25**　已完成 M1 存储与工作卷、M2 工作空间与完整 Project Profiles、M3 工作空间生命周期/恢复与不可变 Baseline、以及稀疏文件与 pnpm 依赖树恢复。仅用于可信、可丢弃的本地项目。见 [M2 验证记录](docs/work-logs/m2-workspace.md)和 [M1 存储与卷验收](docs/work-logs/m1-final.md)。
 
 ## 创建工作空间
 
@@ -29,6 +29,31 @@ yugfs workspace create --mode lightweight --task cargo --source . --source-stabl
 
 CLI 可用 Ctrl+C 或 Ctrl+Break 请求取消，库通过 Options.cancel 和 Options.progress 控制取消和接收缓存进度。失败时检查 data.workspace 下的 directoryCreated、workspaceCreated、sourceReady 和 cacheComplete，以及 transfers 各项的 plan.published。工作树、分支和已发布缓存可能保留，重试前先核对 Git 登记及 data.failure 中的清理结果。
 
+## 工作空间与基线管理
+
+除创建外，CLI 提供完整的工作空间生命周期、异常恢复与不可变缓存基线管理（全部命令均支持 `--json` 与 `--dry-run`）：
+
+```powershell
+# 工作空间查询、安全移除（默认保护未提交修改）与异常恢复
+yugfs workspace list [--repo 路径] [--all] --json
+yugfs workspace info <workspace-id|名称> [--repo 路径] [--all] --json
+yugfs workspace remove <workspace-id|名称> [--force] [--delete-branch] [--dry-run] --json
+yugfs workspace recover [目标] [--repo 路径] [--all] [--force] [--dry-run] --json
+
+# 不可变 Baseline 发布、查询、清理与恢复
+yugfs baseline create --task cargo --source . --source-stable --mode lightweight [--trust-config] [--dry-run] --json
+yugfs baseline list [--repo 路径] [--all] --json
+yugfs baseline info <baseline-id|名称> [--repo 路径] [--all] --json
+yugfs baseline remove <baseline-id|名称> [--dry-run] --json
+yugfs baseline prune [--keep N] [--dry-run] --json
+yugfs baseline recover [目标] [--repo 路径] [--all] [--dry-run] --json
+
+# 从已发布的 Baseline 创建工作空间（自动持读锁、校验树签名与 BuildFacts 兼容性）
+yugfs workspace create --mode lightweight --task cargo --baseline <baseline-id> --trust-config --json
+```
+
+支持完整 `.yug-workspace.toml`（需显式 `--trust-config` 授权）：包括 `[workspace].profiles/tasks`、`[storage]`、`[baseline]`、`[exclude].paths`（glob 排除）、`[[task]]` 级 `exclude` / `compatibility` / `activity`（含 `.cargo-lock` 活跃构建锁探测）以及 Cargo 自定义 `--target-dir`。P2 技术栈（Maven、Gradle、Python、CMake、Go）提供自动发现与建议命令，默认不开启缓存继承。pnpm 依赖树默认建议原生安装，在受信任配置显式声明 `inherit = ["node_modules"]` 时启用受控内部目录 Junction 重建及 `.modules.yaml` / `.pnpm-workspace-state-v1.json` 路径修正。
+
 ## 使用
 
 在 Windows 上使用官方 Rust 工具链。当前验证版本为 1.96.0。常规测试只在临时目录操作，磁盘专项默认跳过。
@@ -41,7 +66,7 @@ cargo build --release --locked
 .\target\release\yugfs.exe clone .\crates .\preview --mode auto --dry-run --json
 ```
 
-目标父目录必须已经存在，目标本身必须不存在。默认 Clone 要求非空数据至少有一个可克隆整簇。CloneOnly 拒绝任何文件数据读写，Copy 显式复制，Auto 只在预检确认能力限制时切换。源须保持稳定。拒绝稀疏文件、额外数据流、显式或受保护的 DACL、多硬链接、未知重解析点和不支持的属性。
+目标父目录必须已经存在，目标本身必须不存在。默认 Clone 要求非空数据至少有一个可克隆整簇。CloneOnly 拒绝任何文件数据读写，Copy 显式复制，Auto 只在预检确认能力限制时切换。源须保持稳定。支持普通稀疏文件（保留源稀疏属性与孔洞）；拒绝额外数据流、显式或受保护的 DACL、多硬链接、未知重解析点（默认拒绝符号链接与 Junction）和压缩/加密/完整性流等不支持的属性。
 
 Rust 调用方只需引用 `crates/core` 下的 `yugfs-core`。
 

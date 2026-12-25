@@ -47,3 +47,114 @@ fn six_commands() {
     cli(p, &args, 3);
     assert_eq!(fs::read(p.join("dst")).unwrap(), b"abc")
 }
+
+#[test]
+fn workspace_and_baseline_cli_contracts() {
+    let t = tempfile::tempdir().unwrap();
+    let p = t.path();
+    let repo = p.join("repo");
+    fs::create_dir(&repo).unwrap();
+    let run_git = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(&repo)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{:?} {:?}", args, out);
+    };
+    run_git(&["init", "-q"]);
+    run_git(&["config", "user.name", "Contract"]);
+    run_git(&["config", "user.email", "contract@example.com"]);
+    fs::write(repo.join("README.md"), "hello").unwrap();
+    run_git(&["add", "."]);
+    run_git(&["commit", "-qm", "init"]);
+
+    // 参数错误契约（退出码 2，command 与 error.code 稳定）
+    let cases: &[(&[&str], &str)] = &[
+        (&["init", "--unknown"], "init"),
+        (
+            &["workspace", "create", "--mode", "bad"],
+            "workspace create",
+        ),
+        (&["workspace", "list", "--bad"], "workspace list"),
+        (&["workspace", "info"], "workspace info"),
+        (&["workspace", "remove"], "workspace remove"),
+        (&["workspace", "recover", "--bad"], "workspace recover"),
+        (&["baseline", "create", "--mode", "bad"], "baseline create"),
+        (&["baseline", "list", "--bad"], "baseline list"),
+        (&["baseline", "info"], "baseline info"),
+        (&["baseline", "remove"], "baseline remove"),
+        (&["baseline", "prune", "--keep", "bad"], "baseline prune"),
+        (&["baseline", "recover", "--bad"], "baseline recover"),
+    ];
+    for (args, expected_cmd) in cases {
+        let v = cli(&repo, args, 2);
+        assert_eq!(v["command"], *expected_cmd, "{v}");
+        assert_eq!(v["status"], "failed", "{v}");
+        assert_eq!(v["error"]["code"], "INVALID_ARGUMENT", "{v}");
+    }
+
+    // NTFS 常规目录上的工作空间与基线命令均应返回结构化 JSON 契约（非 ReFS 拒绝退出码 4，或只读/目标缺失按契约返回）
+    let init_err = cli(&repo, &["init", "--dry-run"], 4);
+    assert_eq!(init_err["command"], "init");
+    assert_eq!(init_err["error"]["code"], "CLONE_UNSUPPORTED");
+
+    let ws_create = cli(&repo, &["workspace", "create", "--dry-run"], 4);
+    assert_eq!(ws_create["command"], "workspace create");
+    assert_eq!(ws_create["error"]["code"], "CLONE_UNSUPPORTED");
+
+    let ws_list = cli(&repo, &["workspace", "list"], 4);
+    assert_eq!(ws_list["command"], "workspace list");
+    assert_eq!(ws_list["error"]["code"], "CLONE_UNSUPPORTED");
+
+    let ws_info = cli(&repo, &["workspace", "info", "missing-id"], 4);
+    assert_eq!(ws_info["command"], "workspace info");
+    assert_eq!(ws_info["error"]["code"], "CLONE_UNSUPPORTED");
+
+    let ws_remove = cli(
+        &repo,
+        &["workspace", "remove", "missing-id", "--dry-run"],
+        4,
+    );
+    assert_eq!(ws_remove["command"], "workspace remove");
+    assert_eq!(ws_remove["error"]["code"], "CLONE_UNSUPPORTED");
+
+    let ws_recover = cli(&repo, &["workspace", "recover", "--dry-run"], 4);
+    assert_eq!(ws_recover["command"], "workspace recover");
+    assert_eq!(ws_recover["error"]["code"], "CLONE_UNSUPPORTED");
+
+    let bl_create = cli(
+        &repo,
+        &[
+            "baseline",
+            "create",
+            "--task",
+            "cargo",
+            "--source-stable",
+            "--dry-run",
+        ],
+        4,
+    );
+    assert_eq!(bl_create["command"], "baseline create");
+    assert_eq!(bl_create["error"]["code"], "CLONE_UNSUPPORTED");
+
+    let bl_list = cli(&repo, &["baseline", "list"], 4);
+    assert_eq!(bl_list["command"], "baseline list");
+    assert_eq!(bl_list["error"]["code"], "CLONE_UNSUPPORTED");
+
+    let bl_info = cli(&repo, &["baseline", "info", "missing-bl"], 4);
+    assert_eq!(bl_info["command"], "baseline info");
+    assert_eq!(bl_info["error"]["code"], "CLONE_UNSUPPORTED");
+
+    let bl_remove = cli(&repo, &["baseline", "remove", "missing-bl", "--dry-run"], 4);
+    assert_eq!(bl_remove["command"], "baseline remove");
+    assert_eq!(bl_remove["error"]["code"], "CLONE_UNSUPPORTED");
+
+    let bl_prune = cli(&repo, &["baseline", "prune", "--keep", "1", "--dry-run"], 4);
+    assert_eq!(bl_prune["command"], "baseline prune");
+    assert_eq!(bl_prune["error"]["code"], "CLONE_UNSUPPORTED");
+
+    let bl_recover = cli(&repo, &["baseline", "recover", "--dry-run"], 4);
+    assert_eq!(bl_recover["command"], "baseline recover");
+    assert_eq!(bl_recover["error"]["code"], "CLONE_UNSUPPORTED");
+}

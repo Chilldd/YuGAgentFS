@@ -51,7 +51,7 @@ fn ntfs_refused() {
         let help = cli(t.path(), &["unknown-cmd"], false);
         assert_eq!(help["error"]["code"], "INVALID_ARGUMENT");
         let msg = help["error"]["message"].as_str().unwrap();
-        assert!(msg.contains("init") && msg.contains("workspace"));
+        assert!(msg.contains("init") && msg.contains("workspace") && msg.contains("baseline"));
         assert_eq!(
             cli(t.path(), &["workspace", "info"], false)["error"]["code"],
             "INVALID_ARGUMENT"
@@ -66,7 +66,31 @@ fn ntfs_refused() {
             bad_create["error"]["message"]
                 .as_str()
                 .unwrap()
-                .contains("--source-stable")
+                .contains("--baseline")
+        );
+        assert_eq!(
+            cli(t.path(), &["baseline", "info"], false)["error"]["code"],
+            "INVALID_ARGUMENT"
+        );
+        assert_eq!(
+            cli(t.path(), &["baseline", "info", "-h"], false)["error"]["code"],
+            "INVALID_ARGUMENT"
+        );
+        assert_eq!(
+            cli(t.path(), &["baseline", "remove"], false)["error"]["code"],
+            "INVALID_ARGUMENT"
+        );
+        assert_eq!(
+            cli(t.path(), &["baseline", "prune", "--keep", "abc"], false)["error"]["code"],
+            "INVALID_ARGUMENT"
+        );
+        assert_eq!(
+            cli(t.path(), &["baseline", "list", "--all"], false)["error"]["code"],
+            "CLONE_UNSUPPORTED"
+        );
+        assert_eq!(
+            cli(t.path(), &["baseline", "prune", "--all"], false)["error"]["code"],
+            "CLONE_UNSUPPORTED"
         );
         assert_eq!(
             cli(t.path(), &["workspace", "remove"], false)["error"]["code"],
@@ -315,6 +339,73 @@ fn real_workspace() {
     assert_eq!(rm_run["data"]["recordRemoved"], true);
     assert_eq!(rm_run["data"]["branchDeleted"], "work");
     assert!(!target.exists());
+    let bl_create = cli(
+        p,
+        &[
+            "baseline",
+            "create",
+            "--name",
+            "base1",
+            "--mode",
+            "lightweight",
+            "--task",
+            "build",
+            "--source",
+            ".",
+            "--source-stable",
+            "--trust-config",
+        ],
+        true,
+    );
+    let bl_id = bl_create["data"]["baselineId"].as_str().unwrap();
+    assert_eq!(bl_create["data"]["ready"], true);
+    assert_eq!(
+        bl_create["data"]["transfers"][0]["actual"]["clonedBytes"],
+        8192
+    );
+    let bl_list = cli(p, &["baseline", "list"], true);
+    assert!(
+        bl_list["data"]["baselines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b["baselineId"] == bl_id && b["status"] == "ready")
+    );
+    assert_eq!(
+        cli(p, &["baseline", "info", "base1"], true)["data"]["status"],
+        "ready"
+    );
+    let from_bl = cli(
+        p,
+        &[
+            "workspace",
+            "create",
+            "--mode",
+            "lightweight",
+            "--task",
+            "build",
+            "--trust-config",
+        ],
+        true,
+    );
+    assert_eq!(from_bl["data"]["baselineId"], bl_id);
+    assert_eq!(
+        from_bl["data"]["transfers"][0]["actual"]["clonedBytes"],
+        8192
+    );
+    cli(
+        p,
+        &[
+            "workspace",
+            "remove",
+            from_bl["data"]["workspaceId"].as_str().unwrap(),
+        ],
+        true,
+    );
+    assert_eq!(
+        cli(p, &["baseline", "remove", bl_id], true)["data"]["recordRemoved"],
+        true
+    );
     let out = lab.join("自定义");
     cli(
         p,
@@ -539,4 +630,439 @@ fn checkout_filter(p: &Path) {
     assert_eq!(fs::read(dst.join("filtered.txt")).unwrap(), b"rendered\n");
     assert_eq!(fs::read(p.join("filtered.txt")).unwrap(), b"plain\n");
     assert!(git(dst, &["status", "--porcelain"]).is_empty());
+}
+
+#[test]
+#[ignore = "仅限明确授权的专用 ReFS 镜像，验证 Baseline、删除隔离、pnpm 恢复与完整配置"]
+fn real_m3_and_enhancements() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use std::path::PathBuf;
+    use windows::Win32::{
+        Foundation::HANDLE,
+        Storage::FileSystem::{LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, LockFileEx},
+        System::IO::OVERLAPPED,
+    };
+
+    let key = std::env::var("YUGFS_TEST_ID").expect("需指定隔离测试卷");
+    let expected_virtual = std::env::var("YUGFS_DETACH_VIRTUAL_ID").expect("需核对虚拟磁盘身份");
+    let vol = yugfs_core::volume::info(&key).unwrap();
+    assert!(vol.managed && vol.mounted && vol.mounts.len() == 1);
+    assert_eq!(
+        vol.virtual_disk_id.as_deref(),
+        Some(expected_virtual.as_str())
+    );
+
+    let mount = PathBuf::from(&vol.mounts[0]);
+    let lab = tempfile::tempdir_in(&mount).unwrap();
+    let repo = lab.path().join("full-repo");
+    fs::create_dir(&repo).unwrap();
+
+    // 1. 构造含完整 .yug-workspace.toml、Cargo 自定义 --target-dir、pnpm 及 P2 技术栈的仓库
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["config", "user.name", "M3"]);
+    git(&repo, &["config", "user.email", "m3@example.com"]);
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    fs::write(
+        repo.join(".gitignore"),
+        "custom-target/\nnode_modules/\napps/*/node_modules/\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.join("Cargo.toml"),
+        "[package]\nname=\"demo\"\nversion=\"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(repo.join("Cargo.lock"), "version = 3\n").unwrap();
+    fs::write(
+        repo.join("package.json"),
+        r#"{"name":"root","packageManager":"pnpm@10.27.0"}"#,
+    )
+    .unwrap();
+    fs::write(repo.join("pnpm-lock.yaml"), "lockfileVersion: '9.0'\n").unwrap();
+    fs::write(
+        repo.join("pnpm-workspace.yaml"),
+        "packages:\n  - 'apps/*'\n",
+    )
+    .unwrap();
+    fs::create_dir_all(repo.join("apps/ui")).unwrap();
+    fs::write(repo.join("apps/ui/package.json"), r#"{"name":"ui"}"#).unwrap();
+    fs::write(repo.join("apps/ui/index.js"), "module.exports = 'ui';\n").unwrap();
+    for (dir, file, body) in [
+        ("svc-maven", "pom.xml", "<project/>"),
+        ("svc-gradle", "build.gradle.kts", ""),
+        ("svc-py", "pyproject.toml", "[project]\nname='py'\n"),
+        (
+            "svc-cpp",
+            "CMakeLists.txt",
+            "cmake_minimum_required(VERSION 3.20)\n",
+        ),
+        ("svc-go", "go.mod", "module demo\n"),
+    ] {
+        fs::create_dir_all(repo.join(dir)).unwrap();
+        fs::write(repo.join(dir).join(file), body).unwrap();
+    }
+    fs::write(
+        repo.join(".yug-workspace.toml"),
+        r#"version = 1
+[workspace]
+tasks = ["rust-custom"]
+
+[exclude]
+paths = ["**/logs/**"]
+
+[[task]]
+id = "rust-custom"
+root = "."
+command = ["cargo", "build", "--target-dir", "custom-target"]
+inherit = ["custom-target"]
+required = true
+compatibility = ["platform", "lock_graph"]
+activity = ["managed_writer", "cargo_profile_lock"]
+
+[[task]]
+id = "pnpm-deps"
+root = "."
+command = ["pnpm", "install"]
+inherit = ["node_modules"]
+required = true
+"#,
+    )
+    .unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "test: init full stack"]);
+
+    // 准备 Cargo 自定义目录缓存（含被排除的 logs 与真实 profile 子目录 debug/.cargo-lock）
+    fs::create_dir_all(repo.join("custom-target/debug/logs")).unwrap();
+    fs::write(
+        repo.join("custom-target/debug/artifact.bin"),
+        vec![0x5Au8; 8193],
+    )
+    .unwrap();
+    fs::write(
+        repo.join("custom-target/debug/logs/temp.log"),
+        vec![0x11u8; 4096],
+    )
+    .unwrap();
+    fs::write(repo.join("custom-target/debug/.cargo-lock"), b"").unwrap();
+
+    // 验证 P2 技术栈发现
+    let preview = cli(&repo, &["workspace", "create", "--dry-run"], true);
+    let projects = preview["data"]["projects"].as_array().unwrap();
+    for kind in ["cargo", "pnpm", "maven", "gradle", "python", "cmake", "go"] {
+        assert!(
+            projects.iter().any(|pr| pr["kind"] == kind),
+            "缺少技术栈 {kind}: {preview}"
+        );
+    }
+
+    // 2. 验证真实 profile 子目录活跃 .cargo-lock 探测拦截
+    {
+        let lock_file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(7)
+            .open(repo.join("custom-target/debug/.cargo-lock"))
+            .unwrap();
+        let mut ov = OVERLAPPED::default();
+        unsafe {
+            LockFileEx(
+                HANDLE(lock_file.as_raw_handle()),
+                LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+                Some(0),
+                1,
+                0,
+                &mut ov,
+            )
+            .unwrap();
+        }
+        let blocked = cli(
+            &repo,
+            &[
+                "baseline",
+                "create",
+                "--mode",
+                "lightweight",
+                "--task",
+                "rust-custom",
+                "--source-stable",
+                "--trust-config",
+            ],
+            false,
+        );
+        assert_eq!(blocked["error"]["code"], "FILE_IN_USE", "{blocked}");
+    }
+
+    // 3. 释放锁后创建受管 Baseline，核对 BuildFacts、排除规则与块克隆
+    let bl = cli(
+        &repo,
+        &[
+            "baseline",
+            "create",
+            "--name",
+            "rust-v1",
+            "--mode",
+            "lightweight",
+            "--task",
+            "rust-custom",
+            "--source-stable",
+            "--trust-config",
+        ],
+        true,
+    );
+    let bl_id = bl["data"]["baselineId"].as_str().unwrap().to_string();
+    assert_eq!(bl["data"]["ready"], true);
+    assert_eq!(bl["data"]["actualMode"], "lightweight");
+    assert_eq!(
+        bl["data"]["entries"][0]["clonedBytes"], 8192,
+        "artifact.bin 整簇克隆 8192 B，且 logs 已排除: {bl}"
+    );
+    assert!(
+        bl["data"]["buildFacts"]["rust-custom"]["lockFiles"]["Cargo.lock"]
+            .as_str()
+            .is_some(),
+        "应记录 Cargo.lock BuildFacts: {bl}"
+    );
+    let bl_path = PathBuf::from(bl["data"]["path"].as_str().unwrap());
+    assert!(!bl_path.join("custom-target/debug/logs/temp.log").exists());
+    assert!(!bl_path.join("custom-target/debug/.cargo-lock").exists());
+
+    let bl_list = cli(&repo, &["baseline", "list"], true);
+    assert!(
+        bl_list["data"]["baselines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b["baselineId"] == bl_id)
+    );
+    let bl_info = cli(&repo, &["baseline", "info", &bl_id], true);
+    assert_eq!(bl_info["data"]["status"], "ready");
+
+    // 4. 从受管 Baseline 创建工作空间，再测试工作空间 list/info/remove/recover 与删除隔离
+    let ws1 = cli(
+        &repo,
+        &[
+            "workspace",
+            "create",
+            "--name",
+            "from-bl",
+            "--new-branch",
+            "feat/from-bl",
+            "--mode",
+            "lightweight",
+            "--task",
+            "rust-custom",
+            "--baseline",
+            &bl_id,
+            "--trust-config",
+        ],
+        true,
+    );
+    let ws1_id = ws1["data"]["workspaceId"].as_str().unwrap().to_string();
+    let ws1_path = PathBuf::from(ws1["data"]["path"].as_str().unwrap());
+    assert_eq!(ws1["data"]["baselineId"], bl_id);
+    assert_eq!(ws1["data"]["actualMode"], "lightweight");
+    assert_eq!(
+        fs::read(ws1_path.join("custom-target/debug/artifact.bin")).unwrap(),
+        vec![0x5Au8; 8193]
+    );
+
+    // 验证同名目录重建后删除被 PATH_UNSAFE 阻断
+    let ws2 = cli(
+        &repo,
+        &["workspace", "create", "--name", "swap-guard"],
+        true,
+    );
+    let ws2_id = ws2["data"]["workspaceId"].as_str().unwrap().to_string();
+    let ws2_path = PathBuf::from(ws2["data"]["path"].as_str().unwrap());
+    let backup = lab.path().join("ws2-moved");
+    fs::rename(&ws2_path, &backup).unwrap();
+    fs::create_dir(&ws2_path).unwrap();
+    fs::write(ws2_path.join("sentinel.txt"), "keep-me").unwrap();
+    let denied = cli(&repo, &["workspace", "remove", &ws2_id, "--force"], false);
+    assert_eq!(denied["error"]["code"], "PATH_UNSAFE", "{denied}");
+    assert_eq!(
+        fs::read_to_string(ws2_path.join("sentinel.txt")).unwrap(),
+        "keep-me"
+    );
+    fs::remove_dir_all(&ws2_path).unwrap();
+    fs::rename(&backup, &ws2_path).unwrap();
+    cli(&repo, &["workspace", "remove", &ws2_id], true);
+    assert!(!ws2_path.exists());
+
+    // 正常移除 ws1 并删除其分支
+    let rm1 = cli(
+        &repo,
+        &["workspace", "remove", &ws1_id, "--delete-branch"],
+        true,
+    );
+    assert_eq!(rm1["data"]["directoryRemoved"], true);
+    assert_eq!(rm1["data"]["branchDeleted"], "feat/from-bl");
+    assert!(!ws1_path.exists());
+
+    // 5. 验证 pnpm 内部目录 Junction 重建 + 元数据路径修正
+    let pnpm_pkg_target = repo
+        .join("node_modules")
+        .join(".pnpm")
+        .join("pkg@1.0.0")
+        .join("node_modules")
+        .join("pkg");
+    fs::create_dir_all(&pnpm_pkg_target).unwrap();
+    fs::write(pnpm_pkg_target.join("index.js"), vec![b'p'; 8192]).unwrap();
+    for (link, target) in [
+        (repo.join("node_modules").join("pkg"), pnpm_pkg_target),
+        (
+            repo.join("node_modules").join("ui"),
+            repo.join("apps").join("ui"),
+        ),
+    ] {
+        let st = Command::new("cmd")
+            .args([
+                "/c",
+                "mklink",
+                "/J",
+                link.to_str().unwrap(),
+                target.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap();
+        assert!(st.success(), "mklink /J 失败: {link:?} -> {target:?}");
+    }
+    let repo_str = repo.to_string_lossy().to_string();
+    fs::write(
+        repo.join("node_modules/.modules.yaml"),
+        format!("virtualStoreDir: {repo_str}\\node_modules\\.pnpm\n"),
+    )
+    .unwrap();
+    fs::write(
+        repo.join("node_modules/.pnpm-workspace-state-v1.json"),
+        serde_json::json!({
+            "projects": {
+                repo_str.clone(): { "name": "root" },
+                repo.join("apps/ui").to_string_lossy().to_string(): { "name": "ui" }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let ws_pnpm = cli(
+        &repo,
+        &[
+            "workspace",
+            "create",
+            "--name",
+            "pnpm-check",
+            "--mode",
+            "lightweight",
+            "--task",
+            "pnpm-deps",
+            "--source",
+            ".",
+            "--source-stable",
+            "--trust-config",
+        ],
+        true,
+    );
+    let ws_pnpm_id = ws_pnpm["data"]["workspaceId"].as_str().unwrap().to_string();
+    let ws_pnpm_path = PathBuf::from(ws_pnpm["data"]["path"].as_str().unwrap());
+    assert_eq!(ws_pnpm["data"]["actualMode"], "lightweight");
+    assert_eq!(ws_pnpm["data"]["transfers"][0]["pnpmRestore"], true);
+    let pkg_real = fs::canonicalize(ws_pnpm_path.join("node_modules/pkg")).unwrap();
+    let ui_real = fs::canonicalize(ws_pnpm_path.join("node_modules/ui")).unwrap();
+    let ws_canon = fs::canonicalize(&ws_pnpm_path).unwrap();
+    assert!(
+        pkg_real.starts_with(&ws_canon),
+        "{pkg_real:?} vs {ws_canon:?}"
+    );
+    assert!(
+        ui_real.starts_with(&ws_canon),
+        "{ui_real:?} vs {ws_canon:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(ws_pnpm_path.join("node_modules/ui/index.js")).unwrap(),
+        "module.exports = 'ui';\n"
+    );
+    let rebased_yaml = fs::read_to_string(ws_pnpm_path.join("node_modules/.modules.yaml")).unwrap();
+    assert!(!rebased_yaml.contains(&repo_str), "{rebased_yaml}");
+    let rebased_state =
+        fs::read_to_string(ws_pnpm_path.join("node_modules/.pnpm-workspace-state-v1.json"))
+            .unwrap();
+    assert!(!rebased_state.contains(&repo_str), "{rebased_state}");
+
+    // 6. 验证 pnpm 工作区（含跨目录联接 apps/ui）经过 Baseline 封存与恢复的完整链路
+    let bl_pnpm = cli(
+        &repo,
+        &[
+            "baseline",
+            "create",
+            "--name",
+            "pnpm-v1",
+            "--mode",
+            "lightweight",
+            "--task",
+            "pnpm-deps",
+            "--source-stable",
+            "--trust-config",
+        ],
+        true,
+    );
+    let bl_pnpm_id = bl_pnpm["data"]["baselineId"].as_str().unwrap().to_string();
+    assert_eq!(bl_pnpm["data"]["ready"], true);
+    assert!(
+        !bl_pnpm["data"]["entries"][0]["workspaceJunctions"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "跨目录联接 apps/ui 应保存为 workspaceJunctions: {bl_pnpm}"
+    );
+    let ws_pnpm_bl = cli(
+        &repo,
+        &[
+            "workspace",
+            "create",
+            "--name",
+            "pnpm-from-bl",
+            "--mode",
+            "lightweight",
+            "--task",
+            "pnpm-deps",
+            "--baseline",
+            &bl_pnpm_id,
+            "--trust-config",
+        ],
+        true,
+    );
+    let ws_pnpm_bl_id = ws_pnpm_bl["data"]["workspaceId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let ws_pnpm_bl_path = PathBuf::from(ws_pnpm_bl["data"]["path"].as_str().unwrap());
+    let bl_ui_real = fs::canonicalize(ws_pnpm_bl_path.join("node_modules/ui")).unwrap();
+    let bl_pkg_real = fs::canonicalize(ws_pnpm_bl_path.join("node_modules/pkg")).unwrap();
+    let ws_bl_canon = fs::canonicalize(&ws_pnpm_bl_path).unwrap();
+    assert!(
+        bl_ui_real.starts_with(&ws_bl_canon),
+        "{bl_ui_real:?} vs {ws_bl_canon:?}"
+    );
+    assert!(
+        bl_pkg_real.starts_with(&ws_bl_canon),
+        "{bl_pkg_real:?} vs {ws_bl_canon:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(ws_pnpm_bl_path.join("node_modules/ui/index.js")).unwrap(),
+        "module.exports = 'ui';\n"
+    );
+
+    // 清理测试创建的工作空间与 Baseline
+    cli(&repo, &["workspace", "remove", &ws_pnpm_id], true);
+    cli(&repo, &["workspace", "remove", &ws_pnpm_bl_id], true);
+    let bl_rec = cli(&repo, &["baseline", "recover", "--dry-run"], true);
+    assert_eq!(bl_rec["data"]["failed"], 0);
+    let bl_rm = cli(&repo, &["baseline", "remove", &bl_id], true);
+    assert_eq!(bl_rm["data"]["directoryRemoved"], true);
+    let bl_pnpm_rm = cli(&repo, &["baseline", "remove", &bl_pnpm_id], true);
+    assert_eq!(bl_pnpm_rm["data"]["directoryRemoved"], true);
+    let ws_rec = cli(&repo, &["workspace", "recover", "--dry-run"], true);
+    assert_eq!(ws_rec["data"]["failed"], 0);
 }

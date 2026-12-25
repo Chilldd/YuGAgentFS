@@ -8,7 +8,7 @@ fn invalid_usage(msg: &str) -> Error {
     Error::new("INVALID_ARGUMENT", "arguments", msg)
 }
 const USAGE_INIT: &str = "用法：yugfs init [--repo 路径] [--root 目录] [--dry-run]";
-const USAGE_CREATE: &str = "用法：yugfs workspace create [--repo 路径] [--from 版本] [--branch 名称 | --new-branch 名称] [--name 名称] [--path 路径] [--mode standard|lightweight|cached-copy|auto] [--task ID] [--source 工作树 --source-stable] [--trust-config] [--allow-copy] [--dry-run]";
+const USAGE_CREATE: &str = "用法：yugfs workspace create [--repo 路径] [--from 版本] [--branch 名称 | --new-branch 名称] [--name 名称] [--path 路径] [--mode standard|lightweight|cached-copy|auto] [--task ID] [--baseline 目标 | --source 工作树 --source-stable] [--trust-config] [--allow-copy] [--dry-run]";
 const USAGE_LIST: &str = "用法：yugfs workspace list [--repo 路径] [--all]";
 const USAGE_INFO: &str = "用法：yugfs workspace info <目标> [--repo 路径] [--all]";
 const USAGE_REMOVE: &str = "用法：yugfs workspace remove <目标> [--repo 路径] [--all] [--force] [--delete-branch] [--dry-run]";
@@ -52,6 +52,7 @@ fn parse(args: &[String], init: bool) -> Result<(Options, Option<PathBuf>, bool)
             }
             "--task" => o.tasks.push(next()?),
             "--source" => o.source = Some(next()?.into()),
+            "--baseline" => o.baseline = Some(next()?),
             "--source-stable" => o.source_stable = true,
             "--trust-config" => o.trust_config = true,
             "--allow-copy" => o.allow_copy = true,
@@ -240,6 +241,9 @@ fn show_info(v: &Value) {
     if let Some(branch) = v["actualBranch"].as_str().or_else(|| v["branch"].as_str()) {
         println!("分支  {branch}");
     }
+    if let Some(bl) = v["baselineId"].as_str() {
+        println!("来源基线  {bl}");
+    }
     println!(
         "目录存在 {}  身份匹配 {}  Git 登记 {}  已锁定 {}  可恢复 {}",
         v["directoryExists"],
@@ -359,6 +363,9 @@ fn show_create(data: &Value) {
     );
     if let Some(branch) = v["branch"].as_str() {
         println!("指定分支  {branch}");
+    }
+    if let Some(bl) = v["baselineId"].as_str() {
+        println!("使用基线  {bl}");
     }
     if v["management"]["needsInit"] == true && v["management"]["initialized"] == false {
         println!("首次创建时将初始化管理根")

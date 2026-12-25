@@ -2,6 +2,7 @@ mod execute;
 pub(crate) mod platform;
 use crate::{Error, Result, unsafe_path};
 pub use execute::{Cleanup, Report};
+pub(crate) use execute::{materialize_workspace_junction, verify_junction_targets_in_boundary};
 use platform::*;
 use serde::Serialize;
 use std::{
@@ -64,6 +65,9 @@ impl CancelToken {
         }
     }
 }
+fn is_zero(v: &u64) -> bool {
+    *v == 0
+}
 #[derive(Debug, Default, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Counts {
@@ -77,14 +81,18 @@ pub struct Counts {
     pub logical_bytes: u64,
     pub cloned_bytes: u64,
     pub written_bytes: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub sparse_hole_bytes: u64,
     pub partial_bytes: u64,
 }
 impl Counts {
-    fn add(&mut self, len: u64, aligned: u64) {
+    fn add_detailed(&mut self, len: u64, cloned: u64, written: u64) {
+        let transferred = cloned.saturating_add(written).min(len);
         self.logical_bytes += len;
-        self.cloned_bytes += aligned;
-        self.written_bytes += len - aligned;
-        match (aligned, len - aligned) {
+        self.cloned_bytes += cloned;
+        self.written_bytes += written;
+        self.sparse_hole_bytes += len.saturating_sub(transferred);
+        match (cloned, written) {
             (0, 0) => self.empty += 1,
             (0, _) => self.copied += 1,
             (_, 0) => self.cloned += 1,
@@ -118,17 +126,94 @@ struct Meta {
     mtime: i64,
     change: i64,
 }
+impl Meta {
+    fn is_sparse(&self) -> bool {
+        self.attrs & 0x0200 != 0
+    }
+}
 struct Item {
     path: PathBuf,
     meta: Meta,
     parent: Option<usize>,
     aligned: u64,
+    sparse_ranges: Vec<(u64, u64)>,
+}
+impl Item {
+    fn planned_clone_bytes(&self, cluster: u64) -> u64 {
+        let len = self.meta.len;
+        if len < cluster || cluster == 0 {
+            return 0;
+        }
+        let aligned = len - len % cluster;
+        if self.meta.is_sparse() {
+            execute::aligned_sparse_ranges(&self.sparse_ranges, aligned, cluster)
+                .into_iter()
+                .map(|(_, l)| l)
+                .sum()
+        } else {
+            aligned
+        }
+    }
+    fn planned_copy_bytes(&self) -> u64 {
+        if self.meta.is_sparse() {
+            self.sparse_ranges
+                .iter()
+                .map(|(off, rlen)| {
+                    off.saturating_add(*rlen)
+                        .min(self.meta.len)
+                        .saturating_sub(*off)
+                })
+                .sum()
+        } else {
+            self.meta.len
+        }
+    }
+    fn planned_tail_bytes(&self, aligned: u64) -> u64 {
+        if self.meta.len <= aligned {
+            return 0;
+        }
+        if self.meta.is_sparse() {
+            execute::tail_sparse_ranges(&self.sparse_ranges, aligned, self.meta.len)
+                .into_iter()
+                .map(|(_, l)| l)
+                .sum()
+        } else {
+            self.meta.len - aligned
+        }
+    }
+}
+struct Junction {
+    path: PathBuf,
+    meta: Meta,
+    parent: usize,
+    target_rel: PathBuf,
+    external_to_src: bool,
+}
+#[derive(Clone, Debug)]
+pub(crate) struct CapturedJunction {
+    pub path: String,
+    pub target_rel: String,
+    pub external_to_src: bool,
+}
+pub(crate) struct FilteredTransfer {
+    pub plan: Plan,
+    pub signature: String,
+    pub actual: Option<Counts>,
+    pub junctions: Vec<CapturedJunction>,
+}
+struct JunctionBounds {
+    src_chain: Chain,
+    src_final: String,
+    src_path: PathBuf,
+    dst_path: PathBuf,
 }
 struct Tree {
     source: Chain,
     target: Chain,
     dirs: Vec<Item>,
     files: Vec<Item>,
+    junctions: Vec<Junction>,
+    junction_bounds: Option<JunctionBounds>,
     plan: Plan,
 }
 #[derive(Default)]
@@ -183,6 +268,8 @@ pub struct Request<'a> {
     mode: CloneMode,
     cancel: CancelToken,
     callback: Option<Callback<'a>>,
+    junction_bounds: Option<(PathBuf, PathBuf)>,
+    defer_external_junctions: bool,
 }
 impl Engine {
     pub fn new() -> Self {
@@ -202,6 +289,8 @@ impl Engine {
             mode: CloneMode::Clone,
             cancel: CancelToken::default(),
             callback: None,
+            junction_bounds: None,
+            defer_external_junctions: false,
         }
     }
     pub fn probe(&self, a: impl AsRef<Path>, b: impl AsRef<Path>) -> Result<Probe> {
@@ -228,6 +317,18 @@ impl<'a> Request<'a> {
     /// 可能在复制线程回调，回调应尽快返回，不要同步等待同一引擎的其他操作。
     pub fn on_progress(mut self, f: impl Fn(Progress) + Send + Sync + 'a) -> Self {
         self.callback = Some(Arc::new(f));
+        self
+    }
+    pub(crate) fn internal_junctions(
+        mut self,
+        src_boundary: PathBuf,
+        dst_boundary: PathBuf,
+    ) -> Self {
+        self.junction_bounds = Some((src_boundary, dst_boundary));
+        self
+    }
+    pub(crate) fn defer_external_junctions(mut self) -> Self {
+        self.defer_external_junctions = true;
         self
     }
     fn notify(&self, stage: &'static str, files: u64) -> Result<()> {
@@ -291,9 +392,14 @@ impl<'a> Request<'a> {
         Ok(self.normalized()?.prepare()?.plan)
     }
     fn normalized(&self) -> Result<Self> {
+        let junction_bounds = match &self.junction_bounds {
+            Some((src_b, dst_b)) => Some((local(src_b)?, local(dst_b)?)),
+            None => None,
+        };
         Ok(Self {
             src: local(&self.src)?,
             dst: local(&self.dst)?,
+            junction_bounds,
             ..self.clone()
         })
     }
@@ -311,11 +417,34 @@ impl<'a> Request<'a> {
         {
             return Err(unsafe_path("不允许克隆整个卷根"));
         }
+        let junction_bounds = match &self.junction_bounds {
+            Some((src_b, dst_b)) => {
+                let src_path = local(src_b)?;
+                let dst_path = local(dst_b)?;
+                let src_chain = Chain::open(&src_path).map_err(|e| e.at(&src_path))?;
+                if !src_chain.last().metadata()?.is_dir() {
+                    return Err(unsafe_path("源边界路径不是目录").at(&src_path));
+                }
+                if !source.ids.contains(src_chain.ids.last().unwrap()) {
+                    return Err(unsafe_path("源路径超出允许边界").at(&self.src));
+                }
+                let src_final = final_path(src_chain.last())?;
+                Some(JunctionBounds {
+                    src_chain,
+                    src_final,
+                    src_path,
+                    dst_path,
+                })
+            }
+            None => None,
+        };
         let mut tree = Tree {
             source,
             target,
             dirs: vec![],
             files: vec![],
+            junctions: vec![],
+            junction_bounds,
             plan: Plan {
                 probe,
                 requested_mode: self.mode,
@@ -337,11 +466,17 @@ impl<'a> Request<'a> {
         let p = &mut tree.plan;
         p.scan_ms = t.elapsed().as_millis();
         p.plan_bytes = (tree.files.capacity() + tree.dirs.capacity()) * size_of::<Item>()
+            + tree.junctions.capacity() * size_of::<Junction>()
             + tree
                 .files
                 .iter()
                 .chain(&tree.dirs)
                 .map(|i| i.path.capacity())
+                .sum::<usize>()
+            + tree
+                .junctions
+                .iter()
+                .map(|j| j.path.capacity() + j.target_rel.capacity())
                 .sum::<usize>();
         if let Err(mut e) = result {
             p.planned.unfinished = p.discovered;
@@ -374,11 +509,24 @@ impl<'a> Request<'a> {
                 })
                 .stage("scan")
             })?;
+            let sparse_ranges = if !meta.dir && meta.is_sparse() && meta.len > 0 {
+                query_allocated_ranges(&f, meta.len).map_err(|e| {
+                    e.at(if path.as_os_str().is_empty() {
+                        &self.src
+                    } else {
+                        &path
+                    })
+                    .stage("scan")
+                })?
+            } else {
+                vec![]
+            };
             let item = Item {
                 path: path.clone(),
                 meta,
                 parent,
                 aligned: 0,
+                sparse_ranges,
             };
             if item.meta.dir {
                 let idx = tree.dirs.len();
@@ -391,15 +539,37 @@ impl<'a> Request<'a> {
                         continue;
                     }
                     let file = child(&f, &n, None, true).map_err(|e| e.at(&rel).stage("scan"))?;
+                    if let Some(bounds) = &tree.junction_bounds
+                        && is_link(&file).map_err(|e| e.at(&rel).stage("scan"))?
+                    {
+                        let (target_rel, external_to_src) =
+                            resolve_junction_target(&file, bounds, &tree.source, &rel)?;
+                        let meta = inspect_junction(&file).map_err(|e| e.at(&rel).stage("scan"))?;
+                        tree.junctions.push(Junction {
+                            path: rel,
+                            meta,
+                            parent: idx,
+                            target_rel,
+                            external_to_src,
+                        });
+                        continue;
+                    }
                     if file.metadata()?.is_dir() {
                         stack.push((rel, Some(idx), file))
                     } else {
                         let meta = inspect(&file).map_err(|e| e.at(&rel).stage("scan"))?;
+                        let sparse_ranges = if meta.is_sparse() && meta.len > 0 {
+                            query_allocated_ranges(&file, meta.len)
+                                .map_err(|e| e.at(&rel).stage("scan"))?
+                        } else {
+                            vec![]
+                        };
                         tree.files.push(Item {
                             path: rel,
                             meta,
                             parent: Some(idx),
                             aligned: 0,
+                            sparse_ranges,
                         });
                         tree.plan.discovered += 1;
                         if tree.plan.discovered.is_multiple_of(128) {
@@ -415,6 +585,72 @@ impl<'a> Request<'a> {
         self.notify("plan", tree.plan.discovered)
     }
 }
+fn relative_within_boundary(target_final: &str, bound_final: &str) -> Option<PathBuf> {
+    let t_norm = target_final.trim_end_matches('\\');
+    let b_norm = bound_final.trim_end_matches('\\');
+    let t_parts: Vec<&str> = t_norm.split('\\').collect();
+    let b_parts: Vec<&str> = b_norm.split('\\').collect();
+    if t_parts.len() < b_parts.len() {
+        return None;
+    }
+    for (tp, bp) in t_parts.iter().zip(&b_parts) {
+        if tp.to_lowercase() != bp.to_lowercase() {
+            return None;
+        }
+    }
+    let mut rel = PathBuf::new();
+    for part in &t_parts[b_parts.len()..] {
+        if !part.is_empty() {
+            rel.push(part);
+        }
+    }
+    Some(rel)
+}
+fn resolve_junction_target(
+    f: &File,
+    bounds: &JunctionBounds,
+    source_chain: &Chain,
+    rel: &Path,
+) -> Result<(PathBuf, bool)> {
+    let Some(raw_target) = read_junction_target(f).map_err(|e| e.at(rel).stage("scan"))? else {
+        return Err(unsafe_path("重解析点状态已变化").at(rel).stage("scan"));
+    };
+    let target_local = local(&raw_target).map_err(|e| e.at(rel).stage("scan"))?;
+    let target_chain = Chain::open(&target_local).map_err(|e| {
+        if e.code == "SOURCE_NOT_FOUND" {
+            unsafe_path("Junction 目标不存在").at(rel).stage("scan")
+        } else {
+            e.at(rel).stage("scan")
+        }
+    })?;
+    if !target_chain.last().metadata()?.is_dir() {
+        return Err(unsafe_path("Junction 目标不是目录").at(rel).stage("scan"));
+    }
+    if !target_chain
+        .ids
+        .contains(bounds.src_chain.ids.last().unwrap())
+    {
+        return Err(unsafe_path("Junction 目标超出允许边界")
+            .at(rel)
+            .stage("scan"));
+    }
+    let external_to_src = !target_chain.ids.contains(source_chain.ids.last().unwrap());
+    let target_final = final_path(target_chain.last()).map_err(|e| e.at(rel).stage("scan"))?;
+    let Some(target_rel) = relative_within_boundary(&target_final, &bounds.src_final) else {
+        return Err(unsafe_path("Junction 目标超出允许边界")
+            .at(rel)
+            .stage("scan"));
+    };
+    for part in target_rel.iter() {
+        let part = part.to_str().ok_or_else(|| {
+            unsafe_path("Junction 目标名称编码无效")
+                .at(rel)
+                .stage("scan")
+        })?;
+        name(part).map_err(|e| e.at(rel).stage("scan"))?;
+    }
+    Ok((target_rel, external_to_src))
+}
 fn changed(p: &Path) -> Error {
     Error::new("SOURCE_CHANGED", "validate", "对象身份或元数据已改变").at(p)
 }
@@ -426,9 +662,10 @@ fn decide(p: &mut Plan, files: &mut [Item]) {
         p.planned.empty = files.len() as u64;
         return;
     }
+    let has_cloneable = files.iter().any(|i| i.planned_clone_bytes(c) > 0);
     let reason = if let Some(err) = &p.probe.clone_unavailable {
         Some((err.code, err.message.as_str()))
-    } else if !files.iter().any(|i| i.meta.len >= c) {
+    } else if !has_cloneable {
         Some(("CLONE_UNSUPPORTED", "没有可共享的整簇"))
     } else {
         None
@@ -445,22 +682,24 @@ fn decide(p: &mut Plan, files: &mut [Item]) {
     }
     for i in files {
         let len = i.meta.len;
-        i.aligned = if copy || p.probe.clone_unavailable.is_some() {
-            0
+        let can_clone = !copy && p.probe.clone_unavailable.is_none();
+        i.aligned = if can_clone { len - len % c } else { 0 };
+        let (planned_cloned, planned_written) = if can_clone {
+            (i.planned_clone_bytes(c), i.planned_tail_bytes(i.aligned))
         } else {
-            len - len % c
+            (0, i.planned_copy_bytes())
         };
-        if mode == CloneMode::CloneOnly && len != i.aligned {
+        if mode == CloneMode::CloneOnly && planned_written > 0 {
             p.blockers.push(
                 Error::new(
                     "CLONE_UNSUPPORTED",
                     "plan",
-                    format!("需要读写 {} 字节", len - i.aligned),
+                    format!("需要读写 {} 字节", planned_written),
                 )
                 .at(&i.path),
             )
         }
-        p.planned.add(len, i.aligned)
+        p.planned.add_detailed(len, planned_cloned, planned_written)
     }
     if p.blockers.is_empty() {
         p.actual_mode = Some(if copy {
