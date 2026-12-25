@@ -7,7 +7,7 @@ use super::{
         DeepSample, OperationEvent, OperationStatus, STATS_SCHEMA_VERSION, VolumeSample,
         project_identity_from_key,
     },
-    store::{StatsConfig, StatsStore, i64_to_u64, sqlite_err, u64_to_i64},
+    store::{StatsConfig, StatsStore, i64_to_u64, retry_sqlite, sqlite_err, u64_to_i64},
 };
 use crate::{Error, Result, workspace};
 use rusqlite::{params, types::Value as SqlValue};
@@ -1085,27 +1085,24 @@ pub fn prune_stats(cfg: &StatsConfig, opts: &PruneOptions) -> Result<PruneReport
         });
     };
     let conn = store.conn();
-    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
-        .map_err(sqlite_err)?;
-    let ops = tx
-        .execute(
+    let (ops, vols, deeps) = retry_sqlite(|| {
+        let tx =
+            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+        let ops = tx.execute(
             "DELETE FROM operation_events WHERE started_at_utc_ms < ?1",
             params![cutoff],
-        )
-        .map_err(sqlite_err)? as u64;
-    let vols = tx
-        .execute(
+        )? as u64;
+        let vols = tx.execute(
             "DELETE FROM volume_samples WHERE sampled_at_utc_ms < ?1",
             params![cutoff],
-        )
-        .map_err(sqlite_err)? as u64;
-    let deeps = tx
-        .execute(
+        )? as u64;
+        let deeps = tx.execute(
             "DELETE FROM deep_samples WHERE sampled_at_utc_ms < ?1",
             params![cutoff],
-        )
-        .map_err(sqlite_err)? as u64;
-    tx.commit().map_err(sqlite_err)?;
+        )? as u64;
+        tx.commit()?;
+        Ok((ops, vols, deeps))
+    })?;
 
     Ok(PruneReport {
         stats_schema_version: STATS_SCHEMA_VERSION,

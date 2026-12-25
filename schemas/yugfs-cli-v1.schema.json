@@ -2223,6 +2223,25 @@
         "buildCount": { "type": "integer", "minimum": 0 },
         "projectCount": { "type": "integer", "minimum": 0 },
         "processWriteFailures": { "type": "integer", "minimum": 0 },
+        "persistedWriteFailures": { "type": "integer", "minimum": 0 },
+        "diagnosticsPath": { "$ref": "#/$defs/NullableString" },
+        "recentDiagnostics": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["timestampUtcMs", "pid", "stage", "errorCode", "message"],
+            "properties": {
+              "timestampUtcMs": { "type": "integer", "minimum": 0 },
+              "pid": { "type": "integer", "minimum": 0 },
+              "operationId": { "$ref": "#/$defs/NullableString" },
+              "operationKind": { "$ref": "#/$defs/NullableString" },
+              "stage": { "type": "string" },
+              "errorCode": { "type": "string" },
+              "message": { "type": "string" }
+            }
+          }
+        },
+        "lastDiagnostic": { "$ref": "#/$defs/NullableString" },
         "currentBuild": { "$ref": "#/$defs/BuildIdentity" }
       }
     },

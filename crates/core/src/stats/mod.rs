@@ -26,8 +26,9 @@ pub use deep::{
     probe_deep_clusters_vs_peers, query_file_extents,
 };
 pub use event::{
-    BuildIdentity, DeepSample, OperationEvent, OperationStatus, STATS_SCHEMA_VERSION, StatsStatus,
-    VolumeSample, current_build_identity, project_identity_from_key,
+    BuildIdentity, DeepSample, OperationEvent, OperationStatus, STATS_SCHEMA_VERSION,
+    StatsDiagnosticEntry, StatsStatus, VolumeSample, current_build_identity,
+    project_identity_from_key,
 };
 pub use query::{
     CapacityHistoryReport, CapacityPeriodSummary, CapacityQueryFilter, DEFAULT_HISTORY_LIMIT,
@@ -40,7 +41,9 @@ pub use query::{
 pub use sample::{
     SampleOptions, SampleReport, collect_and_record_sample, collect_and_record_sample_with_config,
 };
-pub use store::{StatsConfig, StatsStore, process_diagnostics, stats_status};
+pub use store::{
+    StatsConfig, StatsStore, process_diagnostics, read_persisted_diagnostics, stats_status,
+};
 
 /// 各阶段耗时统计（毫秒）。
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]

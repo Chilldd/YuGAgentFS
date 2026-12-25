@@ -1849,7 +1849,7 @@ fn cli_stats_observability_end_to_end_and_fault_isolation() {
     assert_matches_schema(&pruned, "stats prune yes");
     assert_eq!(pruned["data"]["operationEventsAffected"], 1);
 
-    // 8. 统计库损坏时，核心 clone 业务退出码与结果完全不受影响
+    // 8. 统计库损坏时，核心 clone 业务退出码与结果完全不受影响，且写入失败诊断持久化不随 CLI 退出丢失
     let corrupt_home = tmp.path().join("corrupt-home");
     fs::create_dir_all(corrupt_home.join("stats")).unwrap();
     fs::write(
@@ -1874,42 +1874,134 @@ fn cli_stats_observability_end_to_end_and_fault_isolation() {
     assert!(dst_corrupt.exists());
     let v: Value = serde_json::from_str(&stdout).unwrap();
     assert_matches_schema(&v, "clone with corrupt stats db");
+    let corrupt_op_id = v["operationId"].as_str().unwrap().to_owned();
 
-    // 9. 10 并发 CLI 子进程同时执行 clone，全部成功且事件完整记录
-    let conc_home = tmp.path().join("conc-home");
-    fs::create_dir_all(&conc_home).unwrap();
-    let mut handles = Vec::new();
-    for i in 0..10usize {
-        let h = conc_home.clone();
-        let s = src.clone();
-        let d = tmp.path().join(format!("conc-dst-{i}.bin"));
-        handles.push(std::thread::spawn(move || {
-            let (code, stdout, stderr) = run_cli_in(
-                &h,
-                &[
-                    "clone",
-                    s.to_str().unwrap(),
-                    d.to_str().unwrap(),
-                    "--mode",
-                    "copy",
-                    "--json",
-                ],
-                &[],
+    // 独立新进程执行 stats status 仍能读出上一个退出的 CLI 进程记录的持久化写入失败诊断
+    let (code, stdout, _) = run_cli_in(&corrupt_home, &["stats", "status", "--json"], &[]);
+    assert_eq!(code, 0);
+    let corrupt_st: Value = serde_json::from_str(&stdout).unwrap();
+    assert_matches_schema(&corrupt_st, "stats status after corrupt write failure");
+    assert!(
+        corrupt_st["data"]["persistedWriteFailures"]
+            .as_u64()
+            .unwrap()
+            >= 1,
+        "expected persistedWriteFailures >= 1: {corrupt_st}"
+    );
+    assert_eq!(
+        corrupt_st["data"]["recentDiagnostics"][0]["operationId"].as_str(),
+        Some(corrupt_op_id.as_str())
+    );
+    assert_eq!(
+        corrupt_st["data"]["recentDiagnostics"][0]["operationKind"].as_str(),
+        Some("clone")
+    );
+
+    // 8b. 数据库文件只读/权限不足时，核心业务不受影响且持久化诊断可追踪
+    let ro_home = tmp.path().join("readonly-home");
+    fs::create_dir_all(ro_home.join("stats")).unwrap();
+    let ro_db = ro_home.join("stats").join("observability.sqlite3");
+    // 先通过一次正常 clone 初始化数据库，再将 SQLite 文件设为只读
+    let dst_ro_init = tmp.path().join("dst-ro-init.bin");
+    let (code, _, _) = run_cli_in(
+        &ro_home,
+        &[
+            "clone",
+            src.to_str().unwrap(),
+            dst_ro_init.to_str().unwrap(),
+            "--mode",
+            "copy",
+            "--json",
+        ],
+        &[],
+    );
+    assert_eq!(code, 0);
+    let mut perms = fs::metadata(&ro_db).unwrap().permissions();
+    perms.set_readonly(true);
+    fs::set_permissions(&ro_db, perms).unwrap();
+    let dst_ro = tmp.path().join("dst-ro.bin");
+    let (code, stdout, _) = run_cli_in(
+        &ro_home,
+        &[
+            "clone",
+            src.to_str().unwrap(),
+            dst_ro.to_str().unwrap(),
+            "--mode",
+            "copy",
+            "--json",
+        ],
+        &[],
+    );
+    assert_eq!(code, 0);
+    assert!(dst_ro.exists());
+    let ro_clone: Value = serde_json::from_str(&stdout).unwrap();
+    assert_matches_schema(&ro_clone, "clone with readonly stats db");
+    let (code, stdout, _) = run_cli_in(&ro_home, &["stats", "status", "--json"], &[]);
+    assert_eq!(code, 0);
+    let ro_st: Value = serde_json::from_str(&stdout).unwrap();
+    assert!(
+        ro_st["data"]["persistedWriteFailures"].as_u64().unwrap() >= 1,
+        "expected persisted diagnostic for readonly db: {ro_st}"
+    );
+    // 恢复可写属性以便 tempdir 清理
+    let mut perms = fs::metadata(&ro_db).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    perms.set_readonly(false);
+    let _ = fs::set_permissions(&ro_db, perms);
+
+    // 9. 1、3、5、10 并发 CLI 子进程冷启动同时执行 clone（重复验证），全部成功且事件零丢失
+    for &(n_procs, rounds) in &[(1usize, 1usize), (3, 1), (5, 2), (10, 3)] {
+        for round in 0..rounds {
+            let conc_home = tmp.path().join(format!("conc-home-{n_procs}-r{round}"));
+            fs::create_dir_all(&conc_home).unwrap();
+            let barrier = std::sync::Arc::new(std::sync::Barrier::new(n_procs));
+            let mut handles = Vec::new();
+            for i in 0..n_procs {
+                let h = conc_home.clone();
+                let s = src.clone();
+                let d = tmp
+                    .path()
+                    .join(format!("conc-dst-{n_procs}-r{round}-{i}.bin"));
+                let b = std::sync::Arc::clone(&barrier);
+                handles.push(std::thread::spawn(move || {
+                    b.wait();
+                    let (code, stdout, stderr) = run_cli_in(
+                        &h,
+                        &[
+                            "clone",
+                            s.to_str().unwrap(),
+                            d.to_str().unwrap(),
+                            "--mode",
+                            "copy",
+                            "--json",
+                        ],
+                        &[],
+                    );
+                    assert_eq!(
+                        code, 0,
+                        "并发子进程 n={n_procs} round={round} idx={i} 失败: stderr={stderr} stdout={stdout}"
+                    );
+                    assert!(d.exists());
+                }));
+            }
+            for h in handles {
+                h.join().unwrap();
+            }
+            let (code, stdout, _) = run_cli_in(&conc_home, &["stats", "status", "--json"], &[]);
+            assert_eq!(code, 0);
+            let st: Value = serde_json::from_str(&stdout).unwrap();
+            assert_eq!(
+                st["data"]["operationEventCount"],
+                json!(n_procs as u64),
+                "并发 n={n_procs} round={round} 统计事件丢失: {st}"
             );
             assert_eq!(
-                code, 0,
-                "并发子进程 {i} 失败: stderr={stderr} stdout={stdout}"
+                st["data"]["persistedWriteFailures"].as_u64().unwrap_or(0),
+                0,
+                "并发 n={n_procs} round={round} 不应产生写入失败诊断: {st}"
             );
-            assert!(d.exists());
-        }));
+        }
     }
-    for h in handles {
-        h.join().unwrap();
-    }
-    let (code, stdout, _) = run_cli_in(&conc_home, &["stats", "status", "--json"], &[]);
-    assert_eq!(code, 0);
-    let st: Value = serde_json::from_str(&stdout).unwrap();
-    assert_eq!(st["data"]["operationEventCount"], 10);
 
     // 10. 外部目录 workspace stats --deep 与 workspace settle --deep 契约与自动容量采样验证
     let ext_dir = tmp.path().join("ext-worktree");

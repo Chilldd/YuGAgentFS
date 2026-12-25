@@ -218,6 +218,21 @@ pub struct DeepSample {
     pub caveats: Vec<String>,
 }
 
+/// 单条持久化的统计写入失败诊断记录（独立于 SQLite，CLI 退出后仍可追踪）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatsDiagnosticEntry {
+    pub timestamp_utc_ms: u64,
+    pub pid: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_kind: Option<String>,
+    pub stage: String,
+    pub error_code: String,
+    pub message: String,
+}
+
 /// 本地统计库状态与诊断信息。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -244,6 +259,12 @@ pub struct StatsStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest_deep_sample_utc_ms: Option<u64>,
     pub process_write_failures: u64,
+    #[serde(default)]
+    pub persisted_write_failures: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostics_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_diagnostics: Vec<StatsDiagnosticEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_diagnostic: Option<String>,
     pub current_build: BuildIdentity,

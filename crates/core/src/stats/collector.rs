@@ -6,7 +6,7 @@ use super::{
         OperationEvent, OperationStatus, STATS_SCHEMA_VERSION, VolumeSample,
         current_build_identity, project_identity_from_key,
     },
-    store::{StatsConfig, StatsStore, record_diagnostic},
+    store::{StatsConfig, StatsStore, record_diagnostic_for},
 };
 use crate::{Result, storage::Counts, volume};
 use std::{
@@ -292,7 +292,14 @@ impl OperationCollector {
         let cfg = match StatsConfig::from_env() {
             Ok(c) => c,
             Err(e) => {
-                record_diagnostic(format!("无法解析统计配置：{}", e.message));
+                record_diagnostic_for(
+                    None,
+                    Some(&self.operation_id),
+                    Some(self.kind),
+                    "config",
+                    e.code,
+                    format!("无法解析统计配置：{}", e.message),
+                );
                 return;
             }
         };
@@ -360,34 +367,53 @@ impl OperationCollector {
         match StatsStore::open_write(&cfg) {
             Ok(mut store) => {
                 if let Err(e) = store.record_operation(&build, &event) {
-                    record_diagnostic(format!("写入统计事件失败：{}", e.message));
+                    record_diagnostic_for(
+                        Some(&cfg),
+                        Some(&self.operation_id),
+                        Some(self.kind),
+                        "record_operation",
+                        e.code,
+                        format!("写入统计事件失败：{}", e.message),
+                    );
                     return;
                 }
                 if status == OperationStatus::Succeeded
                     && let Some(ref vol_path) = self.sample_volume_path
                 {
                     try_record_auto_volume_sample(
+                        &cfg,
                         &mut store,
                         &build,
                         vol_path,
                         &self.operation_id,
+                        self.kind,
                         finished_at_utc_ms,
                         self.force_volume_sample,
                     );
                 }
             }
             Err(e) => {
-                record_diagnostic(format!("打开统计数据库失败：{}", e.message));
+                record_diagnostic_for(
+                    Some(&cfg),
+                    Some(&self.operation_id),
+                    Some(self.kind),
+                    "open_write",
+                    e.code,
+                    format!("打开统计数据库失败：{}", e.message),
+                );
             }
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn try_record_auto_volume_sample(
+    cfg: &StatsConfig,
     store: &mut StatsStore,
     build: &super::event::BuildIdentity,
     path: &std::path::Path,
     operation_id: &str,
+    operation_kind: &str,
     now_ms: u64,
     force: bool,
 ) {
@@ -425,7 +451,14 @@ fn try_record_auto_volume_sample(
         trigger: "operation".into(),
     };
     if let Err(e) = store.record_volume_sample(build, &sample) {
-        record_diagnostic(format!("自动记录卷容量样本失败：{}", e.message));
+        record_diagnostic_for(
+            Some(cfg),
+            Some(operation_id),
+            Some(operation_kind),
+            "record_volume_sample",
+            e.code,
+            format!("自动记录卷容量样本失败：{}", e.message),
+        );
     }
 }
 

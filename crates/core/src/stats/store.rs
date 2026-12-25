@@ -1,37 +1,72 @@
 //! 本地 SQLite 统计存储、路径安全预检、schema 迁移与故障诊断。
 
-use super::event::{
-    BuildIdentity, DeepSample, OperationEvent, STATS_SCHEMA_VERSION, StatsStatus, VolumeSample,
-    current_build_identity,
+use super::{
+    collector::now_utc_ms,
+    event::{
+        BuildIdentity, DeepSample, OperationEvent, STATS_SCHEMA_VERSION, StatsDiagnosticEntry,
+        StatsStatus, VolumeSample, current_build_identity,
+    },
 };
 use crate::{
     Error, Result,
-    storage::platform::{Chain, local, reject_link},
+    storage::platform::{Chain, local, open_lock_file, reject_link, try_lock_file},
     unsafe_path,
 };
-use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
+use rusqlite::{Connection, ErrorCode, OpenFlags, TransactionBehavior, params};
 use std::{
-    fs,
+    fs::{self, File, OpenOptions},
+    io::{BufRead, BufReader, Write},
+    os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::{
         Mutex,
         atomic::{AtomicU64, Ordering},
     },
-    time::Duration,
+    thread,
+    time::{Duration, Instant},
 };
+use windows::Win32::Storage::FileSystem::{FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES};
 
-const BUSY_TIMEOUT_MS: u64 = 200;
+/// 单次 SQLite 锁等待上限（无竞争时 0 开销；高并发下吸收多进程冷启动与短事务争用）。
+const BUSY_TIMEOUT_MS: u64 = 3_000;
+/// 跨进程冷启动初始化锁与 SQLite 事务瞬态忙重试总上限。
+const SQLITE_RETRY_MAX_WAIT_MS: u64 = 5_000;
 const STATS_DIR_NAME: &str = "stats";
 const STATS_DB_FILE: &str = "observability.sqlite3";
+const STATS_INIT_LOCK_FILE: &str = ".stats-init.lock";
+const STATS_DIAGNOSTICS_FILE: &str = "diagnostics.jsonl";
+const MAX_DIAGNOSTICS_FILE_BYTES: u64 = 64 * 1024;
+const KEEP_DIAGNOSTICS_ON_TRIM: usize = 50;
+const RECENT_DIAGNOSTICS_LIMIT: usize = 20;
 
 static PROCESS_WRITE_FAILURES: AtomicU64 = AtomicU64::new(0);
 static LAST_DIAGNOSTIC: Mutex<Option<String>> = Mutex::new(None);
 
-/// 记录本进程内最近一次统计诊断消息（永不向上抛错影响业务）。
-pub(crate) fn record_diagnostic(msg: impl Into<String>) {
+/// 记录本进程统计写入失败诊断，并在具备本地统计目录时持久化到独立诊断日志（CLI 退出不丢失）。
+pub(crate) fn record_diagnostic_for(
+    cfg: Option<&StatsConfig>,
+    operation_id: Option<&str>,
+    operation_kind: Option<&str>,
+    stage: &str,
+    error_code: &str,
+    msg: impl Into<String>,
+) {
+    let message = msg.into();
     PROCESS_WRITE_FAILURES.fetch_add(1, Ordering::Relaxed);
     if let Ok(mut guard) = LAST_DIAGNOSTIC.lock() {
-        *guard = Some(msg.into());
+        *guard = Some(message.clone());
+    }
+    if let Some(cfg) = cfg {
+        let entry = StatsDiagnosticEntry {
+            timestamp_utc_ms: now_utc_ms(),
+            pid: std::process::id(),
+            operation_id: operation_id.filter(|s| !s.is_empty()).map(str::to_owned),
+            operation_kind: operation_kind.filter(|s| !s.is_empty()).map(str::to_owned),
+            stage: stage.to_owned(),
+            error_code: error_code.to_owned(),
+            message,
+        };
+        let _ = append_persisted_diagnostic(cfg, &entry);
     }
 }
 
@@ -40,6 +75,132 @@ pub fn process_diagnostics() -> (u64, Option<String>) {
     let count = PROCESS_WRITE_FAILURES.load(Ordering::Relaxed);
     let last = LAST_DIAGNOSTIC.lock().ok().and_then(|g| g.clone());
     (count, last)
+}
+
+fn is_unc_path(path: &Path) -> bool {
+    let s = path.to_string_lossy();
+    (s.starts_with(r"\\") && !s.starts_with(r"\\?\"))
+        || s.to_ascii_uppercase().starts_with(r"\\?\UNC\")
+}
+
+fn append_persisted_diagnostic(cfg: &StatsConfig, entry: &StatsDiagnosticEntry) -> Result<()> {
+    let diag_path = cfg.diagnostics_path();
+    if is_unc_path(&diag_path) {
+        return Err(unsafe_path("禁止在网络共享路径上写入统计诊断日志"));
+    }
+    let stats_dir = diag_path
+        .parent()
+        .ok_or_else(|| unsafe_path("统计诊断路径缺少父目录"))?;
+    ensure_safe_stats_dir(&cfg.home_dir, stats_dir, true)?;
+
+    if diag_path.exists() {
+        verify_regular_non_link_file(&diag_path)?;
+    }
+
+    let line = serde_json::to_string(entry)
+        .map_err(|e| Error::new("IO_ERROR", "stats", format!("序列化统计诊断失败：{e}")))?;
+    let mut f = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .share_mode(7)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(&diag_path)?;
+    reject_link(&f)?;
+    writeln!(f, "{line}")?;
+    f.flush()?;
+
+    if f.metadata()
+        .is_ok_and(|m| m.len() > MAX_DIAGNOSTICS_FILE_BYTES)
+    {
+        drop(f);
+        let _ = trim_persisted_diagnostics(stats_dir, &diag_path);
+    }
+    Ok(())
+}
+
+fn trim_persisted_diagnostics(stats_dir: &Path, diag_path: &Path) -> Result<()> {
+    let Ok(_lock) = try_acquire_init_lock_once(stats_dir) else {
+        return Ok(());
+    };
+    let Ok(f) = OpenOptions::new()
+        .read(true)
+        .share_mode(7)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(diag_path)
+    else {
+        return Ok(());
+    };
+    if reject_link(&f).is_err() {
+        return Ok(());
+    }
+    let lines: Vec<String> = BufReader::new(f)
+        .lines()
+        .map_while(|l| l.ok())
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    if lines.len() <= KEEP_DIAGNOSTICS_ON_TRIM {
+        return Ok(());
+    }
+    let keep = &lines[lines.len() - KEEP_DIAGNOSTICS_ON_TRIM..];
+    let tmp = stats_dir.join(format!(".diag-trim-{}.tmp", std::process::id()));
+    if let Ok(mut out) = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(&tmp)
+    {
+        for l in keep {
+            let _ = writeln!(out, "{l}");
+        }
+        let _ = out.flush();
+        drop(out);
+        let _ = fs::rename(&tmp, diag_path);
+        let _ = fs::remove_file(&tmp);
+    }
+    Ok(())
+}
+
+/// 只读加载持久化统计诊断日志（文件不存在时不创建任何目录或文件）。
+pub fn read_persisted_diagnostics(cfg: &StatsConfig) -> (u64, Vec<StatsDiagnosticEntry>) {
+    let diag_path = cfg.diagnostics_path();
+    if !diag_path.exists() || is_unc_path(&diag_path) {
+        return (0, Vec::new());
+    }
+    let Some(stats_dir) = diag_path.parent() else {
+        return (0, Vec::new());
+    };
+    if ensure_safe_stats_dir(&cfg.home_dir, stats_dir, false).is_err() {
+        return (0, Vec::new());
+    }
+    let Ok(f) = OpenOptions::new()
+        .read(true)
+        .share_mode(7)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(&diag_path)
+    else {
+        return (0, Vec::new());
+    };
+    if reject_link(&f).is_err() || !f.metadata().is_ok_and(|m| m.is_file()) {
+        return (0, Vec::new());
+    }
+    let mut entries = Vec::new();
+    for line in BufReader::new(f).lines().map_while(|l| l.ok()) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(entry) = serde_json::from_str::<StatsDiagnosticEntry>(trimmed) {
+            entries.push(entry);
+        }
+    }
+    let total = entries.len() as u64;
+    let recent: Vec<StatsDiagnosticEntry> = entries
+        .into_iter()
+        .rev()
+        .take(RECENT_DIAGNOSTICS_LIMIT)
+        .collect();
+    (total, recent)
 }
 
 /// 统计子系统配置（从环境变量与标准目录解析，零全局可变状态依赖）。
@@ -89,6 +250,13 @@ impl StatsConfig {
             db_path,
         })
     }
+
+    /// 持久化统计写入失败诊断日志路径（独立于 SQLite，位于 `stats/diagnostics.jsonl`）。
+    pub fn diagnostics_path(&self) -> PathBuf {
+        self.home_dir
+            .join(STATS_DIR_NAME)
+            .join(STATS_DIAGNOSTICS_FILE)
+    }
 }
 
 fn resolve_home_dir() -> Result<PathBuf> {
@@ -111,46 +279,122 @@ fn resolve_home_dir() -> Result<PathBuf> {
     local(&raw)
 }
 
+fn ensure_safe_stats_dir(home_dir: &Path, stats_dir: &Path, create_dir: bool) -> Result<()> {
+    if create_dir {
+        if !home_dir.exists() {
+            fs::create_dir_all(home_dir)?;
+        }
+        Chain::plain(home_dir)?;
+        if !stats_dir.exists() {
+            fs::create_dir_all(stats_dir)?;
+        }
+        Chain::plain(stats_dir)?;
+    } else if stats_dir.exists() {
+        Chain::plain(stats_dir)?;
+    }
+    Ok(())
+}
+
+fn verify_regular_non_link_file(path: &Path) -> Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || meta.is_dir() {
+        return Err(unsafe_path("统计文件路径不允许为目录或符号链接").at(path));
+    }
+    // 仅请求 FILE_READ_ATTRIBUTES 且允许全部共享模式，绝不与 SQLite 锁产生冲突
+    let file = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES.0)
+        .share_mode(7)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(path)?;
+    reject_link(&file)?;
+    Ok(())
+}
+
 /// 打开前路径安全检查：确保已有目录链与目标文件不是重解析点（符号链接/Junction）。
 fn verify_safe_db_path(cfg: &StatsConfig, create_dir: bool) -> Result<()> {
-    let s = cfg.db_path.to_string_lossy();
-    if s.starts_with(r"\\") && !s.starts_with(r"\\?\")
-        || s.to_ascii_uppercase().starts_with(r"\\?\UNC\")
-    {
+    if is_unc_path(&cfg.db_path) {
         return Err(unsafe_path("禁止在网络共享路径上打开统计数据库"));
     }
     let stats_dir = cfg
         .db_path
         .parent()
         .ok_or_else(|| unsafe_path("统计数据库路径缺少父目录"))?;
-
-    if create_dir {
-        if cfg.home_dir.exists() {
-            Chain::plain(&cfg.home_dir)?;
-        } else {
-            fs::create_dir_all(&cfg.home_dir)?;
-            Chain::plain(&cfg.home_dir)?;
-        }
-        if stats_dir.exists() {
-            Chain::plain(stats_dir)?;
-        } else {
-            fs::create_dir_all(stats_dir)?;
-            Chain::plain(stats_dir)?;
-        }
-    } else if stats_dir.exists() {
-        Chain::plain(stats_dir)?;
-    }
+    ensure_safe_stats_dir(&cfg.home_dir, stats_dir, create_dir)?;
 
     if cfg.db_path.exists() {
-        let meta = fs::symlink_metadata(&cfg.db_path)?;
-        if meta.file_type().is_symlink() || meta.is_dir() {
-            return Err(unsafe_path("统计数据库路径不允许为目录或符号链接").at(&cfg.db_path));
-        }
-        if let Ok(file) = fs::OpenOptions::new().read(true).open(&cfg.db_path) {
-            reject_link(&file)?;
-        }
+        verify_regular_non_link_file(&cfg.db_path)?;
     }
     Ok(())
+}
+
+fn is_sqlite_transient_busy(e: &rusqlite::Error) -> bool {
+    matches!(
+        e,
+        rusqlite::Error::SqliteFailure(err, _)
+            if matches!(err.code, ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
+                || (err.extended_code & 0xFF) == 15 // SQLITE_PROTOCOL
+    )
+}
+
+/// 对 SQLite 瞬态锁竞争（`SQLITE_BUSY` / `SQLITE_LOCKED` / `SQLITE_PROTOCOL`）执行有界抖动退避重试。
+pub(crate) fn retry_sqlite<T, F>(mut op: F) -> Result<T>
+where
+    F: FnMut() -> rusqlite::Result<T>,
+{
+    let start = Instant::now();
+    let max_wait = Duration::from_millis(SQLITE_RETRY_MAX_WAIT_MS);
+    let pid = u64::from(std::process::id());
+    let mut attempt = 0u32;
+    loop {
+        match op() {
+            Ok(v) => return Ok(v),
+            Err(e) if is_sqlite_transient_busy(&e) && start.elapsed() < max_wait => {
+                let base = (2u64 << attempt.min(5)).min(64);
+                let jitter = (pid.wrapping_mul(7).wrapping_add(u64::from(attempt) * 13)) % 19;
+                let sleep_ms = (base + jitter).min(90);
+                attempt = attempt.saturating_add(1);
+                thread::sleep(Duration::from_millis(sleep_ms));
+            }
+            Err(e) => return Err(sqlite_err(e)),
+        }
+    }
+}
+
+fn try_acquire_init_lock_once(stats_dir: &Path) -> Result<Option<File>> {
+    let dir_chain = Chain::plain(stats_dir)?;
+    let lock_file = open_lock_file(dir_chain.last(), STATS_INIT_LOCK_FILE, true)?;
+    if try_lock_file(&lock_file, true)? {
+        Ok(Some(lock_file))
+    } else {
+        Ok(None)
+    }
+}
+
+/// 跨进程冷启动与迁移初始化排他锁（仅在首次建库、切换 WAL 或执行 Schema 迁移时获取；
+/// 常态 WAL + 最新 Schema 快速路径完全不触碰该锁；释放时仅关闭句柄，不删除锁文件以规避 Windows DELETE_PENDING 竞态）。
+fn acquire_init_lock(stats_dir: &Path) -> Result<File> {
+    let dir_chain = Chain::plain(stats_dir)?;
+    let lock_file = open_lock_file(dir_chain.last(), STATS_INIT_LOCK_FILE, true)?;
+    let start = Instant::now();
+    let max_wait = Duration::from_millis(SQLITE_RETRY_MAX_WAIT_MS);
+    let pid = u64::from(std::process::id());
+    let mut attempt = 0u32;
+    loop {
+        if try_lock_file(&lock_file, true)? {
+            return Ok(lock_file);
+        }
+        if start.elapsed() >= max_wait {
+            return Err(Error::new(
+                "STATS_DB_LOCKED",
+                "stats",
+                "等待统计数据库初始化锁超时",
+            ));
+        }
+        let base = (2u64 << attempt.min(5)).min(50);
+        let jitter = (pid.wrapping_mul(11).wrapping_add(u64::from(attempt) * 7)) % 13;
+        attempt = attempt.saturating_add(1);
+        thread::sleep(Duration::from_millis(base + jitter));
+    }
 }
 
 /// 受控 `u64 -> i64` 转换；超出 `i64::MAX` 返回 `None` 避免静默回绕。
@@ -182,17 +426,47 @@ pub struct StatsStore {
 
 impl StatsStore {
     /// 以可写模式打开统计库并执行幂等迁移（必要时创建 `stats/` 目录）。
+    ///
+    /// - 常态快速路径（数据库已存在、已处于 WAL 且 schema 为最新）：零锁文件开销，直接执行短事务。
+    /// - 冷启动/WAL 切换/Schema 迁移路径：通过跨进程文件锁串行化初始化，彻底消除并发 `SQLITE_BUSY` 丢记录问题。
     pub fn open_write(cfg: &StatsConfig) -> Result<Self> {
         if !cfg.enabled {
             return Err(Error::new("STATS_DISABLED", "stats", "本地统计已禁用"));
         }
         verify_safe_db_path(cfg, true)?;
+        let stats_dir = cfg
+            .db_path
+            .parent()
+            .ok_or_else(|| unsafe_path("统计数据库路径缺少父目录"))?;
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
             | OpenFlags::SQLITE_OPEN_CREATE
             | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let conn = Connection::open_with_flags(&cfg.db_path, flags).map_err(sqlite_err)?;
-        configure_connection(&conn, true)?;
-        migrate_if_needed(&conn)?;
+
+        // 首次建库冷启动路径：先持有跨进程初始化锁再建库、切 WAL、建表，避免多进程同时升级锁死锁
+        if !cfg.db_path.exists() {
+            let _init_lock = acquire_init_lock(stats_dir)?;
+            let conn = retry_sqlite(|| Connection::open_with_flags(&cfg.db_path, flags))?;
+            configure_connection_base(&conn, true)?;
+            ensure_wal_and_migrated_locked(&conn)?;
+            return Ok(Self { conn });
+        }
+
+        let conn = retry_sqlite(|| Connection::open_with_flags(&cfg.db_path, flags))?;
+        configure_connection_base(&conn, true)?;
+
+        // 快速路径检查：若已处于 WAL 且版本一致，无需获取初始化锁
+        if let Ok((mode, ver)) = probe_journal_and_version(&conn) {
+            if ver > STATS_SCHEMA_VERSION {
+                return Err(unsupported_schema_err(ver, "已禁用写入"));
+            }
+            if mode.eq_ignore_ascii_case("wal") && ver == STATS_SCHEMA_VERSION {
+                return Ok(Self { conn });
+            }
+        }
+
+        // 需要切换 WAL 或迁移（或并发初始化期间探测受阻）：获取跨进程初始化锁后幂等收口
+        let _init_lock = acquire_init_lock(stats_dir)?;
+        ensure_wal_and_migrated_locked(&conn)?;
         Ok(Self { conn })
     }
 
@@ -203,17 +477,11 @@ impl StatsStore {
         }
         verify_safe_db_path(cfg, false)?;
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let conn = Connection::open_with_flags(&cfg.db_path, flags).map_err(sqlite_err)?;
-        configure_connection(&conn, false)?;
+        let conn = retry_sqlite(|| Connection::open_with_flags(&cfg.db_path, flags))?;
+        configure_connection_base(&conn, false)?;
         let ver = read_schema_version(&conn)?;
         if ver > STATS_SCHEMA_VERSION {
-            return Err(Error::new(
-                "STATS_SCHEMA_UNSUPPORTED",
-                "stats",
-                format!(
-                    "统计数据库 schema 版本（{ver}）高于当前程序支持版本（{STATS_SCHEMA_VERSION}），已拒绝读取"
-                ),
-            ));
+            return Err(unsupported_schema_err(ver, "已拒绝读取"));
         }
         Ok(Some(Self { conn }))
     }
@@ -224,22 +492,23 @@ impl StatsStore {
             return Ok(None);
         }
         verify_safe_db_path(cfg, false)?;
+        let stats_dir = cfg
+            .db_path
+            .parent()
+            .ok_or_else(|| unsafe_path("统计数据库路径缺少父目录"))?;
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let conn = Connection::open_with_flags(&cfg.db_path, flags).map_err(sqlite_err)?;
-        configure_connection(&conn, true)?;
-        let ver = read_schema_version(&conn)?;
-        if ver > STATS_SCHEMA_VERSION {
-            return Err(Error::new(
-                "STATS_SCHEMA_UNSUPPORTED",
-                "stats",
-                format!(
-                    "统计数据库 schema 版本（{ver}）高于当前程序支持版本（{STATS_SCHEMA_VERSION}），禁止修改"
-                ),
-            ));
+        let conn = retry_sqlite(|| Connection::open_with_flags(&cfg.db_path, flags))?;
+        configure_connection_base(&conn, true)?;
+        if let Ok((mode, ver)) = probe_journal_and_version(&conn) {
+            if ver > STATS_SCHEMA_VERSION {
+                return Err(unsupported_schema_err(ver, "禁止修改"));
+            }
+            if mode.eq_ignore_ascii_case("wal") && ver == STATS_SCHEMA_VERSION {
+                return Ok(Some(Self { conn }));
+            }
         }
-        if ver == 0 {
-            migrate_if_needed(&conn)?;
-        }
+        let _init_lock = acquire_init_lock(stats_dir)?;
+        ensure_wal_and_migrated_locked(&conn)?;
         Ok(Some(Self { conn }))
     }
 
@@ -260,23 +529,8 @@ impl StatsStore {
             .and_then(i64_to_u64)
     }
 
-    /// 单次短事务写入终态操作事件（幂等：`operation_id` 冲突时忽略，不重复计数）。
+    /// 单次短事务写入终态操作事件（幂等：`operation_id` 冲突时忽略，不重复计数；带瞬态锁冲突重试）。
     pub fn record_operation(&mut self, build: &BuildIdentity, ev: &OperationEvent) -> Result<()> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(sqlite_err)?;
-        upsert_build(&tx, build, ev.started_at_utc_ms)?;
-        if let Some(pid) = ev.project_id.as_deref() {
-            upsert_project(
-                &tx,
-                pid,
-                ev.project_display_name.as_deref(),
-                ev.started_at_utc_ms,
-                ev.finished_at_utc_ms,
-            )?;
-        }
-
         let mut complete = ev.data_complete;
         let started = u64_to_i64(ev.started_at_utc_ms).unwrap_or(i64::MAX);
         let finished = u64_to_i64(ev.finished_at_utc_ms).unwrap_or(i64::MAX);
@@ -291,157 +545,183 @@ impl StatsStore {
         let partial_bytes = opt_u64_to_i64(ev.partial_bytes, &mut complete);
         let recovered_items = opt_u64_to_i64(ev.recovered_items, &mut complete);
 
-        tx.execute(
-            "INSERT OR IGNORE INTO operation_events (
-                operation_id, build_id, project_id, workspace_id, volume_id, kind,
-                started_at_utc_ms, finished_at_utc_ms, status, duration_ms,
-                requested_mode, actual_mode, clone_supported, clone_verified,
-                scanned_files, logical_bytes, cloned_bytes, written_bytes, partial_bytes,
-                recovered_items, counts_json, timings_json, error_code, error_stage,
-                data_complete, event_schema_version
-            ) VALUES (
-                ?1, ?2, ?3, ?4, ?5, ?6,
-                ?7, ?8, ?9, ?10,
-                ?11, ?12, ?13, ?14,
-                ?15, ?16, ?17, ?18, ?19,
-                ?20, ?21, ?22, ?23, ?24,
-                ?25, ?26
-            )",
-            params![
-                ev.operation_id,
-                ev.build_id,
-                ev.project_id,
-                ev.workspace_id,
-                ev.volume_id,
-                ev.kind,
-                started,
-                finished,
-                ev.status.as_str(),
-                duration,
-                ev.requested_mode,
-                ev.actual_mode,
-                ev.clone_supported.map(i64::from),
-                ev.clone_verified.map(i64::from),
-                scanned_files,
-                logical_bytes,
-                cloned_bytes,
-                written_bytes,
-                partial_bytes,
-                recovered_items,
-                ev.counts_json,
-                ev.timings_json,
-                ev.error_code,
-                ev.error_stage,
-                i64::from(complete),
-                i64::from(ev.event_schema_version),
-            ],
-        )
-        .map_err(sqlite_err)?;
-
-        tx.commit().map_err(sqlite_err)?;
-        Ok(())
+        retry_sqlite(|| {
+            let tx = self
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            upsert_build_sql(&tx, build, ev.started_at_utc_ms)?;
+            if let Some(pid) = ev.project_id.as_deref() {
+                upsert_project_sql(
+                    &tx,
+                    pid,
+                    ev.project_display_name.as_deref(),
+                    ev.started_at_utc_ms,
+                    ev.finished_at_utc_ms,
+                )?;
+            }
+            tx.execute(
+                "INSERT OR IGNORE INTO operation_events (
+                    operation_id, build_id, project_id, workspace_id, volume_id, kind,
+                    started_at_utc_ms, finished_at_utc_ms, status, duration_ms,
+                    requested_mode, actual_mode, clone_supported, clone_verified,
+                    scanned_files, logical_bytes, cloned_bytes, written_bytes, partial_bytes,
+                    recovered_items, counts_json, timings_json, error_code, error_stage,
+                    data_complete, event_schema_version
+                ) VALUES (
+                    ?1, ?2, ?3, ?4, ?5, ?6,
+                    ?7, ?8, ?9, ?10,
+                    ?11, ?12, ?13, ?14,
+                    ?15, ?16, ?17, ?18, ?19,
+                    ?20, ?21, ?22, ?23, ?24,
+                    ?25, ?26
+                )",
+                params![
+                    ev.operation_id,
+                    ev.build_id,
+                    ev.project_id,
+                    ev.workspace_id,
+                    ev.volume_id,
+                    ev.kind,
+                    started,
+                    finished,
+                    ev.status.as_str(),
+                    duration,
+                    ev.requested_mode,
+                    ev.actual_mode,
+                    ev.clone_supported.map(i64::from),
+                    ev.clone_verified.map(i64::from),
+                    scanned_files,
+                    logical_bytes,
+                    cloned_bytes,
+                    written_bytes,
+                    partial_bytes,
+                    recovered_items,
+                    ev.counts_json,
+                    ev.timings_json,
+                    ev.error_code,
+                    ev.error_stage,
+                    i64::from(complete),
+                    i64::from(ev.event_schema_version),
+                ],
+            )?;
+            tx.commit()
+        })
     }
 
-    /// 持久化单条卷容量采样点。
+    /// 持久化单条卷容量采样点（带瞬态锁冲突重试）。
     pub fn record_volume_sample(
         &mut self,
         build: &BuildIdentity,
         sample: &VolumeSample,
     ) -> Result<()> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(sqlite_err)?;
-        upsert_build(&tx, build, sample.sampled_at_utc_ms)?;
         let mut _ignored = true;
-        tx.execute(
-            "INSERT OR IGNORE INTO volume_samples (
-                sample_id, volume_id, image_generation, build_id, operation_id,
-                sampled_at_utc_ms, managed, is_physical_dev_drive,
-                virtual_bytes, volume_used_bytes, volume_free_bytes,
-                image_length, host_allocated_bytes, host_free_bytes,
-                image_sparse, sample_status, trigger
-            ) VALUES (
-                ?1, ?2, ?3, ?4, ?5,
-                ?6, ?7, ?8,
-                ?9, ?10, ?11,
-                ?12, ?13, ?14,
-                ?15, ?16, ?17
-            )",
-            params![
-                sample.sample_id,
-                sample.volume_id,
-                sample.image_generation,
-                sample.build_id,
-                sample.operation_id,
-                u64_to_i64(sample.sampled_at_utc_ms).unwrap_or(i64::MAX),
-                i64::from(sample.managed),
-                i64::from(sample.is_physical_dev_drive),
-                opt_u64_to_i64(sample.virtual_bytes, &mut _ignored),
-                opt_u64_to_i64(sample.volume_used_bytes, &mut _ignored),
-                opt_u64_to_i64(sample.volume_free_bytes, &mut _ignored),
-                opt_u64_to_i64(sample.image_length, &mut _ignored),
-                opt_u64_to_i64(sample.host_allocated_bytes, &mut _ignored),
-                opt_u64_to_i64(sample.host_free_bytes, &mut _ignored),
-                sample.image_sparse.map(i64::from),
-                sample.sample_status,
-                sample.trigger,
-            ],
-        )
-        .map_err(sqlite_err)?;
-        tx.commit().map_err(sqlite_err)?;
-        Ok(())
+        let virtual_bytes = opt_u64_to_i64(sample.virtual_bytes, &mut _ignored);
+        let volume_used_bytes = opt_u64_to_i64(sample.volume_used_bytes, &mut _ignored);
+        let volume_free_bytes = opt_u64_to_i64(sample.volume_free_bytes, &mut _ignored);
+        let image_length = opt_u64_to_i64(sample.image_length, &mut _ignored);
+        let host_allocated_bytes = opt_u64_to_i64(sample.host_allocated_bytes, &mut _ignored);
+        let host_free_bytes = opt_u64_to_i64(sample.host_free_bytes, &mut _ignored);
+
+        retry_sqlite(|| {
+            let tx = self
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            upsert_build_sql(&tx, build, sample.sampled_at_utc_ms)?;
+            tx.execute(
+                "INSERT OR IGNORE INTO volume_samples (
+                    sample_id, volume_id, image_generation, build_id, operation_id,
+                    sampled_at_utc_ms, managed, is_physical_dev_drive,
+                    virtual_bytes, volume_used_bytes, volume_free_bytes,
+                    image_length, host_allocated_bytes, host_free_bytes,
+                    image_sparse, sample_status, trigger
+                ) VALUES (
+                    ?1, ?2, ?3, ?4, ?5,
+                    ?6, ?7, ?8,
+                    ?9, ?10, ?11,
+                    ?12, ?13, ?14,
+                    ?15, ?16, ?17
+                )",
+                params![
+                    sample.sample_id,
+                    sample.volume_id,
+                    sample.image_generation,
+                    sample.build_id,
+                    sample.operation_id,
+                    u64_to_i64(sample.sampled_at_utc_ms).unwrap_or(i64::MAX),
+                    i64::from(sample.managed),
+                    i64::from(sample.is_physical_dev_drive),
+                    virtual_bytes,
+                    volume_used_bytes,
+                    volume_free_bytes,
+                    image_length,
+                    host_allocated_bytes,
+                    host_free_bytes,
+                    sample.image_sparse.map(i64::from),
+                    sample.sample_status,
+                    sample.trigger,
+                ],
+            )?;
+            tx.commit()
+        })
     }
 
-    /// 持久化深度物理簇采样快照。
+    /// 持久化深度物理簇采样快照（带瞬态锁冲突重试）。
     pub fn record_deep_sample(&mut self, build: &BuildIdentity, sample: &DeepSample) -> Result<()> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(sqlite_err)?;
-        upsert_build(&tx, build, sample.sampled_at_utc_ms)?;
         let caveats_json = serde_json::to_string(&sample.caveats).unwrap_or_else(|_| "[]".into());
-        tx.execute(
-            "INSERT OR IGNORE INTO deep_samples (
-                sample_id, scope_kind, scope_id, scope_definition, sampled_at_utc_ms,
-                build_id, logical_bytes, deduped_physical_bytes, shared_physical_bytes,
-                unique_physical_bytes, unallocated_bytes, file_count, failed_count,
-                skipped_links, measurement_complete, probe_ms, caveats_json
-            ) VALUES (
-                ?1, ?2, ?3, ?4, ?5,
-                ?6, ?7, ?8, ?9,
-                ?10, ?11, ?12, ?13,
-                ?14, ?15, ?16, ?17
-            )",
-            params![
-                sample.sample_id,
-                sample.scope_kind,
-                sample.scope_id,
-                sample.scope_definition,
-                u64_to_i64(sample.sampled_at_utc_ms).unwrap_or(i64::MAX),
-                sample.build_id,
-                u64_to_i64(sample.logical_bytes).unwrap_or(i64::MAX),
-                u64_to_i64(sample.deduped_physical_bytes).unwrap_or(i64::MAX),
-                u64_to_i64(sample.shared_physical_bytes).unwrap_or(i64::MAX),
-                u64_to_i64(sample.unique_physical_bytes).unwrap_or(i64::MAX),
-                u64_to_i64(sample.unallocated_bytes).unwrap_or(i64::MAX),
-                u64_to_i64(sample.file_count).unwrap_or(i64::MAX),
-                u64_to_i64(sample.failed_count).unwrap_or(i64::MAX),
-                u64_to_i64(sample.skipped_links).unwrap_or(i64::MAX),
-                i64::from(sample.measurement_complete),
-                u64_to_i64(sample.probe_ms).unwrap_or(i64::MAX),
-                caveats_json,
-            ],
-        )
-        .map_err(sqlite_err)?;
-        tx.commit().map_err(sqlite_err)?;
-        Ok(())
+        retry_sqlite(|| {
+            let tx = self
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            upsert_build_sql(&tx, build, sample.sampled_at_utc_ms)?;
+            tx.execute(
+                "INSERT OR IGNORE INTO deep_samples (
+                    sample_id, scope_kind, scope_id, scope_definition, sampled_at_utc_ms,
+                    build_id, logical_bytes, deduped_physical_bytes, shared_physical_bytes,
+                    unique_physical_bytes, unallocated_bytes, file_count, failed_count,
+                    skipped_links, measurement_complete, probe_ms, caveats_json
+                ) VALUES (
+                    ?1, ?2, ?3, ?4, ?5,
+                    ?6, ?7, ?8, ?9,
+                    ?10, ?11, ?12, ?13,
+                    ?14, ?15, ?16, ?17
+                )",
+                params![
+                    sample.sample_id,
+                    sample.scope_kind,
+                    sample.scope_id,
+                    sample.scope_definition,
+                    u64_to_i64(sample.sampled_at_utc_ms).unwrap_or(i64::MAX),
+                    sample.build_id,
+                    u64_to_i64(sample.logical_bytes).unwrap_or(i64::MAX),
+                    u64_to_i64(sample.deduped_physical_bytes).unwrap_or(i64::MAX),
+                    u64_to_i64(sample.shared_physical_bytes).unwrap_or(i64::MAX),
+                    u64_to_i64(sample.unique_physical_bytes).unwrap_or(i64::MAX),
+                    u64_to_i64(sample.unallocated_bytes).unwrap_or(i64::MAX),
+                    u64_to_i64(sample.file_count).unwrap_or(i64::MAX),
+                    u64_to_i64(sample.failed_count).unwrap_or(i64::MAX),
+                    u64_to_i64(sample.skipped_links).unwrap_or(i64::MAX),
+                    i64::from(sample.measurement_complete),
+                    u64_to_i64(sample.probe_ms).unwrap_or(i64::MAX),
+                    caveats_json,
+                ],
+            )?;
+            tx.commit()
+        })
     }
 }
 
 /// 查询当前统计库状态（纯只读，不会在数据库不存在时创建任何目录或文件）。
 pub fn stats_status(cfg: &StatsConfig) -> Result<StatsStatus> {
     let (write_failures, mut last_diag) = process_diagnostics();
+    let (persisted_failures, recent_diagnostics) = read_persisted_diagnostics(cfg);
+    let diag_path = cfg.diagnostics_path();
+    let diagnostics_path = diag_path.exists().then(|| diag_path.display().to_string());
+    if last_diag.is_none()
+        && let Some(latest) = recent_diagnostics.first()
+    {
+        last_diag = Some(latest.message.clone());
+    }
+
     let db_exists = cfg.db_path.exists();
     let db_size_bytes = if db_exists {
         fs::metadata(&cfg.db_path).ok().map(|m| m.len())
@@ -466,6 +746,9 @@ pub fn stats_status(cfg: &StatsConfig) -> Result<StatsStatus> {
         latest_volume_sample_utc_ms: None,
         latest_deep_sample_utc_ms: None,
         process_write_failures: write_failures,
+        persisted_write_failures: persisted_failures,
+        diagnostics_path,
+        recent_diagnostics,
         last_diagnostic: last_diag.clone(),
         current_build: current_build_identity(),
     };
@@ -518,30 +801,53 @@ fn query_opt_u64(conn: &Connection, sql: &str) -> Option<u64> {
         .and_then(i64_to_u64)
 }
 
-fn configure_connection(conn: &Connection, writable: bool) -> Result<()> {
+fn unsupported_schema_err(ver: u32, action: &str) -> Error {
+    Error::new(
+        "STATS_SCHEMA_UNSUPPORTED",
+        "stats",
+        format!(
+            "统计数据库 schema 版本（{ver}）高于当前程序支持版本（{STATS_SCHEMA_VERSION}），{action}"
+        ),
+    )
+}
+
+fn configure_connection_base(conn: &Connection, writable: bool) -> Result<()> {
     conn.busy_timeout(Duration::from_millis(BUSY_TIMEOUT_MS))
         .map_err(sqlite_err)?;
     if writable {
-        // 仅在尚未处于 WAL 模式时切换，避免每次打开连接都争抢排他锁
-        let mode: String = conn
-            .pragma_query_value(None, "journal_mode", |row| row.get(0))
-            .map_err(sqlite_err)?;
-        if !mode.eq_ignore_ascii_case("wal") {
-            conn.pragma_update(None, "journal_mode", "WAL")
-                .map_err(sqlite_err)?;
-        }
-        conn.pragma_update(None, "synchronous", "NORMAL")
-            .map_err(sqlite_err)?;
-        conn.pragma_update(None, "foreign_keys", "ON")
-            .map_err(sqlite_err)?;
+        retry_sqlite(|| {
+            conn.pragma_update(None, "synchronous", "NORMAL")?;
+            conn.pragma_update(None, "foreign_keys", "ON")
+        })?;
     }
     Ok(())
 }
 
+fn probe_journal_and_version(conn: &Connection) -> Result<(String, u32)> {
+    let (mode, ver_raw) = retry_sqlite(|| {
+        let mode: String = conn.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+        let ver: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        Ok((mode, ver))
+    })?;
+    let ver = u32::try_from(ver_raw)
+        .map_err(|_| Error::new("STATS_DB_CORRUPT", "stats", "统计数据库版本号无效"))?;
+    Ok((mode, ver))
+}
+
+fn ensure_wal_and_migrated_locked(conn: &Connection) -> Result<()> {
+    let (mode, ver) = probe_journal_and_version(conn)?;
+    if ver > STATS_SCHEMA_VERSION {
+        return Err(unsupported_schema_err(ver, "已禁用写入"));
+    }
+    if !mode.eq_ignore_ascii_case("wal") {
+        retry_sqlite(|| conn.pragma_update(None, "journal_mode", "WAL"))?;
+    }
+    migrate_if_needed(conn)
+}
+
 pub(crate) fn read_schema_version(conn: &Connection) -> Result<u32> {
-    let ver: i64 = conn
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .map_err(sqlite_err)?;
+    let ver: i64 =
+        retry_sqlite(|| conn.pragma_query_value(None, "user_version", |row| row.get(0)))?;
     u32::try_from(ver).map_err(|_| Error::new("STATS_DB_CORRUPT", "stats", "统计数据库版本号无效"))
 }
 
@@ -551,29 +857,27 @@ fn migrate_if_needed(conn: &Connection) -> Result<()> {
         return Ok(());
     }
     if ver > STATS_SCHEMA_VERSION {
-        return Err(Error::new(
-            "STATS_SCHEMA_UNSUPPORTED",
-            "stats",
-            format!(
-                "统计数据库 schema 版本（{ver}）高于当前程序支持版本（{STATS_SCHEMA_VERSION}），已禁用写入"
-            ),
-        ));
+        return Err(unsupported_schema_err(ver, "已禁用写入"));
     }
     if ver == 0 {
-        let tx = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
-            .map_err(sqlite_err)?;
-        let current_ver = read_schema_version(&tx)?;
-        if current_ver == 0 {
-            tx.execute_batch(SCHEMA_V1_SQL).map_err(sqlite_err)?;
-            tx.pragma_update(None, "user_version", STATS_SCHEMA_VERSION)
-                .map_err(sqlite_err)?;
-        }
-        tx.commit().map_err(sqlite_err)?;
+        retry_sqlite(|| {
+            let tx = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+            let current_ver: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+            if current_ver == 0 {
+                tx.execute_batch(SCHEMA_V1_SQL)?;
+                tx.pragma_update(None, "user_version", STATS_SCHEMA_VERSION)?;
+            }
+            tx.commit()
+        })?;
     }
     Ok(())
 }
 
-fn upsert_build(conn: &Connection, build: &BuildIdentity, seen_utc_ms: u64) -> Result<()> {
+fn upsert_build_sql(
+    conn: &Connection,
+    build: &BuildIdentity,
+    seen_utc_ms: u64,
+) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT OR IGNORE INTO builds (
             build_id, version, git_commit, git_dirty, build_profile,
@@ -589,18 +893,17 @@ fn upsert_build(conn: &Connection, build: &BuildIdentity, seen_utc_ms: u64) -> R
             i64::from(build.stats_schema_version),
             u64_to_i64(seen_utc_ms).unwrap_or(i64::MAX),
         ],
-    )
-    .map_err(sqlite_err)?;
+    )?;
     Ok(())
 }
 
-fn upsert_project(
+fn upsert_project_sql(
     conn: &Connection,
     project_id: &str,
     display_name: Option<&str>,
     first_seen: u64,
     last_seen: u64,
-) -> Result<()> {
+) -> rusqlite::Result<()> {
     let first = u64_to_i64(first_seen).unwrap_or(i64::MAX);
     let last = u64_to_i64(last_seen).unwrap_or(i64::MAX);
     conn.execute(
@@ -611,8 +914,7 @@ fn upsert_project(
              first_seen_utc_ms = MIN(projects.first_seen_utc_ms, excluded.first_seen_utc_ms),
              last_seen_utc_ms = MAX(projects.last_seen_utc_ms, excluded.last_seen_utc_ms)",
         params![project_id, display_name, first, last],
-    )
-    .map_err(sqlite_err)?;
+    )?;
     Ok(())
 }
 

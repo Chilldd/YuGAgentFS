@@ -464,6 +464,80 @@ fn ten_concurrent_writers_succeed_without_losing_events() {
 }
 
 #[test]
+fn cold_start_concurrent_writers_and_lock_contention_never_lose_events() {
+    // 1. 冷启动（无预建目录与数据库）：10 个线程同时从零初始化、切换 WAL、建表并写入
+    for round in 0..3u64 {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = Arc::new(StatsConfig::with_home(tmp.path()).unwrap());
+        let barrier = Arc::new(std::sync::Barrier::new(10));
+        let mut handles = Vec::new();
+        for worker in 0..10u64 {
+            let cfg = Arc::clone(&cfg);
+            let barrier = Arc::clone(&barrier);
+            handles.push(thread::spawn(move || {
+                barrier.wait();
+                let build = sample_build("0.1.0", "cold4444cold4444", "release");
+                let mut store = StatsStore::open_write(&cfg).unwrap();
+                let ev = sample_event(
+                    &format!("cold-{round}-{worker}"),
+                    &build,
+                    "clone",
+                    1_700_600_000_000 + round * 1000 + worker,
+                    5 + worker,
+                    OperationStatus::Succeeded,
+                    Some(4096),
+                    Some(0),
+                );
+                store.record_operation(&build, &ev).unwrap();
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        let status = stats_status(&cfg).unwrap();
+        assert_eq!(
+            status.operation_event_count, 10,
+            "cold start round {round} lost events"
+        );
+    }
+
+    // 2. 外部持锁竞争（独占事务持有 ~450ms，远超旧 200ms 超时）：写入重试后完整落盘不丢记录
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = Arc::new(StatsConfig::with_home(tmp.path()).unwrap());
+    drop(StatsStore::open_write(&cfg).unwrap());
+
+    let holder_path = cfg.db_path.clone();
+    let locked_signal = Arc::new(std::sync::Barrier::new(2));
+    let sig_clone = Arc::clone(&locked_signal);
+    let holder = thread::spawn(move || {
+        let conn = rusqlite::Connection::open(&holder_path).unwrap();
+        conn.execute_batch("BEGIN EXCLUSIVE;").unwrap();
+        sig_clone.wait();
+        thread::sleep(std::time::Duration::from_millis(450));
+        conn.execute_batch("COMMIT;").unwrap();
+    });
+
+    locked_signal.wait();
+    let build = sample_build("0.1.0", "lock5555lock5555", "release");
+    let mut store = StatsStore::open_write(&cfg).unwrap();
+    let ev = sample_event(
+        "op-after-lock",
+        &build,
+        "workspace.remove",
+        1_700_700_000_000,
+        12,
+        OperationStatus::Succeeded,
+        Some(0),
+        Some(0),
+    );
+    store.record_operation(&build, &ev).unwrap();
+    holder.join().unwrap();
+
+    let status = stats_status(&cfg).unwrap();
+    assert_eq!(status.operation_event_count, 1);
+}
+
+#[test]
 fn timestamp_parser_accepts_iso_date_and_epoch_ms_and_rejects_invalid() {
     assert_eq!(parse_timestamp_utc_ms("1970-01-01").unwrap(), 0);
     assert_eq!(parse_timestamp_utc_ms("1970-01-02").unwrap(), 86_400_000);

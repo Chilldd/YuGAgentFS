@@ -790,6 +790,13 @@ pub fn show(cmd: &str, v: &Value) {
                 v["deepSampleCount"],
                 v["buildCount"]
             );
+            let persisted_fail = v["persistedWriteFailures"].as_u64().unwrap_or(0);
+            if persisted_fail > 0 {
+                println!(
+                    "持久化写入失败诊断：累计 {persisted_fail} 条（{}）",
+                    v["diagnosticsPath"].as_str().unwrap_or("-")
+                );
+            }
             if let Some(diag) = v["lastDiagnostic"].as_str() {
                 println!("最近诊断：{diag}");
             }
