@@ -36,6 +36,22 @@ fn record_version() -> u32 {
     1
 }
 
+fn default_true() -> bool {
+    true
+}
+
+pub(in crate::workspace) fn dir_project_key(path: &Path) -> Result<String> {
+    let norm = local(path)?;
+    let chain = Chain::open(&norm)?;
+    let key = format!(
+        "{}-{}",
+        leaf(&norm)?,
+        &digest(&format!("{:?}", id(chain.last())?))[..12]
+    );
+    name(&key)?;
+    Ok(key)
+}
+
 pub(in crate::workspace) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -89,6 +105,16 @@ pub(in crate::workspace) struct WorkspaceRecord {
     pub managed_cache_paths: Vec<String>,
     #[serde(default)]
     pub managed_cache_ids: BTreeMap<String, Id>,
+    #[serde(default = "default_true")]
+    pub is_git_repo: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub derive_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stats_summary: Option<crate::stats::OperationStats>,
 }
 
 pub(in crate::workspace) fn normalize_rel_path(rel: &str) -> String {
@@ -176,13 +202,16 @@ pub(in crate::workspace) fn resolve_scope(repo: &Path, all: bool) -> Result<Scop
             same(&r.path, &v)?;
             (v, if all { None } else { Some(r.key) })
         }
-        Err(e) if all => {
+        Err(_) => {
             let p = local(repo)?;
             let v = volume_of(&p)?;
-            let _ = e;
-            (v, None)
+            let filter = if all {
+                None
+            } else {
+                Some(dir_project_key(&p)?)
+            };
+            (v, filter)
         }
-        Err(e) => return Err(e),
     };
     let management = match registration(&volume)? {
         Some(r) => {

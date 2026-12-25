@@ -1,7 +1,31 @@
 # 待开发清单与路线图
 
 > 更新时间：2026-12-25<br>
-> 当前里程碑进度：**M0（实验验证）✓ → M1（存储与受管卷）✓ → M2（工作空间与 Profiles）✓ → M3（不可变 Baseline 与生命周期恢复）✓ → M4（安全加固、正式契约与工程质量完善，主体已完成 / 上层集成待收尾）→ M5（Standard 模式与 ReFS 解耦，已定设计待实现）**
+> 当前里程碑进度：**M0（实验验证）✓ → M1（存储与受管卷）✓ → M2（工作空间与 Profiles）✓ → M3（不可变 Baseline 与生命周期恢复）✓ → M4（安全加固、正式契约与工程质量完善）✓ → 通用 COW 架构重构（Phase 1–5：技术栈无关 Lightweight 默认、Snapshot Engine、统一 Statistics、Volume Compact 预检与旧架构精简）✓ → 下一步：P0 稀疏 VHDX 在线自动回收 & M5 Standard 模式与 ReFS 解耦**
+
+---
+
+## P0 · 最高优先级 · 稀疏 VHDX 在线自动回收（待开发）
+
+- [ ] **让受管 ReFS 工作卷在保持读写挂载时，自动将已释放的空间归还宿主磁盘。** 本项在所有未完成任务中排第一，优先于 M4 其他收尾项和 M5。独立实验已验证可行性，正式 Volume Manager 尚未支持。
+
+### 为什么优先处理
+
+删除工作空间后，ReFS 可用空间已经恢复，普通动态 VHDX 在宿主盘上仍多占 15.34 GiB。现有工作卷执行一次在线 ReTrim 后仍占 18.13 GiB，实际回收 0 字节。仅看卷内剩余容量会漏掉宿主盘持续增长的问题。M3 已支持克隆卷内的稀疏文件，本项处理的是承载整个卷的 VHDX 文件。
+
+本机 Windows 11、NTFS 宿主、ReFS 测试卷连续三轮各写入并删除 768 MiB。稀疏镜像无需常驻进程或主动维护，三轮都在删除后第 10～20 秒之间观察到宿主实际分配量下降，分别减少约 741、720、720 MiB。普通镜像即使每轮执行 ReTrim，分配量仍从 452 MiB 增至 2980 MiB。上述时间和回收量是本机观测值，不作为跨机器承诺。详见[专项实验报告](experiments/online-reclaim.md)和[逐轮数据](../benchmarks/results/trim-summary.csv)。
+
+### 实现范围
+
+- [ ] **新卷创建与挂载。** 验证宿主文件系统和系统版本的稀疏镜像支持，记录实际卷模式。统一建卷、重新打开、手动挂载、开机自动挂载、容量探测和异常恢复的打开参数。现有挂载及克隆预检会报 `0xC03A001A`，实验通过 `OPEN_VIRTUAL_DISK_FLAG_SUPPORT_SPARSE_FILES_ANY_FS` 打开成功。保留卷身份、路径和权限校验。
+- [ ] **自然回收与容量诊断。** 优先依靠系统回收，不在每次删除工作空间或 Baseline 后执行全卷 ReTrim。`doctor` 分开显示卷内使用量、镜像文件长度、宿主实际分配量和宿主剩余空间。用实际分配量的前后差评估回收，不能把文件长度或 ReTrim 处理范围算作收益。
+- [ ] **维护与旧卷兼容。** 评估自然回收不足时的空闲维护。主动 ReTrim 曾使卷内可用量短时骤降，并观察到约 177 ms 的写入落盘延迟。维护前后复测容量，保留既有低空间保护。普通动态卷继续可用，禁止自动修改已有镜像属性。旧卷迁移另行设计备份、停写、校验和回退流程。
+
+### 验收条件
+
+- [ ] 用正式 CLI 在独立普通卷和稀疏卷复测。至少三轮写入、删除和延迟采样，记录删除前后及第 10、20、30 秒的宿主实际分配量，确认未卸载、未主动 ReTrim 时也能重复回收。保留对照数据，解释未回收部分。
+- [ ] 验证仍被其他工作空间引用的共享块保持可读，最后一个引用删除后可回收。并发构建和读写期间核对文件哈希、构建输出、延迟与容量告警，重挂和系统重启后复核数据及自动挂载。
+- [ ] 在隔离环境验证多日轮换、异常中断恢复、宿主空间不足及不支持稀疏镜像时的行为。通过兼容性和可靠性验证后，再决定新建卷是否默认启用。
 
 ---
 
@@ -13,7 +37,8 @@
 | **M1** | 独立 Storage Engine、Windows 原生 Volume Manager、`yugfs` 基础 CLI | 已完成 | [m1-acceptance.md](work-logs/m1-acceptance.md) · [m1-final.md](work-logs/m1-final.md) |
 | **M2** | 原生 Git Worktree、`init`、Project Profiles 自动识别与受控缓存继承 | 已完成 | [m2-workspace.md](work-logs/m2-workspace.md) |
 | **M3** | 工作空间生命周期与异常恢复、不可变 Baseline、完整 `.yug-workspace.toml`、稀疏文件、pnpm 联接恢复、Cargo 树内硬链接 CoW 拆分、跨权限锁、`doctor` 诊断、开机自动挂载与外部 Worktree `baseline apply` | 已完成 | [m3-baseline-and-hardening.md](work-logs/m3-baseline-and-hardening.md) |
-| **M4** | 安全加固与工程质量完善（安全删除与 Lease、受限 Git 清理、Volume Operation Journal 与恢复、双侧容量预检、Baseline 内容完整性与 BuildFacts 增强、核心模块拆分、统一故障注入、正式 JSON Schema v1 与 Windows CI），及上层正式集成交付 | **安全加固与工程基建已完成；上层集成收尾中** | [m4-security-hardening.md](work-logs/m4-security-hardening.md) |
+| **M4** | 安全加固与工程质量完善（安全删除与 Lease、受限 Git 清理、Volume Operation Journal 与恢复、双侧容量预检、Baseline 内容完整性、核心模块拆分、统一故障注入、正式 JSON Schema v1 与 Windows CI） | 已完成 | [m4-security-hardening.md](work-logs/m4-security-hardening.md) |
+| **通用 COW 重构** | 技术栈无关通用 Storage/Workspace Engine、默认 Lightweight 切换、Snapshot Engine 与共享 `immutable/`、统一 Statistics（轻量 + `FSCTL_GET_RETRIEVAL_POINTERS` 深度物理簇探针）、`volume compact-preflight`、旧 Profiles/BuildFacts 精简与全量真机验收 | 已完成 | [architecture-decision.md](experiments/architecture-decision.md) · [migration.md](guides/migration.md) |
 | **M5** | **Standard 模式与 ReFS 解耦（NTFS 支持）**：让纯 Git Worktree 的 `standard` 模式可在普通 NTFS 等常规卷运行，仅 `lightweight` 块克隆路径强依赖 ReFS | **设计已完成，待排期实现** | [storage-capability-decoupling.md](design/storage-capability-decoupling.md) |
 
 ---

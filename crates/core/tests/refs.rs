@@ -400,3 +400,90 @@ fn refs_sparse_files() {
     assert_eq!(hash(&dst.join("aligned.bin")), expected_aligned);
     assert_eq!(hash(&dst.join("unaligned-data.bin")), expected_unaligned);
 }
+
+#[test]
+#[ignore = "需要明确授权的 ReFS 隔离镜像"]
+fn refs_cow_deep_stats_and_hardlinks() {
+    let t = tempfile::tempdir_in(root()).unwrap();
+    let e = Engine::new();
+
+    // 1. 纯小文件目录 + allow_small_file_copy 在 Clone 模式下不应报 CLONE_UNSUPPORTED
+    let small_src = t.path().join("small-src");
+    let small_dst = t.path().join("small-dst");
+    fs::create_dir(&small_src).unwrap();
+    for i in 0..8 {
+        fs::write(small_src.join(format!("f{i}.txt")), b"tiny").unwrap();
+    }
+    let small_rep = e
+        .clone_path(&small_src, &small_dst)
+        .mode(CloneMode::Clone)
+        .allow_small_file_copy()
+        .run()
+        .unwrap();
+    assert!(small_rep.plan.published);
+    assert_eq!(small_rep.actual.copied, 8);
+    assert_eq!(small_rep.actual.cloned_bytes, 0);
+
+    // 2. 闭合内部硬链接 + 大文件 COW + 深度物理簇探针
+    let src = t.path().join("hl-src");
+    let dst = t.path().join("hl-dst");
+    fs::create_dir_all(src.join("sub")).unwrap();
+    let mut big = File::create_new(src.join("big.bin")).unwrap();
+    big.write_all(&vec![0x5Au8; 1 << 20]).unwrap();
+    big.sync_all().unwrap();
+    drop(big);
+    fs::hard_link(src.join("big.bin"), src.join("sub/big-alias.bin")).unwrap();
+
+    let rep = e
+        .clone_path(&src, &dst)
+        .mode(CloneMode::Clone)
+        .allow_small_file_copy()
+        .hardlink_policy(HardlinkPolicy::PreserveInternal)
+        .run()
+        .unwrap();
+    assert!(rep.plan.published);
+    assert_eq!(rep.actual.cloned, 1);
+    assert_eq!(rep.actual.hardlinked, 1);
+    assert_eq!(rep.actual.cloned_bytes, 1 << 20);
+
+    // 刷盘后深度物理簇探针：源与目标应真实共享物理簇，且去重硬链接
+    let probe_before = stats::probe_deep_clusters_multi(
+        &[src.as_path(), dst.as_path()],
+        &stats::DeepProbeOptions {
+            measurement_scope: "refs-cow-test-before".into(),
+            cloned_bytes_reported: Some(rep.actual.cloned_bytes),
+            cancel: CancelToken::default(),
+        },
+    )
+    .unwrap();
+    assert_eq!(probe_before.hardlink_deduped_files, 2);
+    assert!(
+        probe_before.shared_physical_cluster_bytes >= (1 << 20),
+        "COW 后源与目标应共享 1 MiB 物理簇: {probe_before:?}"
+    );
+
+    // 目标内修改其中一个别名，另一个别名可见且源文件不受影响，同时共享物理簇下降
+    let mut mut_f = File::create(dst.join("sub/big-alias.bin")).unwrap();
+    mut_f.write_all(&vec![0xA5u8; 1 << 20]).unwrap();
+    mut_f.sync_all().unwrap();
+    drop(mut_f);
+    assert_eq!(
+        hash(&dst.join("big.bin")),
+        hash(&dst.join("sub/big-alias.bin"))
+    );
+    assert_ne!(hash(&dst.join("big.bin")), hash(&src.join("big.bin")));
+
+    let probe_after = stats::probe_deep_clusters_multi(
+        &[src.as_path(), dst.as_path()],
+        &stats::DeepProbeOptions {
+            measurement_scope: "refs-cow-test-after".into(),
+            cloned_bytes_reported: Some(rep.actual.cloned_bytes),
+            cancel: CancelToken::default(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        probe_after.shared_physical_cluster_bytes, 0,
+        "完整覆盖目标后源与目标不再共享物理簇: {probe_after:?}"
+    );
+}

@@ -452,7 +452,7 @@ pub(super) fn remove_in_root_inner(
             )),
         }
 
-        if !opts.force {
+        if !opts.force && rec.is_git_repo {
             if info.git_locked {
                 return Err(Error::new(
                     "WORKSPACE_LOCKED",
@@ -858,6 +858,10 @@ pub(super) fn purge_workspace_artifacts(
                         .into(),
                 );
             }
+        } else if !rec.is_git_repo {
+            // 非 Git 普通目录工作空间：按父句柄与对象身份安全删除，绝不跟随外部 Junction。
+            remove_tree_verified(parent_chain.last(), leaf_name, &rec.id, cancel)?;
+            directory_removed = true;
         } else {
             if !force {
                 if !allow_empty_unregistered_cleanup {

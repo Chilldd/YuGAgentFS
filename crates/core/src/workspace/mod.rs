@@ -1,9 +1,12 @@
 //! 同卷工作空间。创建失败时保留已登记的现场，不按路径递归删除。
 mod apply;
 mod baseline;
+pub mod derive;
 mod git;
+pub(crate) mod immutable;
 mod lifecycle;
 mod profiles;
+pub mod snapshot;
 use crate::{storage::platform::*, *};
 pub use apply::{BaselineApplyOptions, BaselineApplyReport, BaselineMatch, MissingPolicy};
 pub use baseline::{
@@ -14,8 +17,14 @@ pub use baseline::{
     BaselineStatus, baseline_info, list_baselines, prune_baselines, recover_baselines,
     remove_baseline, verify_baseline_integrity,
 };
+pub use derive::{
+    DEFAULT_LARGE_FILE_COW_THRESHOLD, DeriveOptions, DeriveReport, DeriveSource,
+    ExternalApplyOptions, ExternalApplyReport, InheritIgnoredPolicy, apply_state_to_worktree,
+    derive_workspace, plan_derive,
+};
 use git::Repo;
 pub use git::git_version;
+pub use immutable::VerifyMode;
 pub use lifecycle::{
     HeadPreservation, InfoOptions, LeaseAcquireOptions, LeaseInfo, LeaseList, LeaseListOptions,
     LeaseReleaseOptions, LeaseReleaseResult, ListOptions, PrunableWorktree, PruneGitOptions,
@@ -33,6 +42,15 @@ pub use profiles::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+pub use snapshot::{
+    SNAPSHOT_FORMAT_VERSION, Snapshot, SnapshotCaptureScope, SnapshotCreateOptions,
+    SnapshotFileSemantics, SnapshotInfo, SnapshotInfoOptions, SnapshotIntegrity,
+    SnapshotIntegrityReport, SnapshotList, SnapshotListOptions, SnapshotManifest,
+    SnapshotPruneItem, SnapshotPruneOptions, SnapshotPruneReport, SnapshotRecoverItem,
+    SnapshotRecoverOptions, SnapshotRecoverReport, SnapshotRemoveOptions, SnapshotRemoveResult,
+    SnapshotRestoreOptions, SnapshotRestoreResult, SnapshotStatus, create_snapshot, list_snapshots,
+    prune_snapshots, recover_snapshots, remove_snapshot, restore_snapshot, snapshot_info,
+};
 use std::{
     fs::File,
     io::Write,
@@ -42,8 +60,8 @@ use std::{
 #[derive(Clone, Copy, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum Mode {
-    #[default]
     Standard,
+    #[default]
     Lightweight,
     CachedCopy,
     Auto,
@@ -75,7 +93,7 @@ impl Default for Options {
             new_branch: None,
             name: None,
             path: None,
-            mode: Mode::Standard,
+            mode: Mode::Lightweight,
             tasks: vec![],
             source: None,
             baseline: None,
@@ -507,6 +525,47 @@ impl Engine {
     pub fn apply_baseline(&self, opts: &BaselineApplyOptions) -> Result<BaselineApplyReport> {
         apply::apply_baseline(self, opts)
     }
+    pub fn plan_snapshot(&self, opts: &SnapshotCreateOptions) -> Result<Snapshot> {
+        let mut dry = opts.clone();
+        dry.dry_run = true;
+        snapshot::create_snapshot(self, &dry)
+    }
+    pub fn create_snapshot(&self, opts: &SnapshotCreateOptions) -> Result<Snapshot> {
+        snapshot::create_snapshot(self, opts)
+    }
+    pub fn list_snapshots(&self, opts: &SnapshotListOptions) -> Result<SnapshotList> {
+        snapshot::list_snapshots(opts)
+    }
+    pub fn snapshot_info(&self, opts: &SnapshotInfoOptions) -> Result<SnapshotInfo> {
+        snapshot::snapshot_info(opts)
+    }
+    pub fn restore_snapshot(&self, opts: &SnapshotRestoreOptions) -> Result<SnapshotRestoreResult> {
+        snapshot::restore_snapshot(self, opts)
+    }
+    pub fn remove_snapshot(&self, opts: &SnapshotRemoveOptions) -> Result<SnapshotRemoveResult> {
+        snapshot::remove_snapshot(opts)
+    }
+    pub fn prune_snapshots(&self, opts: &SnapshotPruneOptions) -> Result<SnapshotPruneReport> {
+        snapshot::prune_snapshots(opts)
+    }
+    pub fn recover_snapshots(
+        &self,
+        opts: &SnapshotRecoverOptions,
+    ) -> Result<SnapshotRecoverReport> {
+        snapshot::recover_snapshots(opts)
+    }
+    pub fn plan_derive(&self, opts: &DeriveOptions) -> Result<DeriveReport> {
+        derive::plan_derive(self, opts)
+    }
+    pub fn derive_workspace(&self, opts: &DeriveOptions) -> Result<DeriveReport> {
+        derive::derive_workspace(self, opts)
+    }
+    pub fn apply_state_to_worktree(
+        &self,
+        opts: &ExternalApplyOptions,
+    ) -> Result<ExternalApplyReport> {
+        derive::apply_state_to_worktree(self, opts)
+    }
     fn workspace(&self, o: &Options, run: bool) -> Result<Workspace> {
         o.cancel.check()?;
         let repo = Repo::load(o)?;
@@ -624,6 +683,11 @@ impl Engine {
                 last_error: None,
                 managed_cache_paths: vec![],
                 managed_cache_ids: std::collections::BTreeMap::new(),
+                is_git_repo: true,
+                derive_source: None,
+                snapshot_id: None,
+                source_path: None,
+                stats_summary: None,
             };
             save_record(records.last(), &rec, false)?;
             records_pin = Some(records);

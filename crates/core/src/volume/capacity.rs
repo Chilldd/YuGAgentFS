@@ -60,6 +60,10 @@ pub struct CapacitySnapshot {
     pub virtual_bytes: Option<u64>,
     pub image_length: Option<u64>,
     pub host_allocated_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_sparse: Option<bool>,
+    #[serde(default)]
+    pub is_physical_dev_drive: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -76,6 +80,10 @@ pub struct CapacityReport {
     pub virtual_bytes: Option<u64>,
     pub image_length: Option<u64>,
     pub host_allocated_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_sparse: Option<bool>,
+    #[serde(default)]
+    pub is_physical_dev_drive: bool,
     pub reclaimable_estimate_bytes: Option<u64>,
     pub bloat_ratio: Option<f64>,
     pub vhdx_bloated: bool,
@@ -298,6 +306,8 @@ pub fn evaluate_capacity(snapshot: &CapacitySnapshot, required_bytes: u64) -> Ca
         virtual_bytes: snapshot.virtual_bytes,
         image_length: snapshot.image_length,
         host_allocated_bytes: snapshot.host_allocated_bytes,
+        image_sparse: snapshot.image_sparse,
+        is_physical_dev_drive: snapshot.is_physical_dev_drive,
         reclaimable_estimate_bytes,
         bloat_ratio,
         vhdx_bloated,
@@ -322,6 +332,8 @@ pub fn evaluate_host_for_create(host_root: &Path, host_free_bytes: Option<u64>) 
             virtual_bytes: None,
             image_length: None,
             host_allocated_bytes: None,
+            image_sparse: None,
+            is_physical_dev_drive: false,
         },
         0,
     );
@@ -353,6 +365,8 @@ pub fn evaluate_managed_volume_capacity(v: &Volume, required_bytes: u64) -> Capa
         virtual_bytes: v.virtual_bytes,
         image_length: v.image_length,
         host_allocated_bytes: v.host_allocated_bytes,
+        image_sparse: v.image_sparse,
+        is_physical_dev_drive: v.is_physical_dev_drive,
     };
     evaluate_capacity(&snapshot, required_bytes)
 }
@@ -394,8 +408,11 @@ pub fn check_volume_capacity_in(
             virtual_bytes: v.virtual_bytes,
             image_length: v.image_length,
             host_allocated_bytes: v.host_allocated_bytes,
+            image_sparse: v.image_sparse,
+            is_physical_dev_drive: v.is_physical_dev_drive,
         }
     } else {
+        let is_physical_dev_drive = caps.can_clone();
         CapacitySnapshot {
             path: Some(normalized),
             volume_id: None,
@@ -406,6 +423,8 @@ pub fn check_volume_capacity_in(
             virtual_bytes: None,
             image_length: None,
             host_allocated_bytes: None,
+            image_sparse: None,
+            is_physical_dev_drive,
         }
     };
     Ok(evaluate_capacity(&snapshot, required_bytes))

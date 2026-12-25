@@ -1,0 +1,243 @@
+{
+  "official_cargo": {
+    "status": "PASS",
+    "cargoVersion": "cargo 1.96.0 (30a34c682 2026-05-25)",
+    "initialBuildMs": 361.1,
+    "deriveMs": [
+      607.8,
+      654.6
+    ],
+    "parallelRunMs": [
+      170.6,
+      170.1
+    ],
+    "clonedBytes": 1527808
+  },
+  "huacnlee_cargo": {
+    "status": "PASS",
+    "cargoVersion": "cargo 1.102.0 (50f80389b 2026-12-25) (huacnlee/cargo 0.103.0-6, https://huacnlee.github.io/cargo/)",
+    "nativeWorktreeRunMs": 108.4,
+    "cowDeriveMs": 719.6,
+    "cowWorktreeRunMs": 172.5
+  },
+  "sccache": {
+    "status": "PASS",
+    "sccacheVersion": "sccache 0.21.0",
+    "firstBuildMs": 3460.8,
+    "cowRunMs": 334.9
+  },
+  "dotnet_7": {
+    "status": "PASS",
+    "sdkVersion": "11.0.100",
+    "targetFramework": "net7.0",
+    "note": "本机仅安装 SDK 9/10/11 + Runtime 7.0/8.0，使用高版本 SDK 编译并运行目标框架；继承的 project.assets.json 含源绝对路径，需原生 dotnet restore 重建路径绑定",
+    "inheritedAssetsContainsSourcePath": true,
+    "deriveMs": [
+      618.2,
+      591.3
+    ],
+    "testMs": [
+      1993.3,
+      2146.4
+    ]
+  },
+  "dotnet_8": {
+    "status": "PASS",
+    "sdkVersion": "11.0.100",
+    "targetFramework": "net8.0",
+    "note": "本机仅安装 SDK 9/10/11 + Runtime 7.0/8.0，使用高版本 SDK 编译并运行目标框架；继承的 project.assets.json 含源绝对路径，需原生 dotnet restore 重建路径绑定",
+    "inheritedAssetsContainsSourcePath": true,
+    "deriveMs": [
+      722.8,
+      601.4
+    ],
+    "testMs": [
+      2064.2,
+      2153.3
+    ]
+  },
+  "node_npm": {
+    "status": "PASS",
+    "toolVersion": "11.16.0",
+    "deriveMs": 648.9,
+    "directBuildAfterDerive": true,
+    "clonedBytes": 4096
+  },
+  "node_pnpm": {
+    "status": "PASS",
+    "toolVersion": "10.11.0",
+    "deriveMs": 516.5,
+    "externalStoreHardlinkRejected": true,
+    "nativeOfflineInstallMs": 558.6,
+    "note": "pnpm node_modules 含指向外部 pnpm store 的硬链接，YuGFS 按安全策略拒绝继承外部硬链接；默认 --ref 派生后原生 pnpm install --offline 透明共存且删除互不影响"
+  },
+  "nsh": {
+    "status": "PASS",
+    "commit": "af51d362a49303d2afeee24e391f9751043af26d",
+    "deriveAMs": 1705.9,
+    "buildAMs": 75063.8,
+    "deriveBMs": 1352.8,
+    "buildBMs": 7464.4,
+    "deriveBClonedBytes": 1363312640,
+    "outFiles": 4,
+    "outputsIdentical": true
+  },
+  "multi_workspace_storage": {
+    "status": "PASS",
+    "volBefore": {
+      "volumeUsedBytes": 4904296448,
+      "volumeFreeBytes": 156156977152,
+      "hostAllocatedBytes": 21982347264,
+      "bloatRatio": 4.48
+    },
+    "scale": [
+      {
+        "workspaces": 1,
+        "cowTotalLogicalBytes": 33649792,
+        "cowUniquePhysicalBytes": 33964032,
+        "cowSharedPhysicalBytes": 0,
+        "cowDedupedTotalPhysicalBytes": 33964032,
+        "deepProbeMs": 135.5,
+        "volSnapshot": {
+          "volumeUsedBytes": 4934103040,
+          "volumeFreeBytes": 156127170560,
+          "hostAllocatedBytes": 22116564992,
+          "bloatRatio": 4.48
+        }
+      },
+      {
+        "workspaces": 3,
+        "cowTotalLogicalBytes": 100949376,
+        "cowUniquePhysicalBytes": 409600,
+        "cowSharedPhysicalBytes": 33554432,
+        "cowDedupedTotalPhysicalBytes": 33964032,
+        "deepProbeMs": 124.5,
+        "volSnapshot": {
+          "volumeUsedBytes": 4785319936,
+          "volumeFreeBytes": 156275953664,
+          "hostAllocatedBytes": 22116564992,
+          "bloatRatio": 4.62
+        }
+      },
+      {
+        "workspaces": 5,
+        "cowTotalLogicalBytes": 168248960,
+        "cowUniquePhysicalBytes": 409600,
+        "cowSharedPhysicalBytes": 33554432,
+        "cowDedupedTotalPhysicalBytes": 33964032,
+        "deepProbeMs": 143.2,
+        "volSnapshot": {
+          "volumeUsedBytes": 4857163776,
+          "volumeFreeBytes": 156204109824,
+          "hostAllocatedBytes": 22183673856,
+          "bloatRatio": 4.57
+        }
+      },
+      {
+        "workspaces": 10,
+        "cowTotalLogicalBytes": 336497920,
+        "cowUniquePhysicalBytes": 409600,
+        "cowSharedPhysicalBytes": 33554432,
+        "cowDedupedTotalPhysicalBytes": 33964032,
+        "deepProbeMs": 192.5,
+        "volSnapshot": {
+          "volumeUsedBytes": 4027359232,
+          "volumeFreeBytes": 157033914368,
+          "hostAllocatedBytes": 22418554880,
+          "bloatRatio": 5.57
+        }
+      }
+    ],
+    "afterEdit2WsPack0": {
+      "uniquePhysicalBytes": 409600,
+      "sharedPhysicalBytes": 33554432,
+      "dedupedTotalPhysicalBytes": 33964032
+    },
+    "volAfterCleanup": {
+      "volumeUsedBytes": 4033036288,
+      "volumeFreeBytes": 157028237312,
+      "hostAllocatedBytes": 22485663744,
+      "bloatRatio": 5.58
+    }
+  },
+  "controlled_io": {
+    "status": "PASS",
+    "fileSizeBytes": 33554432,
+    "rounds": 3,
+    "cacheNote": "受控同卷交错顺序（热页缓存，未强制清 OS 页缓存），写操作均含 flush + fsync",
+    "summary": {
+      "seq_read_ms": {
+        "normal_median": 19.8,
+        "normal_range": [
+          19.62,
+          20.38
+        ],
+        "cow_median": 24.37,
+        "cow_range": [
+          24.04,
+          25.16
+        ]
+      },
+      "rand_read_ms": {
+        "normal_median": 9.17,
+        "normal_range": [
+          8.94,
+          10.25
+        ],
+        "cow_median": 6.9,
+        "cow_range": [
+          5.24,
+          7.31
+        ]
+      },
+      "first_partial_write_ms": {
+        "normal_median": 27.11,
+        "normal_range": [
+          26.04,
+          27.44
+        ],
+        "cow_median": 26.43,
+        "cow_range": [
+          20.52,
+          34.55
+        ]
+      },
+      "repeat_partial_write_ms": {
+        "normal_median": 4.06,
+        "normal_range": [
+          3.77,
+          4.67
+        ],
+        "cow_median": 7.45,
+        "cow_range": [
+          4.69,
+          24.1
+        ]
+      },
+      "full_overwrite_ms": {
+        "normal_median": 42.18,
+        "normal_range": [
+          37.45,
+          45.22
+        ],
+        "cow_median": 41.08,
+        "cow_range": [
+          37.15,
+          42.65
+        ]
+      },
+      "truncate_rewrite_ms": {
+        "normal_median": 45.72,
+        "normal_range": [
+          45.01,
+          55.17
+        ],
+        "cow_median": 51.26,
+        "cow_range": [
+          46.96,
+          53.71
+        ]
+      }
+    }
+  }
+}

@@ -8,11 +8,10 @@ use super::{
 };
 use crate::{
     CancelToken, Error, Result,
-    storage::platform::{
-        Id, TreeContentDigest, final_path, hash_tree_contents_verified, id,
-        set_tree_readonly_verified,
+    storage::platform::{Id, TreeContentDigest, final_path, hash_tree_contents_verified, id},
+    workspace::{
+        immutable::integrity::protect_tree_readonly, lifecycle::resolve_scope, relative, same,
     },
-    workspace::{lifecycle::resolve_scope, relative, same},
 };
 use serde::{Deserialize, Serialize};
 use std::{fs::File, path::Path};
@@ -54,7 +53,7 @@ pub(super) fn protect_entry_readonly(
     expected: &Id,
     cancel: &CancelToken,
 ) -> Result<()> {
-    set_tree_readonly_verified(dir, expected, true, cancel)
+    protect_tree_readonly(dir, expected, cancel)
 }
 
 /// 计算已冻结 Baseline 条目的流式 SHA-256 树内容完整性摘要。

@@ -30,7 +30,8 @@ pub use remove::{RemoveOptions, RemoveResult, remove};
 
 pub(super) use lock::{WorkspaceLock, check_activity_locks, is_operation_temp_name};
 pub(super) use record::{
-    WorkspaceRecord, normalize_rel_path, now_ms, path_eq, resolve_scope, save_record,
+    WorkspaceRecord, dir_project_key, normalize_rel_path, now_ms, path_eq, resolve_scope,
+    save_record,
 };
 
 pub fn acquire_lease(opts: &LeaseAcquireOptions) -> Result<WorkspaceLease> {

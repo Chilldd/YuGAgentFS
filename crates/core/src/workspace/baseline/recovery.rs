@@ -10,17 +10,17 @@ use super::{
 };
 use crate::{
     CancelToken, Error, Result,
-    storage::platform::{
-        Id, child, id, is_link, local, names, reject_link, remove_tree_verified, reopen_owned,
-    },
+    storage::platform::{child, id, is_link, local, names, remove_tree_verified, reopen_owned},
     unsafe_path,
     workspace::{
-        Initialization, invalid, is_not_found, leaf,
+        Initialization,
+        immutable::recovery::remove_temp_entry_verified,
+        invalid, is_not_found, leaf,
         lifecycle::{RecordState, is_operation_temp_name, now_ms, resolve_scope},
         overlaps, parent, same,
     },
 };
-use std::{fs::File, path::Path};
+use std::path::Path;
 
 pub fn recover_baselines(opts: &BaselineRecoverOptions) -> Result<BaselineRecoverReport> {
     opts.cancel.check()?;
@@ -448,18 +448,6 @@ pub(super) fn recover_baselines_in_root(
     Ok(report)
 }
 
-fn remove_temp_file_verified(parent: &File, entry: &str, expected: &Id, path: &Path) -> Result<()> {
-    let f = reopen_owned(parent, entry)?;
-    reject_link(&f)?;
-    if id(&f)? != *expected {
-        return Err(unsafe_path("临时残留文件身份已改变，停止清理").at(path));
-    }
-    if f.metadata()?.is_dir() {
-        return Err(unsafe_path("临时残留文件类型已改变，停止清理").at(path));
-    }
-    crate::storage::platform::remove(&f)
-}
-
 fn recover_orphan_baseline_temps(
     root: &Path,
     volume: &str,
@@ -592,11 +580,14 @@ fn recover_orphan_baseline_temps(
                 continue;
             }
 
-            let exec = if is_dir {
-                remove_tree_verified(proj_chain.last(), &entry, &item_id, cancel)
-            } else {
-                remove_temp_file_verified(proj_chain.last(), &entry, &item_id, &item_path)
-            };
+            let exec = remove_temp_entry_verified(
+                proj_chain.last(),
+                &entry,
+                &item_id,
+                is_dir,
+                &item_path,
+                cancel,
+            );
             match exec {
                 Ok(()) => {
                     cleaned_any = true;

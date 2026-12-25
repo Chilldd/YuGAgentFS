@@ -89,6 +89,15 @@ pub fn image_info(p: &Path) -> Result<(Id, u64, u64)> {
     }
     Ok((id(&f)?, st.EndOfFile as _, st.AllocationSize as _))
 }
+pub fn image_sparse(p: &Path) -> Result<bool> {
+    let f = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES.0)
+        .share_mode(7)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(p)?;
+    reject_link(&f)?;
+    Ok(basic(&f)?.FileAttributes & FILE_ATTRIBUTE_SPARSE_FILE.0 != 0)
+}
 fn ty() -> VIRTUAL_STORAGE_TYPE {
     VIRTUAL_STORAGE_TYPE {
         DeviceId: 3,

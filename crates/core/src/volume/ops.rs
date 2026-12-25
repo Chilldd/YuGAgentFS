@@ -75,6 +75,9 @@ pub trait VolumeOps {
     fn is_admin(&self) -> bool;
     fn host_capabilities(&self, host_dir: &File) -> Result<HostVolumeInfo>;
     fn image_info(&self, vhdx_path: &Path) -> Result<(ObjectId, u64, u64)>;
+    fn image_sparse(&self, _vhdx_path: &Path) -> Option<bool> {
+        None
+    }
     fn create_vhdx(&self, vhdx_path: &Path, size: u64) -> Result<Box<dyn DiskSession>>;
     fn open_disk(&self, vhdx_path: &Path, write: bool) -> Result<Box<dyn DiskSession>>;
     fn is_mount_point(&self, mount_path: &Path, entry_file: &File) -> Result<bool>;
@@ -176,6 +179,10 @@ impl VolumeOps for RealVolumeOps {
         Ok((fid.into(), len, alloc))
     }
 
+    fn image_sparse(&self, vhdx_path: &Path) -> Option<bool> {
+        native::image_sparse(vhdx_path).ok()
+    }
+
     fn create_vhdx(&self, vhdx_path: &Path, size: u64) -> Result<Box<dyn DiskSession>> {
         Ok(Box::new(RealDiskSession(Disk::create(vhdx_path, size)?)))
     }
@@ -268,6 +275,7 @@ pub(super) fn build_record_info(rec: &Record, ops: &dyn VolumeOps) -> Result<sup
         None
     };
     let (_, len, alloc) = ops.image_info(&rec.image())?;
+    let image_sparse = ops.image_sparse(&rec.image());
     let host_caps = ops.host_capabilities(host.last())?;
     Ok(super::Volume {
         volume_id: rec.volume_id.clone(),
@@ -287,5 +295,7 @@ pub(super) fn build_record_info(rec: &Record, ops: &dyn VolumeOps) -> Result<sup
         virtual_disk_id: Some(rec.virtual_disk_id.clone()),
         volume_guid: rec.volume_guid.clone(),
         auto_mount: ops.auto_mount_status(&rec.volume_id),
+        image_sparse,
+        is_physical_dev_drive: false,
     })
 }

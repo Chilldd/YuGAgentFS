@@ -1,7 +1,10 @@
-# Project Profiles、BuildFacts 与跨 Commit 缓存复用设计
+# Project Profiles、BuildFacts 与跨 Commit 缓存复用设计（历史兼容扩展）
+
+> [!WARNING]
+> **架构状态说明**：自通用 COW 架构重构（Phase 1–5）完成后，Project Profiles 与 `BuildFacts` **已退出默认工作空间创建主链路**。新版 `yugfs workspace create` 默认采用技术栈无关的通用 Lightweight COW 派生（无需配置、无需语言识别、无需 Baseline）；`profiles.rs` 与 `build_facts.rs` 中未实测的 `maven` / `gradle` / `python` / `cmake` / `go` 启发式及事实采集分支已删除，仅精简保留 `nodejs` / `dotnet` / `rust` / `nsh` 供历史 `baseline` 兼容命令使用。详见 [总体系统架构](architecture.md) 与 [架构变更与迁移指南](../guides/migration.md)。
 
 > [!NOTE]
-> 本文档汇总 Project Profiles 发现规划模型、现行 `BuildFacts` 事实与来源可信度模型、Baseline 不可变性三层边界，以及跨 Commit 缓存复用四级设计方案。现行 `.yug-workspace.toml` 配置语法与命令用法请参见 [配置规范与 Rust Library 集成](../guides/configuration.md) 与 [功能清单](../features.md)。
+> 本文档保留作为旧版 Project Profiles 发现规划模型与 `BuildFacts` 历史设计参考。现行通用工作空间与快照用法请参见 [快速上手指南](../guides/getting-started.md)、[Snapshot Engine](snapshot-engine.md) 与 [功能清单](../features.md)。
 
 配套文档：[总体系统架构](architecture.md) · [存储引擎](storage-engine.md) · [工作空间生命周期与安全删除](workspace-lifecycle.md) · [存储能力解耦（NTFS / ReFS）](storage-capability-decoupling.md)
 

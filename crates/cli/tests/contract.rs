@@ -343,12 +343,23 @@ fn schema_document_declares_all_commands_and_exit_codes() {
         "doctor",
         "clone",
         "workspace create",
+        "workspace derive",
+        "workspace apply",
+        "workspace stats",
         "workspace list",
         "workspace info",
         "workspace remove",
         "workspace recover",
         "workspace prune-git",
         "workspace lease",
+        "snapshot create",
+        "snapshot list",
+        "snapshot info",
+        "snapshot restore",
+        "snapshot remove",
+        "snapshot prune",
+        "snapshot recover",
+        "stats",
         "baseline create",
         "baseline list",
         "baseline info",
@@ -361,6 +372,7 @@ fn schema_document_declares_all_commands_and_exit_codes() {
         "volume mount",
         "volume create",
         "volume recover",
+        "volume compact-preflight",
         "volume automount",
     ];
     let enum_list: Vec<&str> = schema["$defs"]["CommandName"]["enum"]
@@ -774,6 +786,11 @@ fn sample_workspace_info() -> WorkspaceInfo {
         requested_mode: Some(Mode::Lightweight),
         actual_mode: Some(Mode::Lightweight),
         baseline_id: Some("bl-1".into()),
+        is_git_repo: true,
+        derive_source: None,
+        snapshot_id: None,
+        source_path: None,
+        stats_summary: None,
         record_state: Some(RecordState::Ready),
         status: WorkspaceStatus::Ready,
         usage_state: UsageState::Idle,
@@ -957,7 +974,54 @@ fn all_core_serializable_payloads_match_formal_schema() {
     };
     assert_matches_schema(
         &envelope_ok("workspace create", json!(ws)),
-        "workspace create",
+        "workspace create (legacy compat)",
+    );
+
+    let derive_rep = yugfs_core::workspace::DeriveReport {
+        workspace_id: "ws-derive-1".into(),
+        name: "agent-a".into(),
+        path: PathBuf::from(r"R:\.yug\workspaces\demo\agent-a"),
+        project: "demo-1234".into(),
+        source_path: PathBuf::from(r"R:\projects\demo"),
+        is_git_repo: true,
+        commit: Some("0123456789abcdef0123456789abcdef01234567".into()),
+        branch: None,
+        derive_source: "ref",
+        snapshot_id: None,
+        management: sample_init(),
+        dry_run: false,
+        directory_created: true,
+        workspace_created: true,
+        source_ready: true,
+        git_cow_files: 1,
+        inherited_entries: vec![],
+        stats: yugfs_core::stats::OperationStats {
+            source_path: Some(PathBuf::from(r"R:\projects\demo")),
+            target_path: Some(PathBuf::from(r"R:\.yug\workspaces\demo\agent-a")),
+            workspace_id: Some("ws-derive-1".into()),
+            requested_strategy: "generic-cow-ref".into(),
+            actual_strategy: "generic-cow-ref".into(),
+            scanned_files: 1,
+            counts: Counts::default(),
+            timings: yugfs_core::stats::StageTimings {
+                total_ms: 42,
+                scan_ms: 5,
+                git_ms: 25,
+                storage_ms: 10,
+                verify_ms: 2,
+            },
+            skip_reasons: vec![],
+            fallback_reasons: vec![],
+        },
+        warnings: vec![],
+    };
+    assert_matches_schema(
+        &envelope_ok("workspace create", json!(derive_rep)),
+        "workspace create (default lightweight derive)",
+    );
+    assert_matches_schema(
+        &envelope_ok("workspace derive", json!(derive_rep)),
+        "workspace derive",
     );
 
     let ws_list = WorkspaceList {
@@ -1223,6 +1287,8 @@ fn all_core_serializable_payloads_match_formal_schema() {
         image_length: Some(52 << 30),
         host_allocated_bytes: Some(4 << 30),
         host_free_bytes: Some(120 << 30),
+        image_sparse: Some(false),
+        is_physical_dev_drive: false,
         virtual_disk_id: Some("{aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}".into()),
         volume_guid: sample_caps().volume,
         auto_mount: Some(AutoMount {
@@ -1363,6 +1429,8 @@ fn all_core_serializable_payloads_match_formal_schema() {
         virtual_bytes: Some(120 << 30),
         image_length: Some(120 << 30),
         host_allocated_bytes: Some(25 << 30),
+        image_sparse: Some(false),
+        is_physical_dev_drive: false,
         reclaimable_estimate_bytes: Some(5 << 30),
         bloat_ratio: Some(1.25),
         vhdx_bloated: false,

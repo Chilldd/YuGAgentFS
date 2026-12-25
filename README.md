@@ -1,32 +1,26 @@
-# YuG-Agents-FS
+# YuG-Agents-FS (YuGFS)
 
-面向 Coding Agent 和本地开发者的 **Windows ReFS 轻量化工作空间引擎**。
+面向多 Agent 并行开发与本地工程师的 **Windows ReFS 通用轻量化工作空间引擎**。
 
-**核心分工**：Git 负责源码检出与分支隔离，Windows ReFS 块克隆提供写时复制物理块共享，构建工具自行判断缓存有效性；`yugfs` 负责受管 ReFS 工作卷、受控缓存继承、不可变基线（Baseline）与工作空间全生命周期安全管理。
+YuGFS 基于 Windows ReFS Copy-on-Write（Block Cloning）能力，快速派生独立可写的工作空间（同时支持 Git 仓库与普通非 Git 目录），在**不改变原有开发流程、不破坏文件与 Git 语义、不干预外部工具全局缓存**的前提下，显著降低多工作空间并行开发产生的重复物理存储占用。
 
-> 当前状态：已完成 M1（存储引擎与受管卷）、M2（Git 工作空间与 Project Profiles）与 M3（生命周期/异常恢复、不可变 Baseline、稀疏文件、pnpm 恢复、Cargo 树内硬链接 CoW 拆分与运维诊断）。适用于 Windows 11 + ReFS（物理 Dev Drive 或受管动态 VHDX），仅用于可信、可丢弃的本地仓库与配置。
+> **核心定位**：YuGFS 不负责理解和优化每一种构建工具。外部工具（官方 Cargo、`huacnlee/cargo`、`sccache`、NSH、.NET、npm、pnpm 等）完全按原有方式运行；YuGFS 负责以尽可能低的存储与时间成本，派生、管理、快照、恢复与观测独立工作空间。
 
 ---
 
 ## 核心特性
 
-- **极速派生与物理块共享**：基于 Win32 `FSCTL_DUPLICATE_EXTENTS_TO_FILE` 按实测簇大小块克隆构建缓存，写入、删除与 `cargo clean` 完全隔离。
-- **不可变 Baseline 并发分发**：从已停写来源发布只读基线，支持多 Agent 并发持读锁派生独立工作空间，自动校验树签名与 `BuildFacts` 兼容性。
-- **多技术栈智能识别**：零副作用扫描 Rust、NSH、Node/npm、pnpm、.NET 及常见 P2 技术栈；自动对受控 Cargo / NSH `target` 内的闭环多硬链接执行 CoW 拆分。
-- **Windows 原生受管工作卷**：Rust 直调 Win32 + WMI 创建动态 VHDX、格式化 ReFS 并目录挂载（无需独立盘符）；支持 `--auto-mount` / `volume automount` 原生注册 Windows 开机自动挂载任务，日常操作普通用户可用。
-- **严格安全边界与可恢复性**：逐级句柄锚定防换链，硬拒绝 `.git`/`.env*`/敏感路径与目录嵌套；支持 `--dry-run`、`Ctrl+C`/`Ctrl+Break` 取消、`workspace/baseline recover` 安全清理。
-- **可编程 CLI + Rust Library**：20 个子命令全部支持版本化 `--json` 输出与稳定退出码；`yugfs-core` 提供同步 Rust API，并提供 `baseline apply` 与外部 Worktree 编排工具（如 T3 Code）无缝集成。
-
----
-
-## 快速选型建议
-
-| 开发场景 | 推荐用法 | 说明 |
-|---|---|---|
-| **Rust + `huacnlee/cargo`** | `yugfs workspace create`（默认 `standard`） | 直接复用全局 `$CARGO_HOME/targets/`，43 crate 项目新空间首次热编 **134 ms**、双空间真并发互不冲突 |
-| **官方 Cargo / NSH / `--target-dir`** | `baseline create --mode lightweight` + `workspace create --baseline <id>` | 43 crate 项目冷编 36.3 s → 捕获基线 0.73 s（99.85% 块克隆）→ 派生 0.53 s → 改码重编 **1.4 s** |
-| **Node / npm / pnpm** | 默认 `standard`；大型/离线项目可显式继承 `node_modules` | pnpm 显式开启后自动重建内部目录 Junction 并修正 `.modules.yaml` 等路径 |
-| **.NET / Maven / Gradle / Python / CMake / Go** | `standard` + 原生包管理/构建缓存 | 自动发现项目并给出建议命令，避免构建产物绝对路径残留 |
+- **通用 COW 工作空间（默认 Lightweight，无需配置与 Baseline）**：技术栈无关，无需编写 `.yug-workspace.toml` 或提前创建 Baseline，直接 `yugfs workspace create --name agent-a` 即可派生独立可写工作空间。
+- **明确的派生语义与 Git 正确性**：
+  - `--ref <rev>`（默认 `HEAD`）：原生 Git 检出保障 CRLF/LF、`.gitattributes`、clean/smudge filter、LFS、submodule、sparse-checkout 与大小写语义，仅对严格证明等价的大型资产走直接 COW；
+  - `--current`：在采集前后树指纹与 HEAD 稳定性复核下捕获当前源码修改与允许继承的未跟踪/ignored 文件，内置敏感文件过滤；
+  - `--snapshot <name|id>`：从不可变工作空间快照重复派生；
+  - `--mode standard`：保留作为显式兼容选项（不支持 COW 或跨卷时明确报错，不静默大规模复制）。
+- **外部工具透明共存**：不修改外部工具命令、环境变量、配置或全局缓存；已验证官方 Cargo、`huacnlee/cargo`、`sccache`、NSH、.NET 7/8、npm、pnpm 与未知技术栈/普通目录。
+- **不可变工作空间 Snapshot**：按需保存完整允许继承的工作空间状态（`snapshot create/list/info/restore/remove/prune/recover`），支持 Git 提交引用保活（`refs/yugfs/snapshots/<id>`）、原始只读属性与保护只读属性分离、流式 SHA-256 防篡改校验（`SNAPSHOT_TAMPERED`）。
+- **真实物理存储收益统计（`stats` / `stats --deep`）**：默认轻量统计零额外扫描开销；`--deep` 基于 `FSCTL_GET_RETRIEVAL_POINTERS` 只读物理簇探针，按文件 ID 去重硬链接，严禁将 `clonedBytes` 等同于净物理节省。实测 10 工作空间逻辑 320.9 MiB，去重物理簇恒定 **32.4 MiB（节省 ~90%）**。
+- **Windows 原生受管工作卷与 VHDX 膨胀诊断**：纯 Rust 调用 Win32 + WMI 管理动态 ReFS VHDX、开机自动挂载、`volume recover` 与纯只读 `volume compact-preflight` 安全预检。
+- **严格安全边界与全生命周期恢复**：逐级句柄锚定防换链，内置拒绝 `.git`/`.env*`/密钥、外部硬链接与外部重解析点；支持协作式 Lease、`workspace recover`、受限 `workspace prune-git`、`--dry-run`、`--json`（`schemaVersion: 1`）与 Rust Library API。
 
 ---
 
@@ -34,77 +28,82 @@
 
 ### 1. 构建与环境检查
 
-环境要求：Windows 11 + ReFS（已有 Dev Drive 或通过 `volume create` 新建）、`PATH` 中的 Git、官方 Rust 工具链（已验证 1.96.0）。
+环境要求：Windows 11 + ReFS（物理 Dev Drive 或受管动态 VHDX）、`PATH` 中的 Git、Rust 工具链（从源码构建时需要）。
 
 ```powershell
 cargo test --workspace --locked
 cargo build --release --locked
 
-# 检查当前卷块克隆能力、权限、Git 与受管卷状态
-.\target\release\yugfs.exe doctor
+# 检查当前卷 ReFS 块克隆能力、权限、Git 与受管卷容量/膨胀状态
+yugfs doctor
 ```
 
-### 2. 准备受管 ReFS 工作卷（已有 ReFS 盘可跳过）
+### 2. 准备受管 ReFS 工作卷（已有物理 Dev Drive 可跳过）
 
 ```powershell
-# 管理员终端执行一次：创建动态 VHDX 并挂载到 D:\YuG-Workspaces\yugfs.volume（加 --auto-mount 可同步开启开机自动挂载）
+# 管理员终端执行一次：创建动态 VHDX 并挂载到 D:\YuG-Workspaces\yugfs.volume（推荐 --auto-mount）
 yugfs volume create D:\YuG-Workspaces --size 100GB --auto-mount
-
-# 为已有受管卷管理开机自动挂载，或重启后手动恢复挂载（核验身份后重挂，绝不重新格式化）
-yugfs volume automount enable <volume-id>
-yugfs volume mount <volume-id>
 ```
 
-### 3. 创建与管理工作空间
-
-在同卷的 Git 主仓目录下运行（普通用户终端即可）：
+### 3. 创建与管理轻量化工作空间（普通用户终端即可）
 
 ```powershell
-# 预览与创建默认 Standard 工作空间（detached HEAD，不带入未提交修改）
-yugfs workspace create --dry-run --json
-yugfs workspace create --name login --from dev --new-branch feature/login
+# 默认轻量化工作空间（基于 HEAD，无需配置与 Baseline）
+yugfs workspace create --name agent-a --dry-run --json
+yugfs workspace create --name agent-a
 
-# 发布不可变 Baseline 并并发派生带预热缓存的工作空间
-yugfs baseline create --name v1 --mode lightweight --task cargo --source . --source-stable --json
-yugfs workspace create --name agent-1 --new-branch feat/a --mode lightweight --task cargo --baseline v1
+# 指定 Git 版本并新建分支
+yugfs workspace create --name agent-b --ref develop --new-branch feat/b
 
-# 查询、安全移除（默认保护未提交修改）与异常恢复
-yugfs workspace list --json
-yugfs workspace remove agent-1 --dry-run
+# 派生当前已停写工作空间状态（含允许继承的未跟踪/ignored 文件，自动跳过敏感文件）
+yugfs workspace create --name agent-c --current --inherit-ignored safe
+
+# 创建完成后，直接在目标目录运行原有开发命令（Cargo / dotnet / npm / pnpm 等）
+# 为外部工具（如 T3 Code）已创建的同卷 Worktree 安全应用非跟踪状态：
+yugfs workspace apply --worktree <path> --source . --dry-run --json
+```
+
+### 4. Snapshot、真实物理统计与安全清理
+
+```powershell
+# 按需创建工作空间快照并派生/恢复
+yugfs snapshot create --name v1 --source . --source-stable --json
+yugfs workspace create --name agent-d --snapshot v1
+yugfs snapshot info v1 --verify --json
+yugfs snapshot prune --keep 5 --dry-run
+
+# 查看整体存储统计与深度物理簇共享
+yugfs stats --json
+yugfs stats --deep --json
+yugfs workspace stats agent-a --deep --json
+
+# VHDX 膨胀诊断与安全 Compact 只读预检（绝不擅自卸载/压缩）
+yugfs volume compact-preflight <volume-id> --json
+
+# 安全移除与异常恢复
+yugfs workspace remove agent-a --dry-run
+yugfs workspace remove agent-a
 yugfs workspace recover --dry-run
 ```
 
-### 4. 独立块克隆与 Rust Library
+---
 
-```powershell
-# 作为独立 ReFS 写时复制克隆工具使用
-yugfs clone .\src-dir .\dst-dir --mode auto --dry-run --json
-```
+## 能力边界与性能说明
 
-Rust 调用方只需引用 `crates/core`（`yugfs-core`）：
-
-```rust
-use yugfs_core::{CloneMode, Engine, Result};
-
-fn preview() -> Result<()> {
-    let engine = Engine::builder().threads(4).build()?;
-    let plan = engine.clone_path("crates", "preview").mode(CloneMode::Auto).plan()?;
-    println!("{:?}", plan.planned);
-    Ok(())
-}
-```
+- **ReFS 使用条件**：块克隆要求来源与目标位于同一支持 `FILE_SUPPORTS_BLOCK_REFCOUNTING` 的 ReFS 卷（物理 Dev Drive 或受管动态 VHDX）；不支持 COW 时明确报告原因，可使用 `--mode standard` 兼容。
+- **文件语义与安全边界**：ReFS 块克隆是文件级操作，不提供 OS 级原子目录快照；来源目录内闭合硬链接默认采用 `preserve-internal`（源目标写隔离且目标内重建硬链接）；指向外部的硬链接（如 pnpm 指向外部 `.pnpm-store`）与外部 Junction/Symlink 会被安全拒绝，绝不递归克隆外部缓存。
+- **性能特征**：ReFS COW 文件在顺序读等路径存在轻度固有开销（32 MiB 交错实测顺序读 19.8 vs 24.4 ms，随机读与整体覆盖区间重叠）；大目录全量 SHA-256 校验耗时显著高于 COW 派生本身，详见 [Statistics 与性能实测](docs/design/statistics-and-performance.md)。
 
 ---
 
 ## 文档导航
 
-完整文档已按功能分类整理在 [docs/README.md](docs/README.md)：
+完整文档位于 [docs/README.md](docs/README.md)：
 
 | 分类 | 入口文档 | 说明 |
 |---|---|---|
-| **使用说明** | [快速上手与选型指南](docs/guides/getting-started.md) · [CLI 命令参考](docs/guides/cli-reference.md) · [配置与 Rust 集成](docs/guides/configuration.md) · [日常运维与恢复](docs/guides/operations.md) | 从上手、全命令参数、`.yug-workspace.toml` 到重启重挂、VHDX 压缩与恢复 |
-| **功能与规划** | [功能清单](docs/features.md) · [产品需求文档](docs/requirements.md) · [待开发与路线图](docs/roadmap.md) | 全量已实现能力、技术栈矩阵、业务需求与 M4 待办清单 |
-| **架构设计** | [总体系统架构](docs/design/architecture.md) · [存储引擎](docs/design/storage-engine.md) · [受管工作卷](docs/design/volume-manager.md) · [Project Profiles](docs/design/project-profiles.md) | 分层架构、代码布局与核心模块详细设计 |
-| **Agent Skill** | [skills/yugfs/SKILL.md](skills/yugfs/SKILL.md) | 面向 Coding Agent 的自包含 `yugfs` 操作指南与错误码速查 |
-| **开发日志** | [开发日志总索引](docs/work-logs/README.md) | M1、M2、M3 实现落地与真机验收记录 |
-| **历史测试归档** | [历史归档总说明](docs/archive/README.md) · [实测数据汇总](docs/archive/benchmarks-summary.md) · [实验脚本与原始数据](benchmarks/README.md) | 产品实测对照、M0 实验报告与原始 PoC 批次归档 |
+| **使用与迁移** | [快速上手](docs/guides/getting-started.md) · [CLI 命令参考](docs/guides/cli-reference.md) · [日常运维与恢复](docs/guides/operations.md) · [迁移与架构变更指南](docs/guides/migration.md) | 零配置上手、全量 CLI 契约、VHDX Compact 预检与旧 Baseline/Profiles 迁移 |
+| **产品与规划** | [功能清单](docs/features.md) · [产品需求文档](docs/requirements.md) · [路线图与剩余风险](docs/roadmap.md) | 全量能力清单、核心原则、验收结果与后续演进方向 |
+| **架构设计** | [总体系统架构](docs/design/architecture.md) · [存储引擎](docs/design/storage-engine.md) · [Snapshot Engine](docs/design/snapshot-engine.md) · [Statistics 与性能](docs/design/statistics-and-performance.md) · [受管工作卷](docs/design/volume-manager.md) · [生命周期](docs/design/workspace-lifecycle.md) | 分层架构、共享不可变基础设施、物理簇探针与实测数据 |
+| **Agent Skill** | [skills/yugfs/SKILL.md](skills/yugfs/SKILL.md) | 面向 Coding Agent 的新版通用轻量化工作空间操作规范 |
+| **实验与归档** | [通用 COW 专题实验](docs/experiments/architecture-decision.md) · [Phase 4 正式实测数据](benchmarks/results/phase4-formal/phase4_stacks_and_perf.json) · [历史归档](docs/archive/README.md) | 架构重构决策依据与完整可追溯原始数据 |

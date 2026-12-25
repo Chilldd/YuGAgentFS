@@ -1,86 +1,51 @@
-# `.yug-workspace.toml` 配置规范与运维边界
+# 受管卷运维、安全边界与旧兼容配置说明
 
-## 1. `.yug-workspace.toml` 完整示例与生效规则
+## 1. 受管工作卷权限与日常运维
 
-引擎从**目标提交的 Git Blob**（即 `git show <commit>:.yug-workspace.toml`）读取项目配置，未提交的本地磁盘配置不会生效，且**必须显式传入 `--trust-config` 才启用**。配置只声明数据，不授予命令执行权限。
+### 权限分工
+- **需要管理员权限（须用户明确授权，不支持 `--dry-run`）**：`yugfs volume create`（至少 50 GiB、按 512 B 对齐、NTFS 宿主可用 ≥ 1 GiB，可选 `--auto-mount`）、`yugfs volume mount`、`yugfs volume automount enable|disable`。
+- **普通用户可用**：受管卷挂载后，全部 `doctor`、`stats`、`volume list/info/compact-preflight`、`volume automount status`、`clone`、`init`、`workspace *`、`snapshot *`、`baseline *` 命令均可正常运行。
 
-> 启用 `--trust-config` 前，先解析目标提交并用 `git show <commit>:.yug-workspace.toml` 审阅实际将被加载的版本，切勿只看当前工作目录的磁盘文件。
+### 重启后恢复与开机自动挂载
+- 动态 VHDX 重启后默认处于未挂载状态，此时 `yugfs` 会通过对象身份核验拦截写入，绝不回写宿主盘。
+- 推荐管理员在建卷时加 `--auto-mount`，或对已有卷执行 `yugfs volume automount enable <volume-id>`，注册系统任务 `\YuG-Agents-FS\Mount-<volume-id>`（以 `SYSTEM` 权限开机静默执行 `yugfs.exe volume mount <id> --home <登记目录>`）。
+- 手动恢复：管理员终端先 `yugfs volume list --json` 核对 ID，再运行 `yugfs volume mount <volume-id>`（仅核验身份并重挂，绝不重新格式化）。
 
-```toml
-version = 1
+### 动态 VHDX 膨胀诊断与安全 Compact 预检
+删除工作空间或 Snapshot 后，ReFS 卷内空间可立即复用，但普通动态 VHDX（`storage.vhdx`）在宿主 NTFS 上的实际分配量不会自动收缩（物理 ReFS Dev Drive 无此问题）。
 
-[workspace]
-profiles = ["rust", "nodejs", "dotnet"]
-tasks = ["rust-custom", "web"]
-
-[storage]
-mode = "auto"                # 配置建议（当前不直接驱动 CLI 的 --mode 选择）
-fallback = ["standard"]      # 配置建议
-allow_data_copy = false      # 为 false 时会收紧 CLI 的 --allow-copy 授权
-
-[baseline]
-selection = "explicit"
-version = "release-v1"
-
-[exclude]
-paths = ["**/logs/**", "**/.vite/**"]
-
-[[task]]
-id = "rust-custom"
-root = "."
-command = ["cargo", "build", "--release", "--target-dir", "custom-target"]
-inherit = ["custom-target"]
-required = true
-exclude = ["**/tmp/**"]
-compatibility = ["platform", "lock_graph", "flags"]
-activity = ["managed_writer", "cargo_profile_lock"]
-
-[[task]]
-id = "web"
-root = "frontend"
-command = ["pnpm", "install"]
-inherit = ["node_modules"]
-required = false
-```
-
-### 生效与优先级细则
-
-1. **任务与选项生效规则**：
-   - 显式 `--task` **替换**配置中的 `[workspace].tasks` 默认集合（不合并）。
-   - `storage.mode` 与 `storage.fallback` 当前作为配置建议解析，实际模式仍由 CLI `--mode` 决定。
-   - `storage.allow_data_copy = false` 会**收紧**复制授权（即使 CLI 传 `--allow-copy` 也无法放宽）；配置不能放宽用户禁止复制的约束。
-   - 排除规则（全局 `[exclude].paths` 与任务级 `exclude`）取并集。
-2. **永远硬拒绝（配置不可覆盖）**：`.git`、`.env`、`.env.*`、密钥/凭据路径、盘符/UNC/设备路径/`..`/ADS、配置本身为链接、与目标 Git 受控文件冲突的路径、跨卷路径。
-3. **支持匹配的 `[[task]].command` 白名单**：
-   - Rust：`cargo build`、`cargo build --release`，以及带有效 `--target-dir` 的 `cargo` 构建命令
-   - NSH：`node scripts/nsh.mjs build`
-   - Node：`npm ci` / `npm run build`、`pnpm install` / `pnpm run build`、`yarn install` / `yarn build`
-   - .NET：`dotnet build` / `dotnet restore`（支持附带与项目识别证据匹配的具体 `.csproj`/`.sln`/`.slnx` 文件名）
-   - Java：`mvn compile` / `mvn package`、`gradle build`
-   - C/C++：`cmake -B <相对目录>`、`cmake --build <相对目录>`、`cmake --build <相对目录> --config <配置名>`
-   - Go：`go build`、`go build <安全包模式>`
-4. **多硬链接边界**：仅受控的 Cargo 构建目录（含 `--target-dir`）与 NSH `target` 自动验证树内闭环多硬链接并按 CoW 拆分为独立单链接副本；树外硬链接、其他缓存及独立 `yugfs clone` 保持严格拒绝。
-5. **pnpm 显式继承**：默认建议原生 `pnpm install`；仅在受信配置显式声明 `inherit = ["node_modules"]`（且满足锁文件条件）时启用受控内部及跨子包目录 Junction 重建，并自动修正 `.modules.yaml`（`virtualStoreDir`）与 `.pnpm-workspace-state-v1.json`（`projects`）路径，校验零源路径残留。
+1. **只读预检**（检查管理员权限、对象身份、活跃工作空间租约/锁是否为 0、挂载状态、膨胀比与宿主余量）：
+   ```powershell
+   yugfs volume compact-preflight <volume-id> --json
+   ```
+2. **仅当 `data.canCompact == true` 且获得用户明确授权后**，按顺序执行离线压缩：
+   - 先用 `yugfs workspace remove` / `yugfs snapshot prune` / `yugfs baseline prune` 清理卷内冗余；
+   - 关闭所有占用该卷的终端、IDE、构建进程与 Agent；
+   - 管理员 PowerShell 安全分离镜像（`Dismount-VHD -Path <storage.vhdx>`）→ 执行 `Optimize-VHD -Path <storage.vhdx> -Mode Full`；
+   - 管理员运行 `yugfs volume mount <volume-id>` 恢复挂载。
+3. **严禁**在挂载状态下压缩、移动或直接删除 `storage.vhdx`，严禁在有活跃租约/句柄占用时强制分离镜像。
 
 ---
 
-## 2. 受管卷运维与空间管理边界
+## 2. 通用派生的内置安全边界
 
-### 权限分工与建卷限制
-- **需要管理员权限（不支持 `--dry-run`）**：`yugfs volume create`（可选 `--auto-mount`）、`yugfs volume mount` 与 `yugfs volume automount enable/disable`。
-  - `volume create` 要求容量至少 **50 GiB** 且按 512 B 扇区对齐，宿主目录必须位于可用空间至少 **1 GiB** 的 NTFS 卷，且入口目录为空、尚无 `storage.vhdx`。
-- **普通用户可用**：受管卷挂载后，全部 `doctor`、`volume list/info`、`volume automount status`、`clone`、`init`、`workspace *`、`baseline *` 命令均可正常运行。
+通用工作空间派生（`workspace create` / `workspace derive` / `snapshot create`）无需配置文件即可安全运行，并内置以下不可绕过的保护规则：
 
-### Windows 重启后恢复与开机自动挂载
-- 动态 VHDX 重启后默认处于未挂载状态，此时 `yugfs` 会通过卷身份核验自动拦截写入，不会回写宿主目录。
-- **推荐开启开机自动挂载**：管理员在建卷时加 `--auto-mount`，或对已有卷执行 `yugfs volume automount enable <volume-id>`，原生注册 Windows Task Scheduler 任务 `\YuG-Agents-FS\Mount-<volume-id>`（`SYSTEM` 最高权限、开机自动调用 `yugfs.exe volume mount <id> --home <登记目录>`）。若移动了 `yugfs.exe`，`doctor` 会告警提示重跑 `enable` 更新路径。
-- **手动恢复**：提示用户在管理员终端先用 `yugfs volume list --json` 核对卷 ID，再运行 `yugfs volume mount <volume-id>`（仅核验身份并重挂，绝不重新格式化）。
+- **敏感文件默认跳过/拒绝**：`.git`、`.env`、`.env.*`、`*.pem`、`*.key`、`*.pfx`、`*.p12`、`*.p8`、`*.jks`、`*.keystore`、`id_rsa`、`id_ed25519`、`id_dsa`、`id_ecdsa` 等，跳过原因均结构化记录在 `stats.skipReasons`。
+- **硬链接策略**：
+  - 来源树内闭合硬链接：默认 `preserve-internal`（主成员 COW/复制到目标新文件后，在目标树内重建同组硬链接，保持别名语义且源目标完全写隔离）。
+  - 指向来源树外的硬链接（如 pnpm 指向外部 `.pnpm-store`）：一律拒绝（`UNSUPPORTED_FILE`），绝不跨工作空间共享可写硬链接。
+- **链接与重解析点**：外部 Junction/Symlink 与未知 Reparse Point 一律拒绝或跳过，绝不跟随递归克隆。
+- **来源一致性**：`--current` 内置采集前后树指纹与 HEAD 复核、`snapshot create` 要求显式传 `--source-stable`，中途变更报 `SOURCE_CHANGED`；遇到冲突 Index 报 `CONFLICTED_INDEX`；暂存区变更默认拒绝（除非显式传 `--allow-staged-flatten`）。
+- **保持 `YUGFS_HOME` 一致**：若使用自定义 `YUGFS_HOME`，所有查询、删除与恢复命令必须沿用同一值。
 
-### 动态 VHDX 空间膨胀与压缩
-- 删除工作空间或旧基线后，ReFS 卷内空间立即可复用，但宿主 NTFS 上的 `storage.vhdx` 长度不会自动缩小。
-- 当 `doctor` 提示宿主剩余空间不足或 VHDX 膨胀时，提示用户按安全顺序手动操作：
-  1. 用 `yugfs workspace remove` / `yugfs baseline prune` 清理卷内无用数据；
-  2. 关闭所有占用该卷的终端、IDE、构建进程与 Agent；
-  3. 管理员 PowerShell 确认安全卸载镜像后执行 `Optimize-VHD -Path <storage.vhdx> -Mode Full`；
-  4. 管理员运行 `yugfs volume mount <volume-id>` 恢复挂载。
-- **严禁**在挂载状态下压缩、移动或直接删除 `storage.vhdx`，严禁在有进程占用时强制分离镜像。
+---
+
+## 3. 旧 Baseline 与 `.yug-workspace.toml` 兼容说明
+
+- **无需配置即可使用**：新版通用工作空间派生与 Snapshot 不要求 `.yug-workspace.toml`，也不要求先创建 Baseline。
+- **历史数据保留**：原有 `.yug/baselines/` 与 `.yug/baseline-records/` 与新版 `.yug/snapshots/` 物理隔离，旧 Baseline 继续可读并通过 `yugfs baseline list|info|remove|prune|recover|apply` 兼容，不会丢失已有数据，也不会被自动误解释为完整工作空间 Snapshot。
+- **旧配置文件（仅在显式使用旧 `baseline` 兼容命令且传 `--trust-config` 时生效）**：
+  - 引擎仅读取目标提交的 Git Blob（`git show <commit>:.yug-workspace.toml`），未提交本地文件不生效；
+  - 启用 `--trust-config` 前必须先用 `git show <commit>:.yug-workspace.toml` 审阅目标提交配置；
+  - 永远不可覆盖 `.git`/`.env*`/密钥路径/跨卷路径等硬安全边界。

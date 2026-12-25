@@ -721,3 +721,323 @@ fn stale_preview_and_writers() {
     assert_eq!(req.run().unwrap().actual.logical_bytes, 7);
     assert_eq!(fs::read(d).unwrap(), b"updated");
 }
+
+#[test]
+fn preserve_internal_hardlinks_keeps_alias_semantics_and_isolates_source() {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::{
+        Foundation::HANDLE,
+        Storage::FileSystem::{FILE_STANDARD_INFO, FileStandardInfo, GetFileInformationByHandleEx},
+    };
+
+    let nlinks = |p: &std::path::Path| -> u32 {
+        let f = fs::File::open(p).unwrap();
+        let mut st = FILE_STANDARD_INFO::default();
+        unsafe {
+            GetFileInformationByHandleEx(
+                HANDLE(f.as_raw_handle()),
+                FileStandardInfo,
+                (&mut st as *mut FILE_STANDARD_INFO).cast(),
+                size_of_val(&st) as u32,
+            )
+            .unwrap();
+        }
+        st.NumberOfLinks
+    };
+
+    let t = tempfile::tempdir().unwrap();
+    let src = t.path().join("src");
+    let dst = t.path().join("dst");
+    fs::create_dir_all(src.join("sub")).unwrap();
+    let a = src.join("a.bin");
+    let b = src.join("sub/b.bin");
+    let c = src.join("c.bin");
+    fs::write(&a, vec![0x33u8; 8192]).unwrap();
+    fs::hard_link(&a, &b).unwrap();
+    fs::hard_link(&a, &c).unwrap();
+
+    let e = Engine::new();
+    let rep = e
+        .clone_path(&src, &dst)
+        .mode(CloneMode::Copy)
+        .hardlink_policy(HardlinkPolicy::PreserveInternal)
+        .run()
+        .unwrap();
+    assert!(rep.plan.published);
+    assert_eq!(rep.actual.copied, 1);
+    assert_eq!(rep.actual.hardlinked, 2);
+    assert_eq!(rep.actual.unfinished, 0);
+    assert_eq!(rep.actual.logical_bytes, 8192);
+
+    let da = dst.join("a.bin");
+    let db = dst.join("sub/b.bin");
+    let dc = dst.join("c.bin");
+    assert_eq!(nlinks(&da), 3);
+    assert_eq!(nlinks(&db), 3);
+    assert_eq!(nlinks(&dc), 3);
+
+    // 1. 目标内部修改一个别名，同组其他别名可见（保持原硬链接语义）。
+    fs::write(&db, b"mutated-in-dst").unwrap();
+    assert_eq!(fs::read(&da).unwrap(), b"mutated-in-dst");
+    assert_eq!(fs::read(&dc).unwrap(), b"mutated-in-dst");
+
+    // 2. 源文件完全隔离未受影响。
+    assert_eq!(fs::read(&a).unwrap(), vec![0x33u8; 8192]);
+    assert_eq!(nlinks(&a), 3);
+
+    // 3. 存在树外硬链接时一律拒绝（UNSUPPORTED_FILE）。
+    let outside = t.path().join("outside.bin");
+    fs::hard_link(&a, &outside).unwrap();
+    let dst2 = t.path().join("dst2");
+    let err = e
+        .clone_path(&src, &dst2)
+        .mode(CloneMode::Copy)
+        .hardlink_policy(HardlinkPolicy::PreserveInternal)
+        .run()
+        .unwrap_err();
+    assert_eq!(err.code, "UNSUPPORTED_FILE");
+    assert!(!dst2.exists());
+    fs::remove_file(&outside).unwrap();
+}
+
+#[test]
+fn batch_plan_and_execute_files_dirs_readonly_and_security() {
+    let t = tempfile::tempdir().unwrap();
+    let src = t.path().join("src");
+    let dst = t.path().join("dst");
+    fs::create_dir_all(src.join("assets/img")).unwrap();
+    fs::create_dir_all(&dst).unwrap();
+
+    fs::write(src.join("small.txt"), b"hello").unwrap();
+    let ro_file = src.join("readonly.cfg");
+    fs::write(&ro_file, b"secret-cfg").unwrap();
+    let mut perms = fs::metadata(&ro_file).unwrap().permissions();
+    perms.set_readonly(true);
+    fs::set_permissions(&ro_file, perms).unwrap();
+    fs::write(src.join("assets/img/logo.bin"), vec![0x77u8; 12288]).unwrap();
+
+    let entries = vec![
+        BatchEntry {
+            src_rel: "small.txt".into(),
+            dst_rel: "small.txt".into(),
+            kind: BatchEntryKind::File,
+        },
+        BatchEntry {
+            src_rel: "readonly.cfg".into(),
+            dst_rel: "nested/readonly.cfg".into(),
+            kind: BatchEntryKind::File,
+        },
+        BatchEntry {
+            src_rel: "assets".into(),
+            dst_rel: "assets".into(),
+            kind: BatchEntryKind::Directory,
+        },
+    ];
+    let opts = BatchOptions {
+        mode: CloneMode::Copy,
+        hardlink_policy: HardlinkPolicy::PreserveInternal,
+        allow_internal_junctions: false,
+        min_clone_bytes: None,
+        collect_readonly_paths: true,
+        cancel: CancelToken::default(),
+    };
+
+    let e = Engine::new();
+    let plan = e.plan_batch(&src, &dst, &entries, &opts).unwrap();
+    assert_eq!(plan.entries, 3);
+    assert_eq!(plan.planned.logical_bytes, 5 + 10 + 12288);
+
+    let rep = e.execute_batch(&src, &dst, &entries, &opts).unwrap();
+    assert_eq!(rep.actual.logical_bytes, 5 + 10 + 12288);
+    assert_eq!(fs::read(dst.join("small.txt")).unwrap(), b"hello");
+    assert_eq!(
+        fs::read(dst.join("nested/readonly.cfg")).unwrap(),
+        b"secret-cfg"
+    );
+    assert_eq!(
+        fs::read(dst.join("assets/img/logo.bin")).unwrap(),
+        vec![0x77u8; 12288]
+    );
+    assert!(
+        rep.original_readonly_paths
+            .contains(&"nested/readonly.cfg".to_string())
+    );
+
+    // 路径穿越必须被拒绝
+    let bad = vec![BatchEntry {
+        src_rel: "../escape".into(),
+        dst_rel: "escape".into(),
+        kind: BatchEntryKind::File,
+    }];
+    assert_eq!(
+        e.plan_batch(&src, &dst, &bad, &opts).unwrap_err().code,
+        "PATH_UNSAFE"
+    );
+
+    // 清除只读位以便 tempdir 清理
+    #[allow(clippy::permissions_set_readonly_false)]
+    for p in [&ro_file, &dst.join("nested/readonly.cfg")] {
+        let mut perms = fs::metadata(p).unwrap().permissions();
+        perms.set_readonly(false);
+        fs::set_permissions(p, perms).unwrap();
+    }
+}
+
+#[test]
+fn preserve_internal_hardlinks_readonly_success_and_cancel_cleanup() {
+    let t = tempfile::tempdir().unwrap();
+    let src = t.path().join("src");
+    let dst = t.path().join("dst");
+    fs::create_dir_all(src.join("sub")).unwrap();
+    let a = src.join("ro_a.bin");
+    let b = src.join("sub/ro_b.bin");
+    fs::write(&a, vec![0x44u8; 4096]).unwrap();
+    fs::hard_link(&a, &b).unwrap();
+    let mut perms = fs::metadata(&a).unwrap().permissions();
+    perms.set_readonly(true);
+    fs::set_permissions(&a, perms).unwrap();
+
+    let e = Engine::new();
+
+    // 1. publish 阶段取消：只读闭合硬链接组在 Stage::cleanup 下应无残留、无权限报错
+    let token = CancelToken::default();
+    let err = e
+        .clone_path(&src, &dst)
+        .mode(CloneMode::Copy)
+        .hardlink_policy(HardlinkPolicy::PreserveInternal)
+        .cancel_token(token.clone())
+        .on_progress(|p| {
+            if p.stage == "publish" {
+                token.cancel();
+            }
+        })
+        .run()
+        .unwrap_err();
+    assert_eq!(err.code, "CANCELLED");
+    assert!(
+        err.data.as_ref().unwrap()["cleanup"]["residual"].is_null(),
+        "{err:?}"
+    );
+    assert!(!dst.exists());
+
+    // 2. 正常执行：只读闭合硬链接组在目标内重建且保留只读位
+    let rep = e
+        .clone_path(&src, &dst)
+        .mode(CloneMode::Copy)
+        .hardlink_policy(HardlinkPolicy::PreserveInternal)
+        .run()
+        .unwrap();
+    assert!(rep.plan.published);
+    assert_eq!(rep.actual.copied, 1);
+    assert_eq!(rep.actual.hardlinked, 1);
+    assert!(
+        fs::metadata(dst.join("ro_a.bin"))
+            .unwrap()
+            .permissions()
+            .readonly()
+    );
+    assert!(
+        fs::metadata(dst.join("sub/ro_b.bin"))
+            .unwrap()
+            .permissions()
+            .readonly()
+    );
+
+    // 清理只读位以便 tempdir 删除
+    #[allow(clippy::permissions_set_readonly_false)]
+    for p in [&a, &dst.join("ro_a.bin")] {
+        let mut perms = fs::metadata(p).unwrap().permissions();
+        perms.set_readonly(false);
+        fs::set_permissions(p, perms).unwrap();
+    }
+}
+
+#[test]
+fn batch_file_hardlinks_rejects_external_and_preserves_internal() {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::{
+        Foundation::HANDLE,
+        Storage::FileSystem::{FILE_STANDARD_INFO, FileStandardInfo, GetFileInformationByHandleEx},
+    };
+
+    let nlinks = |p: &std::path::Path| -> u32 {
+        let f = fs::File::open(p).unwrap();
+        let mut st = FILE_STANDARD_INFO::default();
+        unsafe {
+            GetFileInformationByHandleEx(
+                HANDLE(f.as_raw_handle()),
+                FileStandardInfo,
+                (&mut st as *mut FILE_STANDARD_INFO).cast(),
+                size_of_val(&st) as u32,
+            )
+            .unwrap();
+        }
+        st.NumberOfLinks
+    };
+
+    let t = tempfile::tempdir().unwrap();
+    let src = t.path().join("src");
+    let dst = t.path().join("dst");
+    fs::create_dir_all(src.join("sub")).unwrap();
+    fs::create_dir_all(&dst).unwrap();
+
+    let a = src.join("hl_a.bin");
+    let b = src.join("sub/hl_b.bin");
+    fs::write(&a, vec![0x66u8; 4096]).unwrap();
+    fs::hard_link(&a, &b).unwrap();
+
+    let opts = BatchOptions {
+        mode: CloneMode::Copy,
+        hardlink_policy: HardlinkPolicy::PreserveInternal,
+        allow_internal_junctions: false,
+        min_clone_bytes: None,
+        collect_readonly_paths: false,
+        cancel: CancelToken::default(),
+    };
+    let e = Engine::new();
+
+    // 1. 仅传硬链接组中的一个成员（相当于存在外部硬链接）-> plan_batch 和 execute_batch 必须拒绝
+    let partial = vec![BatchEntry {
+        src_rel: "hl_a.bin".into(),
+        dst_rel: "hl_a.bin".into(),
+        kind: BatchEntryKind::File,
+    }];
+    assert_eq!(
+        e.plan_batch(&src, &dst, &partial, &opts).unwrap_err().code,
+        "UNSUPPORTED_FILE"
+    );
+    assert_eq!(
+        e.execute_batch(&src, &dst, &partial, &opts)
+            .unwrap_err()
+            .code,
+        "UNSUPPORTED_FILE"
+    );
+
+    // 2. 传入完整闭合硬链接组 -> PreserveInternal 重建目标内硬链接并保持源目标写隔离
+    let full = vec![
+        BatchEntry {
+            src_rel: "hl_a.bin".into(),
+            dst_rel: "hl_a.bin".into(),
+            kind: BatchEntryKind::File,
+        },
+        BatchEntry {
+            src_rel: "sub/hl_b.bin".into(),
+            dst_rel: "sub/hl_b.bin".into(),
+            kind: BatchEntryKind::File,
+        },
+    ];
+    let plan = e.plan_batch(&src, &dst, &full, &opts).unwrap();
+    assert_eq!(plan.planned.copied, 1);
+    assert_eq!(plan.planned.hardlinked, 1);
+
+    let rep = e.execute_batch(&src, &dst, &full, &opts).unwrap();
+    assert_eq!(rep.actual.copied, 1);
+    assert_eq!(rep.actual.hardlinked, 1);
+    assert_eq!(nlinks(&dst.join("hl_a.bin")), 2);
+    assert_eq!(nlinks(&dst.join("sub/hl_b.bin")), 2);
+
+    // 修改目标别名，目标同组可见、源文件隔离
+    fs::write(dst.join("sub/hl_b.bin"), b"batch-mutated").unwrap();
+    assert_eq!(fs::read(dst.join("hl_a.bin")).unwrap(), b"batch-mutated");
+    assert_eq!(fs::read(&a).unwrap(), vec![0x66u8; 4096]);
+}

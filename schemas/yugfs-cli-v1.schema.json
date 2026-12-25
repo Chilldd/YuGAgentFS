@@ -172,7 +172,23 @@
         "properties": { "success": { "const": true }, "command": { "const": "workspace create" } },
         "required": ["success", "command"]
       },
-      "then": { "properties": { "data": { "$ref": "#/$defs/Workspace" } } }
+      "then": {
+        "properties": {
+          "data": {
+            "anyOf": [
+              { "$ref": "#/$defs/DeriveReport" },
+              { "$ref": "#/$defs/Workspace" }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "success": { "const": true }, "command": { "const": "workspace derive" } },
+        "required": ["success", "command"]
+      },
+      "then": { "properties": { "data": { "$ref": "#/$defs/DeriveReport" } } }
     },
     {
       "if": {
@@ -315,12 +331,23 @@
         "doctor",
         "clone",
         "workspace create",
+        "workspace derive",
+        "workspace apply",
+        "workspace stats",
         "workspace list",
         "workspace info",
         "workspace remove",
         "workspace recover",
         "workspace prune-git",
         "workspace lease",
+        "snapshot create",
+        "snapshot list",
+        "snapshot info",
+        "snapshot restore",
+        "snapshot remove",
+        "snapshot prune",
+        "snapshot recover",
+        "stats",
         "baseline create",
         "baseline list",
         "baseline info",
@@ -333,6 +360,7 @@
         "volume mount",
         "volume create",
         "volume recover",
+        "volume compact-preflight",
         "volume automount"
       ]
     },
@@ -691,6 +719,8 @@
         "virtualBytes": { "$ref": "#/$defs/NullableUInt" },
         "imageLength": { "$ref": "#/$defs/NullableUInt" },
         "hostAllocatedBytes": { "$ref": "#/$defs/NullableUInt" },
+        "imageSparse": { "$ref": "#/$defs/NullableBoolean" },
+        "isPhysicalDevDrive": { "type": "boolean" },
         "reclaimableEstimateBytes": { "$ref": "#/$defs/NullableUInt" },
         "bloatRatio": { "$ref": "#/$defs/NullableNumber" },
         "vhdxBloated": { "type": "boolean" },
@@ -834,6 +864,8 @@
         "imageLength": { "$ref": "#/$defs/NullableUInt" },
         "hostAllocatedBytes": { "$ref": "#/$defs/NullableUInt" },
         "hostFreeBytes": { "$ref": "#/$defs/NullableUInt" },
+        "imageSparse": { "$ref": "#/$defs/NullableBoolean" },
+        "isPhysicalDevDrive": { "type": "boolean" },
         "virtualDiskId": { "$ref": "#/$defs/NullableString" },
         "volumeGuid": { "type": "string" },
         "autoMount": {
@@ -1160,6 +1192,11 @@
           "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/WorkspaceMode" }]
         },
         "baselineId": { "$ref": "#/$defs/NullableString" },
+        "isGitRepo": { "type": "boolean" },
+        "deriveSource": { "$ref": "#/$defs/NullableString" },
+        "snapshotId": { "$ref": "#/$defs/NullableString" },
+        "sourcePath": { "$ref": "#/$defs/NullableString" },
+        "statsSummary": { "type": ["object", "null"] },
         "recordState": {
           "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/RecordState" }]
         },
@@ -1760,6 +1797,93 @@
         "tasks": { "type": "array", "items": { "type": "string" } },
         "transfers": { "type": "array", "items": { "$ref": "#/$defs/Transfer" } },
         "nextActions": { "type": "array", "items": { "$ref": "#/$defs/Action" } },
+        "warnings": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "StageTimings": {
+      "type": "object",
+      "required": ["totalMs", "scanMs", "gitMs", "storageMs", "verifyMs"],
+      "additionalProperties": false,
+      "properties": {
+        "totalMs": { "type": "integer", "minimum": 0 },
+        "scanMs": { "type": "integer", "minimum": 0 },
+        "gitMs": { "type": "integer", "minimum": 0 },
+        "storageMs": { "type": "integer", "minimum": 0 },
+        "verifyMs": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "ReasonCount": {
+      "type": "object",
+      "required": ["reason", "count"],
+      "additionalProperties": false,
+      "properties": {
+        "reason": { "type": "string" },
+        "count": { "type": "integer", "minimum": 0 },
+        "samplePaths": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "OperationStats": {
+      "type": "object",
+      "required": [
+        "requestedStrategy",
+        "actualStrategy",
+        "scannedFiles",
+        "counts",
+        "timings"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "sourcePath": { "$ref": "#/$defs/NullableString" },
+        "targetPath": { "$ref": "#/$defs/NullableString" },
+        "workspaceId": { "$ref": "#/$defs/NullableString" },
+        "requestedStrategy": { "type": "string" },
+        "actualStrategy": { "type": "string" },
+        "scannedFiles": { "type": "integer", "minimum": 0 },
+        "counts": { "$ref": "#/$defs/Counts" },
+        "timings": { "$ref": "#/$defs/StageTimings" },
+        "skipReasons": { "type": "array", "items": { "$ref": "#/$defs/ReasonCount" } },
+        "fallbackReasons": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "DeriveReport": {
+      "type": "object",
+      "required": [
+        "workspaceId",
+        "name",
+        "path",
+        "project",
+        "sourcePath",
+        "isGitRepo",
+        "deriveSource",
+        "management",
+        "dryRun",
+        "directoryCreated",
+        "workspaceCreated",
+        "sourceReady",
+        "gitCowFiles",
+        "stats",
+        "warnings"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "workspaceId": { "type": "string" },
+        "name": { "type": "string" },
+        "path": { "type": "string" },
+        "project": { "type": "string" },
+        "sourcePath": { "type": "string" },
+        "isGitRepo": { "type": "boolean" },
+        "commit": { "$ref": "#/$defs/NullableString" },
+        "branch": { "$ref": "#/$defs/NullableString" },
+        "deriveSource": { "type": "string", "enum": ["ref", "current", "snapshot", "directory"] },
+        "snapshotId": { "$ref": "#/$defs/NullableString" },
+        "management": { "$ref": "#/$defs/Initialization" },
+        "dryRun": { "type": "boolean" },
+        "directoryCreated": { "type": "boolean" },
+        "workspaceCreated": { "type": "boolean" },
+        "sourceReady": { "type": "boolean" },
+        "gitCowFiles": { "type": "integer", "minimum": 0 },
+        "inheritedEntries": { "type": "array", "items": { "type": "string" } },
+        "stats": { "$ref": "#/$defs/OperationStats" },
         "warnings": { "type": "array", "items": { "type": "string" } }
       }
     },

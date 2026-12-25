@@ -1,6 +1,7 @@
 //! 只管理本工具新建并登记的动态 VHDX。挂载路径、镜像身份、虚拟磁盘 ID 与区段每次重新验证。
 mod automount;
 pub mod capacity;
+pub mod compact;
 pub mod journal;
 mod native;
 pub mod ops;
@@ -18,6 +19,7 @@ pub use capacity::{
     enforce_volume_capacity, enforce_volume_capacity_in, evaluate_capacity,
     evaluate_host_for_create, evaluate_managed_volume_capacity,
 };
+pub use compact::{CompactPreflightReport, preflight_compact};
 pub use journal::{
     HostCreateLock, JOURNAL_VERSION, JournalError, ObjectId, VolumeJournal, VolumeStage,
     journals_dir, locks_dir, object_id_of, pending_journal_files, read_journal_in,
@@ -75,6 +77,10 @@ pub struct Volume {
     pub virtual_disk_id: Option<String>,
     pub volume_guid: String,
     pub auto_mount: Option<AutoMount>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_sparse: Option<bool>,
+    #[serde(default)]
+    pub is_physical_dev_drive: bool,
 }
 
 pub fn is_admin() -> bool {
@@ -271,6 +277,7 @@ impl Record {
 
 fn existing(c: Capabilities) -> Result<Volume> {
     let paths = mounts(&c.volume)?;
+    let is_physical_dev_drive = c.can_clone();
     Ok(Volume {
         volume_id: c.volume.clone(),
         managed: false,
@@ -285,6 +292,8 @@ fn existing(c: Capabilities) -> Result<Volume> {
         host_free_bytes: None,
         virtual_disk_id: None,
         auto_mount: None,
+        image_sparse: None,
+        is_physical_dev_drive,
     })
 }
 

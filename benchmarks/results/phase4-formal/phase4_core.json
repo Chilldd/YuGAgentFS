@@ -1,0 +1,50 @@
+[
+  {
+    "case": "volume_compact_preflight",
+    "status": "PASS",
+    "detail": {
+      "volumeId": "cfd0-18f45f11725214e0-1",
+      "canCompact": true,
+      "activeLeases": 0,
+      "activeLocks": 0,
+      "bloatRatio": 6.36,
+      "imageSparse": false,
+      "ms": 26.8
+    }
+  },
+  {
+    "case": "plain_dir_unknown_stack",
+    "status": "PASS",
+    "detail": {
+      "deriveMs": 84.1,
+      "clonedBytes": 4194304,
+      "deepProbeMs": 43.9,
+      "deepLogical": 4194323,
+      "deepUniquePhys": 4194304,
+      "deepSharedPhys": 0
+    }
+  },
+  {
+    "case": "git_correctness_and_external_apply",
+    "status": "PASS",
+    "detail": {
+      "refMs": 659.6,
+      "gitCowFiles": 1,
+      "refClonedBytes": 4194304,
+      "curMs": 654.4,
+      "externalApplyMs": 190.6
+    }
+  },
+  {
+    "case": "snapshot_lifecycle_and_boundaries",
+    "status": "PASS",
+    "detail": {
+      "createMs": 478.1,
+      "verifyMs": 90.4,
+      "deriveFromSnapMs": 289.0,
+      "tamperDetected": true,
+      "crossDirHardlinkPreserved": true,
+      "readonlyRestored": true
+    }
+  }
+]

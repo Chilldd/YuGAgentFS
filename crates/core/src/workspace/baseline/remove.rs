@@ -9,11 +9,13 @@ use super::{
     },
 };
 use crate::{
-    CancelToken, Error, Result,
-    storage::platform::{is_link, local, names, remove_tree_verified, reopen_owned},
+    Error, Result,
+    storage::platform::{local, remove_tree_verified},
     unsafe_path,
     workspace::{
-        Initialization, is_not_found, leaf,
+        Initialization,
+        immutable::record_io::cleanup_empty_project_dir,
+        is_not_found, leaf,
         lifecycle::{RecordState, now_ms, resolve_scope},
         overlaps, parent, same,
     },
@@ -21,21 +23,7 @@ use crate::{
 use std::{collections::HashMap, path::Path};
 
 pub(super) fn cleanup_empty_baseline_project_dir(root: &Path, project: &str, volume: &str) {
-    let Ok(parent_chain) = same(&root.join("baselines"), volume) else {
-        return;
-    };
-    let Ok(dir) = reopen_owned(parent_chain.last(), project) else {
-        return;
-    };
-    if is_link(&dir).unwrap_or(true) {
-        return;
-    }
-    if names(&dir, &CancelToken::default())
-        .map(|v| v.is_empty())
-        .unwrap_or(false)
-    {
-        let _ = crate::storage::platform::remove(&dir);
-    }
+    cleanup_empty_project_dir(root, "baselines", project, volume);
 }
 
 pub fn remove_baseline(opts: &BaselineRemoveOptions) -> Result<BaselineRemoveResult> {

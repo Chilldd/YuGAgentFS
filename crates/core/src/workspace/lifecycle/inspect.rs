@@ -58,6 +58,15 @@ pub struct WorkspaceInfo {
     pub requested_mode: Option<Mode>,
     pub actual_mode: Option<Mode>,
     pub baseline_id: Option<String>,
+    pub is_git_repo: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub derive_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stats_summary: Option<crate::stats::OperationStats>,
     pub record_state: Option<RecordState>,
     pub status: WorkspaceStatus,
     pub usage_state: UsageState,
@@ -193,6 +202,9 @@ pub(super) fn format_sample(items: &[String], limit: usize) -> String {
 fn resolve_main_and_project(
     rec: &WorkspaceRecord,
 ) -> (Option<PathBuf>, Option<String>, Option<String>) {
+    if !rec.is_git_repo {
+        return (rec.main_repo.clone(), rec.project.clone(), None);
+    }
     if let (Some(main), Some(project)) = (&rec.main_repo, &rec.project) {
         return (Some(main.clone()), Some(project.clone()), None);
     }
@@ -403,7 +415,7 @@ pub(super) fn inspect_record(
             Some(RecordState::Ready) | None => {
                 if !directory_exists {
                     WorkspaceStatus::Missing
-                } else if !git_registered || git_prunable {
+                } else if rec.is_git_repo && (!git_registered || git_prunable) {
                     WorkspaceStatus::Unregistered
                 } else {
                     WorkspaceStatus::Ready
@@ -463,6 +475,11 @@ pub(super) fn inspect_record(
         requested_mode: rec.requested_mode,
         actual_mode: rec.actual_mode,
         baseline_id: rec.baseline_id.clone(),
+        is_git_repo: rec.is_git_repo,
+        derive_source: rec.derive_source.clone(),
+        snapshot_id: rec.snapshot_id.clone(),
+        source_path: rec.source_path.clone(),
+        stats_summary: rec.stats_summary.clone(),
         record_state: rec.state,
         status,
         usage_state,

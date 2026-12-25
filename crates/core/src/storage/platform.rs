@@ -112,6 +112,47 @@ pub fn child(parent: &File, s: &str, create_dir: Option<bool>, read: bool) -> Re
 pub fn reopen_owned(parent: &File, s: &str) -> Result<File> {
     open_relative(parent, s, None, false, true)
 }
+/// 仅用于同组目标硬链接重建后的只读身份/链接数验证（允许与已持有的主成员写/删句柄共存）。
+pub(super) fn open_readonly_verify(parent: &File, s: &str) -> Result<File> {
+    name(s)?;
+    let mut buf: Vec<_> = s.encode_utf16().collect();
+    let len = u16::try_from(buf.len() * 2).map_err(|_| unsafe_path("名称过长"))?;
+    let mut us = UNICODE_STRING {
+        Length: len,
+        MaximumLength: len,
+        Buffer: PWSTR(buf.as_mut_ptr()),
+    };
+    let oa = OBJECT_ATTRIBUTES {
+        Length: size_of::<OBJECT_ATTRIBUTES>() as _,
+        RootDirectory: handle(parent),
+        ObjectName: &mut us,
+        Attributes: OBJECT_ATTRIBUTE_FLAGS(0x40),
+        ..Default::default()
+    };
+    let mut h = HANDLE::default();
+    let opts = nt::FILE_OPEN_REPARSE_POINT | nt::FILE_SYNCHRONOUS_IO_NONALERT;
+    let access = FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+    let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    unsafe {
+        let status = nt::NtCreateFile(
+            &mut h,
+            access,
+            &oa,
+            &mut IO_STATUS_BLOCK::default(),
+            None,
+            FILE_ATTRIBUTE_NORMAL,
+            share,
+            nt::FILE_OPEN,
+            opts,
+            None,
+            0,
+        );
+        if status.is_err() {
+            return Err(io::Error::from_raw_os_error(RtlNtStatusToDosError(status) as i32).into());
+        }
+        Ok(File::from_raw_handle(h.0))
+    }
+}
 pub(crate) fn open_lock_file(parent: &File, s: &str, writable: bool) -> Result<File> {
     name(s)?;
     let mut buf: Vec<_> = s.encode_utf16().collect();
@@ -220,10 +261,11 @@ fn open_relative(
     } else {
         nt::FILE_OPEN
     };
-    let share = if read || create_dir.is_some() {
-        FILE_SHARE_READ
-    } else {
-        FILE_SHARE_READ | FILE_SHARE_WRITE
+    let share = match create_dir {
+        Some(true) => FILE_SHARE_READ | FILE_SHARE_WRITE,
+        Some(false) => FILE_SHARE_READ,
+        None if read => FILE_SHARE_READ,
+        None => FILE_SHARE_READ | FILE_SHARE_WRITE,
     };
     unsafe {
         let status = nt::NtCreateFile(
@@ -445,10 +487,13 @@ fn check_no_extra_streams(f: &File, dir: bool) -> Result<()> {
     }
     Ok(())
 }
-pub(super) fn verify_single_link(f: &File) -> Result<()> {
+pub(super) fn verify_link_count(f: &File, expected: u32) -> Result<()> {
     let st: FILE_STANDARD_INFO = info(f, FileStandardInfo)?;
-    if !st.Directory && st.NumberOfLinks != 1 {
-        return Err(unsafe_path("目标文件出现非预期的多硬链接"));
+    if !st.Directory && st.NumberOfLinks != expected {
+        return Err(unsafe_path(&format!(
+            "目标文件硬链接数不符（期望 {expected}，实际 {}）",
+            st.NumberOfLinks
+        )));
     }
     Ok(())
 }
@@ -639,7 +684,7 @@ pub(crate) fn remove_tree_verified(
     remove(&root)
 }
 
-fn open_for_attributes(parent: &File, s: &str) -> Result<File> {
+pub(super) fn open_for_attributes(parent: &File, s: &str) -> Result<File> {
     name(s)?;
     let mut buf: Vec<_> = s.encode_utf16().collect();
     let len = u16::try_from(buf.len() * 2).map_err(|_| unsafe_path("名称过长"))?;
@@ -801,8 +846,131 @@ pub(crate) fn hash_tree_contents_verified(
     allow_internal_junctions: bool,
     cancel: &super::CancelToken,
 ) -> Result<TreeContentDigest> {
+    hash_tree_contents_with_hardlinks(
+        dir,
+        expected,
+        junction_boundary_final,
+        allow_internal_junctions,
+        false,
+        cancel,
+    )
+}
+
+/// 收集已验证身份的目录树中所有原本带有 `FILE_ATTRIBUTE_READONLY` 属性的普通文件相对路径（`/` 分隔）。
+/// 遇到任何重解析点直接跳过，绝不跟随链接。
+pub(crate) fn collect_readonly_paths(
+    root: &File,
+    expected: &Id,
+    cancel: &super::CancelToken,
+) -> Result<Vec<String>> {
+    cancel.check()?;
+    reject_link(root)?;
+    if id(root)? != *expected {
+        return Err(unsafe_path("目录身份已改变，停止收集只读属性"));
+    }
+    if !root.metadata()?.is_dir() {
+        return Err(unsafe_path("目标不是目录"));
+    }
+    let mut out = Vec::new();
+    let mut stack: Vec<(String, Option<File>)> = vec![(String::new(), None)];
+    while let Some((prefix, owned)) = stack.pop() {
+        cancel.check()?;
+        let cur = owned.as_ref().unwrap_or(root);
+        for entry in names(cur, cancel)? {
+            cancel.check()?;
+            let rel = if prefix.is_empty() {
+                entry.clone()
+            } else {
+                format!("{prefix}/{entry}")
+            };
+            let item = child(cur, &entry, None, false).map_err(|e| e.at(&rel))?;
+            if is_link(&item).map_err(|e| e.at(&rel))? {
+                continue;
+            }
+            let b = basic(&item).map_err(|e| e.at(&rel))?;
+            if b.FileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0 {
+                stack.push((rel, Some(item)));
+            } else if b.FileAttributes & FILE_ATTRIBUTE_READONLY.0 != 0 {
+                out.push(rel);
+            }
+        }
+    }
+    out.sort_unstable();
+    Ok(out)
+}
+
+/// 在已验证身份的目录树上恢复原始只读属性：
+/// 先确保非目标文件清除保护性只读位，再对 `readonly_paths` 中记录的相对路径设置只读位。
+/// 遇到任何重解析点直接跳过，绝不跟随链接。
+pub(crate) fn restore_readonly_flags(
+    root: &File,
+    expected: &Id,
+    readonly_paths: &std::collections::BTreeSet<String>,
+    cancel: &super::CancelToken,
+) -> Result<()> {
+    cancel.check()?;
+    reject_link(root)?;
+    if id(root)? != *expected {
+        return Err(unsafe_path("目录身份已改变，停止恢复只读属性"));
+    }
+    if !root.metadata()?.is_dir() {
+        return Err(unsafe_path("目标不是目录"));
+    }
+    let lower_set: std::collections::HashSet<String> = readonly_paths
+        .iter()
+        .map(|p| p.replace('\\', "/").to_lowercase())
+        .collect();
+    restore_readonly_inner(root, "", &lower_set, cancel)
+}
+
+fn restore_readonly_inner(
+    dir: &File,
+    prefix: &str,
+    readonly_lower: &std::collections::HashSet<String>,
+    cancel: &super::CancelToken,
+) -> Result<()> {
+    for entry in names(dir, cancel)? {
+        cancel.check()?;
+        let rel = if prefix.is_empty() {
+            entry.clone()
+        } else {
+            format!("{prefix}/{entry}")
+        };
+        let item = child(dir, &entry, None, false).map_err(|e| e.at(&rel))?;
+        if is_link(&item).map_err(|e| e.at(&rel))? {
+            continue;
+        }
+        let item_id = id(&item).map_err(|e| e.at(&rel))?;
+        if item.metadata()?.is_dir() {
+            restore_readonly_inner(&item, &rel, readonly_lower, cancel)?;
+            let attr_handle = open_for_attributes(dir, &entry).map_err(|e| e.at(&rel))?;
+            if !is_link(&attr_handle)? && id(&attr_handle)? == item_id {
+                set_file_readonly_handle(&attr_handle, false).map_err(|e| e.at(&rel))?;
+            }
+        } else {
+            let want_ro = readonly_lower.contains(&rel.to_lowercase());
+            let attr_handle = open_for_attributes(dir, &entry).map_err(|e| e.at(&rel))?;
+            reject_link(&attr_handle).map_err(|e| e.at(&rel))?;
+            if id(&attr_handle)? != item_id {
+                return Err(unsafe_path("文件身份在恢复只读属性期间发生变化").at(&rel));
+            }
+            set_file_readonly_handle(&attr_handle, want_ro).map_err(|e| e.at(&rel))?;
+        }
+    }
+    Ok(())
+}
+
+/// 支持可选闭合内部硬链接的确定性树内容流式 SHA-256 校验。
+pub(crate) fn hash_tree_contents_with_hardlinks(
+    dir: &File,
+    expected: &Id,
+    junction_boundary_final: Option<&str>,
+    allow_internal_junctions: bool,
+    allow_internal_hardlinks: bool,
+    cancel: &super::CancelToken,
+) -> Result<TreeContentDigest> {
     use sha2::{Digest, Sha256};
-    use std::io::{Read, Seek, SeekFrom};
+    use std::collections::HashMap;
 
     cancel.check()?;
     reject_link(dir)?;
@@ -813,7 +981,16 @@ pub(crate) fn hash_tree_contents_verified(
         return Err(unsafe_path("目标不是目录"));
     }
 
+    struct HlGroup {
+        expected_nlinks: u32,
+        len: u64,
+        is_sparse: bool,
+        content_hash: [u8; 32],
+        paths: Vec<String>,
+    }
+
     let mut entry_digests: Vec<[u8; 32]> = Vec::new();
+    let mut hardlink_groups: HashMap<Id, HlGroup> = HashMap::new();
     let mut file_count = 0u64;
     let mut logical_bytes = 0u64;
     let mut buf = vec![0u8; 64 * 1024];
@@ -879,7 +1056,15 @@ pub(crate) fn hash_tree_contents_verified(
                 stack.push((rel, Some(item)));
                 continue;
             }
-            if st.NumberOfLinks != 1 {
+            if st.NumberOfLinks == 0 {
+                return Err(Error::new(
+                    "UNSUPPORTED_FILE",
+                    "verify",
+                    "受检目录包含链接数异常的文件",
+                )
+                .at(&rel));
+            }
+            if st.NumberOfLinks != 1 && !allow_internal_hardlinks {
                 return Err(
                     Error::new("UNSUPPORTED_FILE", "verify", "受检目录包含多硬链接文件").at(&rel),
                 );
@@ -889,50 +1074,40 @@ pub(crate) fn hash_tree_contents_verified(
             let len =
                 u64::try_from(st.EndOfFile).map_err(|_| unsafe_path("文件长度异常").at(&rel))?;
 
-            let mut file_hasher = Sha256::new();
-            if is_sparse && len > 0 {
-                let ranges = query_allocated_ranges(&item, len).map_err(|e| e.at(&rel))?;
-                file_hasher.update(b"sparse:");
-                file_hasher.update(len.to_le_bytes());
-                for (off, rlen) in ranges {
-                    file_hasher.update(off.to_le_bytes());
-                    file_hasher.update(rlen.to_le_bytes());
-                    item.seek(SeekFrom::Start(off))
-                        .map_err(|e| Error::from(e).at(&rel))?;
-                    let mut rem = rlen;
-                    while rem > 0 {
-                        cancel.check()?;
-                        let want = rem.min(buf.len() as u64) as usize;
-                        item.read_exact(&mut buf[..want])
-                            .map_err(|e| Error::from(e).at(&rel))?;
-                        file_hasher.update(&buf[..want]);
-                        rem -= want as u64;
+            let content_hash: [u8; 32] = if st.NumberOfLinks > 1 {
+                let fid = id(&item).map_err(|e| e.at(&rel))?;
+                if let Some(group) = hardlink_groups.get_mut(&fid) {
+                    if group.expected_nlinks != st.NumberOfLinks
+                        || group.len != len
+                        || group.is_sparse != is_sparse
+                    {
+                        return Err(Error::new(
+                            "VALIDATION_FAILED",
+                            "verify",
+                            "硬链接组元数据在校验期间发生变化",
+                        )
+                        .at(&rel));
                     }
+                    group.paths.push(rel.clone());
+                    group.content_hash
+                } else {
+                    let hash = hash_single_file(&mut item, len, is_sparse, &mut buf, &rel, cancel)?;
+                    hardlink_groups.insert(
+                        fid,
+                        HlGroup {
+                            expected_nlinks: st.NumberOfLinks,
+                            len,
+                            is_sparse,
+                            content_hash: hash,
+                            paths: vec![rel.clone()],
+                        },
+                    );
+                    hash
                 }
             } else {
-                let mut read_total = 0u64;
-                loop {
-                    cancel.check()?;
-                    let n = item.read(&mut buf).map_err(|e| Error::from(e).at(&rel))?;
-                    if n == 0 {
-                        break;
-                    }
-                    file_hasher.update(&buf[..n]);
-                    read_total = read_total
-                        .checked_add(n as u64)
-                        .ok_or_else(|| unsafe_path("文件读取字节溢出").at(&rel))?;
-                }
-                if read_total != len {
-                    return Err(Error::new(
-                        "VALIDATION_FAILED",
-                        "verify",
-                        "文件内容在哈希校验期间长度发生变化",
-                    )
-                    .at(&rel));
-                }
-            }
+                hash_single_file(&mut item, len, is_sparse, &mut buf, &rel, cancel)?
+            };
 
-            let content_hash = file_hasher.finalize();
             let mut h = Sha256::new();
             h.update(b"file\0");
             h.update(rel.as_bytes());
@@ -945,6 +1120,38 @@ pub(crate) fn hash_tree_contents_verified(
             file_count += 1;
             logical_bytes = logical_bytes.saturating_add(len);
         }
+    }
+
+    // 校验所有内部硬链接组必须完全闭合，并将硬链接组别名拓扑纳入完整性摘要。
+    for (_, mut group) in hardlink_groups {
+        let seen = group.paths.len();
+        let expected_links = group.expected_nlinks as usize;
+        if seen < expected_links {
+            return Err(Error::new(
+                "UNSUPPORTED_FILE",
+                "verify",
+                format!(
+                    "受检目录包含未闭合的多硬链接文件（树内 {seen} 处，实际共 {expected_links} 个硬链接）"
+                ),
+            )
+            .at(group.paths.first().map(String::as_str).unwrap_or("")));
+        }
+        if seen > expected_links {
+            return Err(Error::new(
+                "VALIDATION_FAILED",
+                "verify",
+                "受检目录硬链接数在校验期间发生变化",
+            )
+            .at(group.paths.first().map(String::as_str).unwrap_or("")));
+        }
+        group.paths.sort_unstable();
+        let mut h = Sha256::new();
+        h.update(b"hardlink-group\0");
+        for p in &group.paths {
+            h.update(p.as_bytes());
+            h.update(b"\0");
+        }
+        entry_digests.push(h.finalize().into());
     }
 
     entry_digests.sort_unstable();
@@ -960,6 +1167,98 @@ pub(crate) fn hash_tree_contents_verified(
         file_count,
         logical_bytes,
     })
+}
+
+fn hash_single_file(
+    item: &mut File,
+    len: u64,
+    is_sparse: bool,
+    buf: &mut [u8],
+    rel: &str,
+    cancel: &super::CancelToken,
+) -> Result<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Seek, SeekFrom};
+
+    let mut file_hasher = Sha256::new();
+    if is_sparse && len > 0 {
+        let ranges = query_allocated_ranges(item, len).map_err(|e| e.at(rel))?;
+        file_hasher.update(b"sparse:");
+        file_hasher.update(len.to_le_bytes());
+        for (off, rlen) in ranges {
+            file_hasher.update(off.to_le_bytes());
+            file_hasher.update(rlen.to_le_bytes());
+            item.seek(SeekFrom::Start(off))
+                .map_err(|e| Error::from(e).at(rel))?;
+            let mut rem = rlen;
+            while rem > 0 {
+                cancel.check()?;
+                let want = rem.min(buf.len() as u64) as usize;
+                item.read_exact(&mut buf[..want])
+                    .map_err(|e| Error::from(e).at(rel))?;
+                file_hasher.update(&buf[..want]);
+                rem -= want as u64;
+            }
+        }
+    } else {
+        let mut read_total = 0u64;
+        loop {
+            cancel.check()?;
+            let n = item.read(buf).map_err(|e| Error::from(e).at(rel))?;
+            if n == 0 {
+                break;
+            }
+            file_hasher.update(&buf[..n]);
+            read_total = read_total
+                .checked_add(n as u64)
+                .ok_or_else(|| unsafe_path("文件读取字节溢出").at(rel))?;
+        }
+        if read_total != len {
+            return Err(Error::new(
+                "VALIDATION_FAILED",
+                "verify",
+                "文件内容在哈希校验期间长度发生变化",
+            )
+            .at(rel));
+        }
+    }
+    Ok(file_hasher.finalize().into())
+}
+
+/// 通过 `NtSetInformationFile(FileLinkInformation)` 在已验证的父目录句柄下为目标文件创建硬链接。
+/// 绝不经由可被并发替换的绝对路径，且不允许覆盖已有目标。
+pub(crate) fn create_hardlink_relative(src: &File, parent: &File, n: &str) -> Result<()> {
+    name(n)?;
+    let wide: Vec<u16> = n.encode_utf16().collect();
+    // FILE_LINK_INFORMATION 与 FILE_RENAME_INFO 内存布局相同：
+    // ReplaceIfExists (bool/padding) + RootDirectory (HANDLE) + FileNameLength (u32) + FileName ([u16; 1])
+    let bytes = size_of::<FILE_RENAME_INFO>() + wide.len() * 2;
+    let mut buf = vec![0u64; bytes.div_ceil(8)];
+    unsafe {
+        let ptr = buf.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+        (*ptr).Anonymous.ReplaceIfExists = false;
+        (*ptr).RootDirectory = handle(parent);
+        (*ptr).FileNameLength = (wide.len() * 2) as u32;
+        std::ptr::copy_nonoverlapping(
+            wide.as_ptr(),
+            buf.as_mut_ptr()
+                .cast::<u8>()
+                .add(offset_of!(FILE_RENAME_INFO, FileName))
+                .cast(),
+            wide.len(),
+        );
+        let rc = nt::NtSetInformationFile(
+            handle(src),
+            &mut IO_STATUS_BLOCK::default(),
+            ptr.cast(),
+            bytes as u32,
+            nt::FileLinkInformation,
+        );
+        if rc.is_err() {
+            return Err(io::Error::from_raw_os_error(RtlNtStatusToDosError(rc) as i32).into());
+        }
+    }
+    Ok(())
 }
 pub fn publish(f: &File, parent: &File, n: &str) -> Result<()> {
     rename_relative(f, parent, n, false)
@@ -1395,5 +1694,87 @@ mod tests {
             parse_mount_point_reparse_buffer(&vol_buf).unwrap_err().code,
             "PATH_UNSAFE"
         );
+    }
+
+    #[test]
+    fn collect_and_restore_readonly_flags_preserves_original_subset() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("tree");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        let ro = root.join("sub/orig_ro.txt");
+        let rw = root.join("rw.txt");
+        std::fs::write(&ro, b"readonly").unwrap();
+        std::fs::write(&rw, b"readwrite").unwrap();
+        let mut p = std::fs::metadata(&ro).unwrap().permissions();
+        p.set_readonly(true);
+        std::fs::set_permissions(&ro, p).unwrap();
+
+        let chain = Chain::open(&root).unwrap();
+        let root_id = id(chain.last()).unwrap();
+        let cancel = super::super::CancelToken::default();
+
+        let collected = collect_readonly_paths(chain.last(), &root_id, &cancel).unwrap();
+        assert_eq!(collected, vec!["sub/orig_ro.txt".to_string()]);
+
+        // 模拟 Snapshot 发布时全树加保护只读
+        set_tree_readonly_verified(chain.last(), &root_id, true, &cancel).unwrap();
+        assert!(std::fs::metadata(&rw).unwrap().permissions().readonly());
+
+        // 派生恢复后应仅保留原始只读文件为只读，普通文件恢复可写
+        let set: std::collections::BTreeSet<String> = collected.into_iter().collect();
+        restore_readonly_flags(chain.last(), &root_id, &set, &cancel).unwrap();
+        assert!(std::fs::metadata(&ro).unwrap().permissions().readonly());
+        assert!(!std::fs::metadata(&rw).unwrap().permissions().readonly());
+
+        // 清理只读位以便 tempdir 删除
+        set_tree_readonly_verified(chain.last(), &root_id, false, &cancel).unwrap();
+    }
+
+    #[test]
+    fn hash_tree_contents_with_hardlinks_validates_closure_and_detects_split() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("hl");
+        std::fs::create_dir_all(&root).unwrap();
+        let a = root.join("a.bin");
+        let b = root.join("b.bin");
+        std::fs::write(&a, b"shared-payload").unwrap();
+        std::fs::hard_link(&a, &b).unwrap();
+
+        let chain = Chain::open(&root).unwrap();
+        let root_id = id(chain.last()).unwrap();
+        let cancel = super::super::CancelToken::default();
+
+        // 默认不启用内部硬链接时拒绝
+        assert_eq!(
+            hash_tree_contents_verified(chain.last(), &root_id, None, false, &cancel)
+                .unwrap_err()
+                .code,
+            "UNSUPPORTED_FILE"
+        );
+
+        // 启用闭合内部硬链接时成功
+        let d1 =
+            hash_tree_contents_with_hardlinks(chain.last(), &root_id, None, false, true, &cancel)
+                .unwrap();
+        assert_eq!(d1.file_count, 2);
+
+        // 新增树外硬链接导致未闭合 -> 拒绝
+        let outside = tmp.path().join("outside.bin");
+        std::fs::hard_link(&a, &outside).unwrap();
+        assert_eq!(
+            hash_tree_contents_with_hardlinks(chain.last(), &root_id, None, false, true, &cancel,)
+                .unwrap_err()
+                .code,
+            "UNSUPPORTED_FILE"
+        );
+        std::fs::remove_file(&outside).unwrap();
+
+        // 拆分为两个同内容独立文件后，摘要必须发生变化（检测硬链接拓扑篡改）
+        std::fs::remove_file(&b).unwrap();
+        std::fs::write(&b, b"shared-payload").unwrap();
+        let d2 =
+            hash_tree_contents_with_hardlinks(chain.last(), &root_id, None, false, true, &cancel)
+                .unwrap();
+        assert_ne!(d1.digest, d2.digest);
     }
 }

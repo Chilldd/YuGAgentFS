@@ -25,7 +25,7 @@ pub struct Report {
     pub transfer_ms: u128,
     pub total_ms: u128,
 }
-struct Slots<'e>(&'e Engine, usize);
+pub(super) struct Slots<'e>(&'e Engine, pub(super) usize);
 impl Drop for Slots<'_> {
     fn drop(&mut self) {
         *self.0.available.lock().unwrap() += self.1;
@@ -33,7 +33,7 @@ impl Drop for Slots<'_> {
     }
 }
 impl Engine {
-    fn reserve(&self, n: usize, cancel: &CancelToken) -> Result<Slots<'_>> {
+    pub(super) fn reserve(&self, n: usize, cancel: &CancelToken) -> Result<Slots<'_>> {
         let mut free = self.available.lock().unwrap();
         while n > 0 && *free == 0 {
             cancel.check()?;
@@ -107,9 +107,16 @@ impl Stage {
             }
         }
         for (idx, o) in &self.files {
+            let item = &t.files[*idx];
             verify_id(o.file(), &o.id)
-                .and_then(|_| verify_single_link(o.file()))
-                .map_err(|e| e.stage("validate").at(&t.files[*idx].path))?;
+                .and_then(|_| verify_link_count(o.file(), item.expected_target_links))
+                .map_err(|e| e.stage("validate").at(&item.path))?;
+            // 严禁目标文件与源文件共享同一文件身份（防止意外跨源硬链接）
+            if o.id == item.meta.id {
+                return Err(unsafe_path("目标文件与源文件共享身份，拒绝发布")
+                    .stage("validate")
+                    .at(&item.path));
+            }
         }
         for (idx, o) in &self.junctions {
             let j = &t.junctions[*idx];
@@ -161,17 +168,22 @@ impl Stage {
                 remove(o.file())?;
                 o.file.take();
             }
+            // 先释放所有目标文件句柄，避免 PreserveInternal 多硬链接组内共享冲突，
+            // 同时继续持有目录句柄以固定暂存树结构。
+            for (_, o) in &mut self.files {
+                o.file.take();
+            }
             for (idx, o) in &mut self.files {
                 let i = &t.files[*idx];
-                if o.file.is_none() {
-                    o.file = Some(reopen_owned(
-                        self.dirs[i.parent.unwrap()].file(),
-                        leaf(&i.path)?,
-                    )?)
-                }
-                verify_id(o.file(), &o.id)?;
-                remove(o.file())?;
-                o.file.take();
+                let f = match i.parent {
+                    Some(p) => reopen_owned(self.dirs[p].file(), leaf(&i.path)?)?,
+                    None => reopen_owned(
+                        t.target.last(),
+                        tmp.file_name().and_then(|n| n.to_str()).unwrap_or(""),
+                    )?,
+                };
+                verify_id(&f, &o.id)?;
+                remove(&f)?;
             }
             for d in self.dirs.iter_mut().rev() {
                 verify_id(d.file(), &d.id)?;
@@ -241,7 +253,7 @@ fn open_item(t: &Tree, i: &Item, parents: &[File], src: &Path) -> Result<File> {
         None => (&t.source.nodes[t.source.nodes.len() - 2], leaf(src)?),
     };
     let f = child(parent, name, None, true)?;
-    let allow_hl = t.allow_internal_hardlinks && i.parent.is_some();
+    let allow_hl = t.hardlink_policy != HardlinkPolicy::Reject && i.parent.is_some();
     if inspect_with_hardlinks(&f, allow_hl)? != i.meta {
         return Err(changed(&i.path));
     }
@@ -419,7 +431,7 @@ impl Workers<'_, '_> {
             }
             if inspect_with_hardlinks(
                 source,
-                self.tree.allow_internal_hardlinks && i.parent.is_some(),
+                self.tree.hardlink_policy != HardlinkPolicy::Reject && i.parent.is_some(),
             )? != i.meta
             {
                 return Err(changed(&i.path));
@@ -463,7 +475,7 @@ impl Workers<'_, '_> {
         }
         if inspect_with_hardlinks(
             source,
-            self.tree.allow_internal_hardlinks && i.parent.is_some(),
+            self.tree.hardlink_policy != HardlinkPolicy::Reject && i.parent.is_some(),
         )? != i.meta
         {
             return Err(changed(&i.path));
@@ -478,6 +490,10 @@ impl Workers<'_, '_> {
             let Some(i) = self.tree.files.get(idx) else {
                 break;
             };
+            // PreserveInternal 模式下的同组从属硬链接在主成员转移完成后统一在目标内部重建。
+            if i.hardlink_primary.is_some() {
+                continue;
+            }
             let mut done = 0;
             let mut owned = None;
             let res = (|| {
@@ -635,7 +651,10 @@ impl Request<'_> {
             Cleanup::default()
         };
         let c = &mut stage.counts;
-        c.unfinished = t.plan.discovered - c.empty - c.copied - c.cloned - c.mixed - c.failed;
+        c.unfinished = t
+            .plan
+            .discovered
+            .saturating_sub(c.empty + c.copied + c.cloned + c.mixed + c.failed + c.hardlinked);
         t.plan.published = outcome.is_ok();
         if stage.cloned_any {
             t.plan.probe.clone_verified = Some(true)
@@ -744,6 +763,58 @@ impl Request<'_> {
         stage.first = state.first;
         if let Some(e) = w.error.into_inner().unwrap() {
             return Err(e);
+        }
+        // 在 PreserveInternal 策略下，为每个闭合硬链接组的从属成员在目标暂存树内部重建硬链接，
+        // 既保持目标内别名写入可见性，又保证与源文件完全写隔离。
+        if t.hardlink_policy == HardlinkPolicy::PreserveInternal {
+            let mut primary_pos: std::collections::HashMap<usize, usize> =
+                std::collections::HashMap::new();
+            for (pos, (file_idx, _)) in stage.files.iter().enumerate() {
+                primary_pos.insert(*file_idx, pos);
+            }
+            for (idx, item) in t.files.iter().enumerate() {
+                let Some(primary_idx) = item.hardlink_primary else {
+                    continue;
+                };
+                self.cancel.check().map_err(|e| e.stage("transfer"))?;
+                // 先核验源侧硬链接成员未在扫描后发生变化
+                let _src_check = open_item(t, item, &sources, &self.src)
+                    .map_err(|e| e.stage("transfer").at(&item.path))?;
+                let pos = *primary_pos.get(&primary_idx).ok_or_else(|| {
+                    Error::new("INTERNAL_ERROR", "transfer", "缺少目标硬链接主成员句柄")
+                        .at(&item.path)
+                })?;
+                let primary_id = stage.files[pos].1.id.clone();
+                let parent_idx = item.parent.ok_or_else(|| {
+                    Error::new("INTERNAL_ERROR", "transfer", "硬链接成员缺少父目录").at(&item.path)
+                })?;
+                let link_name = leaf(&item.path)?;
+                create_hardlink_relative(
+                    stage.files[pos].1.file(),
+                    stage.dirs[parent_idx].file(),
+                    link_name,
+                )
+                .map_err(|e| e.stage("transfer").at(&item.path))?;
+                let link_file = open_readonly_verify(stage.dirs[parent_idx].file(), link_name)
+                    .map_err(|e| e.stage("transfer").at(&item.path))?;
+                if id(&link_file)? != primary_id {
+                    drop(link_file);
+                    if let Ok(del) = reopen_owned(stage.dirs[parent_idx].file(), link_name) {
+                        let _ = remove(&del);
+                    }
+                    return Err(unsafe_path("重建的内部硬链接身份不匹配")
+                        .stage("transfer")
+                        .at(&item.path));
+                }
+                stage.files.push((
+                    idx,
+                    Owned {
+                        file: Some(link_file),
+                        id: primary_id,
+                    },
+                ));
+                stage.counts.hardlinked += 1;
+            }
         }
         if let Some(bounds) = &t.junction_bounds {
             for (idx, j) in t.junctions.iter().enumerate() {
@@ -928,7 +999,7 @@ mod tests {
         tree.plan.probe.clone_unavailable = None;
         tree.plan.planned = Counts::default();
         tree.plan.warnings.clear();
-        decide(&mut tree.plan, &mut tree.files);
+        decide(&mut tree.plan, &mut tree.files, false, None);
         assert_eq!(tree.plan.actual_mode, Some(CloneMode::Clone));
         let err = req.run_prepared(tree, Instant::now()).unwrap_err();
         assert_eq!(err.code, "CLONE_FAILED");
@@ -1014,7 +1085,7 @@ mod tests {
         tree.plan.probe.clone_unavailable = None;
         tree.plan.planned = Counts::default();
         tree.plan.warnings.clear();
-        decide(&mut tree.plan, &mut tree.files);
+        decide(&mut tree.plan, &mut tree.files, false, None);
         // 纯空洞稀疏文件无可共享整簇，Auto 模式应按 Copy 路径保留稀疏属性且不虚报克隆字节。
         assert_eq!(tree.plan.actual_mode, Some(CloneMode::Copy));
         assert_eq!(tree.plan.planned.cloned_bytes, 0);
@@ -1053,7 +1124,7 @@ mod tests {
         tree.plan.probe.clone_unavailable = None;
         tree.plan.planned = Counts::default();
         tree.plan.warnings.clear();
-        decide(&mut tree.plan, &mut tree.files);
+        decide(&mut tree.plan, &mut tree.files, false, None);
         let err = req.run_prepared(tree, Instant::now()).unwrap_err();
         assert_eq!(err.code, "CLONE_FAILED");
         assert!(!data_dst.exists());

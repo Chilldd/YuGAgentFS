@@ -121,6 +121,73 @@ pub(crate) struct WorktreeStatus {
     pub ignored: Vec<String>,
 }
 
+/// 精细化工作树状态，供通用当前状态派生与冲突/暂存区检查使用。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct DetailedStatus {
+    pub conflicted: Vec<String>,
+    pub staged: Vec<String>,
+    pub staged_deleted: Vec<String>,
+    pub unstaged_modified: Vec<String>,
+    pub unstaged_deleted: Vec<String>,
+    pub untracked: Vec<String>,
+    pub ignored: Vec<String>,
+}
+
+impl DetailedStatus {
+    pub(crate) fn has_conflicts(&self) -> bool {
+        !self.conflicted.is_empty()
+    }
+    pub(crate) fn has_staged(&self) -> bool {
+        !self.staged.is_empty() || !self.staged_deleted.is_empty()
+    }
+    pub(crate) fn is_tracked_dirty(&self, rel: &str) -> bool {
+        let cmp = |p: &String| p.eq_ignore_ascii_case(rel);
+        self.conflicted.iter().any(cmp)
+            || self.staged.iter().any(cmp)
+            || self.staged_deleted.iter().any(cmp)
+            || self.unstaged_modified.iter().any(cmp)
+            || self.unstaged_deleted.iter().any(cmp)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TreeFileEntry {
+    pub mode: String,
+    pub oid: String,
+    pub path: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct FileGitAttrs {
+    pub filter: Option<String>,
+    pub text: Option<String>,
+    pub eol: Option<String>,
+    pub ident: Option<String>,
+    pub working_tree_encoding: Option<String>,
+}
+
+impl FileGitAttrs {
+    /// 严格判断该文件是否存在任何可能改变工作树字节内容的 Git 属性转换。
+    /// 只有当 filter/eol/ident/working-tree-encoding 均未启用，且
+    /// (text 显式 unset 或 (text 未指定 且 autocrlf == false)) 时，才判定无内容转换。
+    pub(crate) fn is_binary_verbatim(&self, autocrlf_enabled: bool) -> bool {
+        let is_none_or_unset =
+            |v: &Option<String>| matches!(v.as_deref(), None | Some("unspecified") | Some("unset"));
+        if !is_none_or_unset(&self.filter)
+            || !is_none_or_unset(&self.eol)
+            || !is_none_or_unset(&self.ident)
+            || !is_none_or_unset(&self.working_tree_encoding)
+        {
+            return false;
+        }
+        match self.text.as_deref() {
+            Some("unset") => true,
+            None | Some("unspecified") => !autocrlf_enabled,
+            _ => false,
+        }
+    }
+}
+
 fn command_without_filters(repo: &Path) -> Result<Command> {
     let names = git(repo, &["config", "--null", "--name-only", "--list"])?;
     let mut cmd = command(repo);
@@ -165,6 +232,305 @@ fn parse_porcelain_status(raw: &str) -> WorktreeStatus {
         }
     }
     status
+}
+
+fn parse_detailed_status(raw: &str) -> DetailedStatus {
+    let mut st = DetailedStatus::default();
+    let mut tokens = raw.split('\0');
+    while let Some(entry) = tokens.next() {
+        if entry.len() < 3 {
+            continue;
+        }
+        let bytes = entry.as_bytes();
+        let x = bytes[0] as char;
+        let y = bytes[1] as char;
+        if bytes[2] != b' ' {
+            continue;
+        }
+        let path = entry[3..].to_owned();
+        if x == '?' && y == '?' {
+            st.untracked.push(path);
+            continue;
+        }
+        if x == '!' && y == '!' {
+            st.ignored.push(path);
+            continue;
+        }
+        let renamed_old = if matches!(x, 'R' | 'C') || matches!(y, 'R' | 'C') {
+            tokens.next().map(str::to_owned)
+        } else {
+            None
+        };
+        // Unmerged / conflict states per git-status(1)
+        let is_unmerged = matches!(
+            (x, y),
+            ('D', 'D')
+                | ('A', 'U')
+                | ('U', 'D')
+                | ('U', 'A')
+                | ('D', 'U')
+                | ('A', 'A')
+                | ('U', 'U')
+        );
+        if is_unmerged {
+            st.conflicted.push(path);
+            continue;
+        }
+        if x == 'D' {
+            st.staged_deleted.push(path.clone());
+        } else if x != ' ' {
+            st.staged.push(path.clone());
+            if x == 'R'
+                && let Some(old_path) = renamed_old
+            {
+                st.staged_deleted.push(old_path);
+            }
+        }
+        if y == 'D' {
+            st.unstaged_deleted.push(path);
+        } else if y != ' ' {
+            st.unstaged_modified.push(path);
+        }
+    }
+    st
+}
+
+pub(crate) fn preflight_detailed_status(repo: &Path) -> Result<DetailedStatus> {
+    let cmd = command_without_filters(repo)?;
+    let raw = run_raw(
+        cmd,
+        repo,
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--ignored=matching",
+            "--untracked-files=all",
+            "--ignore-submodules=dirty",
+        ],
+    )?;
+    Ok(parse_detailed_status(&raw))
+}
+
+pub(crate) fn is_sparse_checkout(repo: &Path) -> Result<bool> {
+    let out = command(repo)
+        .args(["config", "--bool", "core.sparseCheckout"])
+        .output()
+        .map_err(|e| Error::from(e).stage("git"))?;
+    if !out.status.success() {
+        return Ok(false);
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .eq_ignore_ascii_case("true"))
+}
+
+pub(crate) fn is_autocrlf_enabled(repo: &Path) -> Result<bool> {
+    let out = command(repo)
+        .args(["config", "core.autocrlf"])
+        .output()
+        .map_err(|e| Error::from(e).stage("git"))?;
+    if !out.status.success() {
+        return Ok(false);
+    }
+    let val = String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .to_ascii_lowercase();
+    Ok(val == "true" || val == "input")
+}
+
+/// 批量查询候选路径的 Git attributes（一次子进程调用）。
+pub(crate) fn check_attrs_batch(
+    repo: &Path,
+    paths: &[String],
+) -> Result<std::collections::BTreeMap<String, FileGitAttrs>> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut map = std::collections::BTreeMap::new();
+    if paths.is_empty() {
+        return Ok(map);
+    }
+    let mut cmd = command(repo);
+    cmd.args([
+        "check-attr",
+        "--stdin",
+        "-z",
+        "filter",
+        "text",
+        "eol",
+        "ident",
+        "working-tree-encoding",
+        "--",
+    ])
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| Error::from(e).stage("git"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        for p in paths {
+            stdin
+                .write_all(p.as_bytes())
+                .and_then(|_| stdin.write_all(&[0]))
+                .map_err(|e| Error::from(e).stage("git"))?;
+        }
+    }
+    let out = child
+        .wait_with_output()
+        .map_err(|e| Error::from(e).stage("git"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+        return Err(failure(format!("git check-attr 失败：{stderr}")).at(repo));
+    }
+    let raw = String::from_utf8(out.stdout).map_err(|_| failure("git check-attr 输出编码无效"))?;
+    let mut parts = raw.split('\0');
+    while let (Some(path), Some(attr), Some(info)) = (parts.next(), parts.next(), parts.next()) {
+        if path.is_empty() {
+            break;
+        }
+        let entry = map
+            .entry(path.to_owned())
+            .or_insert_with(FileGitAttrs::default);
+        match attr {
+            "filter" => entry.filter = Some(info.to_owned()),
+            "text" => entry.text = Some(info.to_owned()),
+            "eol" => entry.eol = Some(info.to_owned()),
+            "ident" => entry.ident = Some(info.to_owned()),
+            "working-tree-encoding" => entry.working_tree_encoding = Some(info.to_owned()),
+            _ => {}
+        }
+    }
+    Ok(map)
+}
+
+/// 返回 Index 中所有状态为正常 'H'（排除 assume-unchanged 'h'、skip-worktree 'S'、unmerged 'M' 等）的路径集合。
+pub(crate) fn list_normal_index_paths(repo: &Path) -> Result<std::collections::HashSet<String>> {
+    let raw = run_raw(command(repo), repo, &["ls-files", "-v", "-z"])?;
+    let mut normal = std::collections::HashSet::new();
+    for entry in raw.split_terminator('\0') {
+        if entry.len() >= 2 && entry.as_bytes()[0] == b'H' && entry.as_bytes()[1] == b' ' {
+            normal.insert(entry[2..].to_owned());
+        }
+    }
+    Ok(normal)
+}
+
+/// 解析指定 commit 的完整树条目（mode + blob oid + path）。
+pub(crate) fn list_tree_entries(repo: &Path, oid: &str) -> Result<Vec<TreeFileEntry>> {
+    let raw = run_raw(command(repo), repo, &["ls-tree", "-rz", oid])?;
+    let mut entries = vec![];
+    for row in raw.split_terminator('\0') {
+        let (meta, file) = row
+            .split_once('\t')
+            .ok_or_else(|| failure("目标树记录无效"))?;
+        let mut parts = meta.split_whitespace();
+        let mode = parts
+            .next()
+            .ok_or_else(|| failure("目标树缺少 mode"))?
+            .to_owned();
+        let _kind = parts.next();
+        let blob_oid = parts
+            .next()
+            .ok_or_else(|| failure("目标树缺少对象哈希"))?
+            .to_owned();
+        entries.push(TreeFileEntry {
+            mode,
+            oid: blob_oid,
+            path: file.to_owned(),
+        });
+    }
+    Ok(entries)
+}
+
+/// 探测路径是否位于 Git 仓库中。若不在 Git 仓库中返回 Ok(None)。
+pub(crate) fn try_load_repo_ref(path: &Path) -> Result<Option<RepoRef>> {
+    let norm = local(path)?;
+    let _guard = Chain::open(&norm)?;
+    let out = command(&norm)
+        .args(["rev-parse", "--is-inside-work-tree"])
+        .output()
+        .map_err(|e| Error::from(e).stage("git"))?;
+    if !out.status.success() {
+        return Ok(None);
+    }
+    let val = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    if val != "true" {
+        return Ok(None);
+    }
+    Ok(Some(RepoRef::load(&norm)?))
+}
+
+pub(crate) fn worktree_add_no_checkout(
+    main: &Path,
+    dst: &Path,
+    oid: &str,
+    branch: Option<&str>,
+    new_branch: Option<&str>,
+) -> Result<()> {
+    let mut args = vec!["worktree", "add", "--no-checkout"];
+    if let Some(b) = new_branch {
+        args.extend(["-b", b]);
+    } else if branch.is_none() {
+        args.push("--detach");
+    }
+    args.extend([
+        "--",
+        dst.to_str().ok_or_else(|| unsafe_path("路径编码异常"))?,
+        branch.unwrap_or(oid),
+    ]);
+    git(main, &args)?;
+    // git worktree add --no-checkout 不会将 HEAD 树加载到新工作树 Index；
+    // 必须显式 read-tree HEAD，确保后续 checkout-index -a 能检出所有缺失跟踪文件且 git status 语义正确。
+    git(dst, &["read-tree", "HEAD"])?;
+    Ok(())
+}
+
+/// 仅检出 Index 中除 `already_placed` 之外的其余跟踪文件（不覆盖已通过 COW 落盘的等价大文件）。
+/// 通过单次 `git checkout-index --stdin -z` 精确检出缺失集合，任何检出失败都会返回明确错误。
+pub(crate) fn checkout_index_missing(dst: &Path, already_placed: &[String]) -> Result<()> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let skip: std::collections::HashSet<String> = already_placed
+        .iter()
+        .map(|p| p.replace('\\', "/").to_ascii_lowercase())
+        .collect();
+    let raw = run_raw(command(dst), dst, &["ls-files", "-z"])?;
+    let missing: Vec<&str> = raw
+        .split_terminator('\0')
+        .filter(|p| !p.is_empty() && !skip.contains(&p.to_ascii_lowercase()))
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let mut cmd = command(dst);
+    cmd.args(["checkout-index", "--stdin", "-z"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| Error::from(e).stage("git"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        for p in missing {
+            stdin
+                .write_all(p.as_bytes())
+                .and_then(|_| stdin.write_all(&[0]))
+                .map_err(|e| Error::from(e).stage("git"))?;
+        }
+    }
+    let out = child
+        .wait_with_output()
+        .map_err(|e| Error::from(e).stage("git"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+        return Err(failure(format!("git checkout-index 失败：{stderr}")).at(dst));
+    }
+    Ok(())
+}
+
+/// 刷新 Index 中 stat 缓存，确保 COW 落盘文件不会触发后续无谓全量重读。
+pub(crate) fn refresh_index(dst: &Path) -> Result<()> {
+    let _ = command(dst)
+        .args(["update-index", "-q", "--refresh"])
+        .output();
+    Ok(())
 }
 
 // status 在时间戳变化时也可能启动 clean/process。预检按原始内容保守判断，
@@ -564,4 +930,81 @@ fn porcelain_status_classifies_tracked_renames_untracked_and_ignored() {
     assert_eq!(st.tracked_modified, vec!["src/lib.rs", "new.rs"]);
     assert_eq!(st.untracked, vec!["untracked/a.txt"]);
     assert_eq!(st.ignored, vec![".env", "target/"]);
+}
+
+#[test]
+fn detailed_status_distinguishes_conflicts_staged_unstaged_and_deletions() {
+    let raw = "UU conflict.txt\0M  staged.rs\0D  staged_gone.rs\0R  renamed_new.rs\0renamed_old.rs\0 M dirty.rs\0 D gone.rs\0MM both.rs\0?? new.txt\0!! build/\0";
+    let st = parse_detailed_status(raw);
+    assert_eq!(st.conflicted, vec!["conflict.txt"]);
+    assert_eq!(st.staged, vec!["staged.rs", "renamed_new.rs", "both.rs"]);
+    assert_eq!(st.staged_deleted, vec!["staged_gone.rs", "renamed_old.rs"]);
+    assert_eq!(st.unstaged_modified, vec!["dirty.rs", "both.rs"]);
+    assert_eq!(st.unstaged_deleted, vec!["gone.rs"]);
+    assert_eq!(st.untracked, vec!["new.txt"]);
+    assert_eq!(st.ignored, vec!["build/"]);
+    assert!(st.has_conflicts());
+    assert!(st.has_staged());
+}
+
+#[test]
+fn git_attrs_verbatim_requires_no_transforms() {
+    let clean = FileGitAttrs::default();
+    assert!(clean.is_binary_verbatim(false));
+    assert!(!clean.is_binary_verbatim(true));
+
+    let binary = FileGitAttrs {
+        text: Some("unset".into()),
+        ..FileGitAttrs::default()
+    };
+    assert!(binary.is_binary_verbatim(true));
+    assert!(binary.is_binary_verbatim(false));
+
+    let lfs = FileGitAttrs {
+        filter: Some("lfs".into()),
+        text: Some("unset".into()),
+        ..FileGitAttrs::default()
+    };
+    assert!(!lfs.is_binary_verbatim(false));
+
+    let with_eol = FileGitAttrs {
+        eol: Some("lf".into()),
+        ..FileGitAttrs::default()
+    };
+    assert!(!with_eol.is_binary_verbatim(false));
+}
+
+#[test]
+fn worktree_no_checkout_read_tree_and_checkout_missing_restores_all_files_cleanly() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    let wt = tmp.path().join("wt");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-b", "main"]).unwrap();
+    git(&repo, &["config", "core.autocrlf", "false"]).unwrap();
+    git(&repo, &["config", "user.name", "test"]).unwrap();
+    git(&repo, &["config", "user.email", "test@example.com"]).unwrap();
+    std::fs::write(repo.join("small.rs"), b"fn main() {}\n").unwrap();
+    std::fs::write(repo.join("large.bin"), vec![0x5Au8; 8192]).unwrap();
+    git(&repo, &["add", "."]).unwrap();
+    git(&repo, &["commit", "-m", "init"]).unwrap();
+    let oid = resolve(&repo, "HEAD").unwrap();
+
+    worktree_add_no_checkout(&repo, &wt, &oid, None, None).unwrap();
+    // 模拟已通过 COW 落盘的大文件
+    std::fs::write(wt.join("large.bin"), vec![0x5Au8; 8192]).unwrap();
+    checkout_index_missing(&wt, &["large.bin".to_owned()]).unwrap();
+    refresh_index(&wt).unwrap();
+
+    assert_eq!(
+        std::fs::read(wt.join("small.rs")).unwrap(),
+        b"fn main() {}\n"
+    );
+    assert_eq!(
+        std::fs::read(wt.join("large.bin")).unwrap(),
+        vec![0x5Au8; 8192]
+    );
+    assert!(!dirty(&wt).unwrap());
+
+    let _ = worktree_remove(&repo, &wt, WorktreeRemoveMode::Force);
 }

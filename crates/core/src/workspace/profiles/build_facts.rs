@@ -302,11 +302,6 @@ fn tool_for_kind(kind: &str) -> Option<String> {
         "yarn" => "yarn",
         "nsh" => "node",
         "dotnet" => "dotnet",
-        "maven" => "mvn",
-        "gradle" => "gradle",
-        "python" => "python",
-        "cmake" => "cmake",
-        "go" => "go",
         _ => return None,
     };
     Some(name.to_owned())
@@ -326,11 +321,6 @@ fn lock_candidates_for_kind(kind: &str) -> &'static [&'static str] {
             "global.json",
             "Directory.Packages.props",
         ],
-        "maven" => &["pom.xml"],
-        "gradle" => &["gradle.lockfile", "gradle/libs.versions.toml"],
-        "python" => &["pyproject.toml", "poetry.lock", "uv.lock"],
-        "cmake" => &["CMakeLists.txt", "CMakePresets.json"],
-        "go" => &["go.mod", "go.sum"],
         _ => &[
             "Cargo.lock",
             "package-lock.json",
@@ -373,9 +363,6 @@ fn workspace_config_candidates_for_kind(kind: &str) -> &'static [&'static str] {
             "Directory.Build.targets",
             "Directory.Packages.props",
         ],
-        "gradle" => &["gradle/libs.versions.toml"],
-        "cmake" => &["CMakePresets.json"],
-        "go" => &["go.work"],
         _ => &[],
     }
 }
@@ -392,8 +379,6 @@ fn env_allowlist_for_kind(kind: &str) -> &'static [&'static str] {
         ],
         "npm" | "pnpm" | "yarn" | "node" => &["NODE_ENV"],
         "dotnet" => &["DOTNET_ENVIRONMENT"],
-        "cmake" => &["CMAKE_BUILD_TYPE", "CMAKE_GENERATOR"],
-        "go" => &["GOOS", "GOARCH", "CGO_ENABLED"],
         _ => &[],
     }
 }
@@ -435,14 +420,7 @@ fn cache_semantics_for_output(
                 CacheRootSemantics::FrameworkCache
             }
         }
-        "dotnet" | "maven" | "gradle" | "cmake" | "go" => CacheRootSemantics::BuildArtifacts,
-        "python" => {
-            if lower == ".venv" || lower.ends_with("/.venv") {
-                CacheRootSemantics::DependencyStore
-            } else {
-                CacheRootSemantics::Unknown
-            }
-        }
+        "dotnet" => CacheRootSemantics::BuildArtifacts,
         _ => CacheRootSemantics::Unknown,
     }
 }
@@ -648,13 +626,6 @@ fn extract_build_configuration(
                     return Some("dev".into());
                 }
             }
-            "cmake" => {
-                for pair in args.windows(2) {
-                    if pair[0] == "--config" && !pair[1].is_empty() {
-                        return Some(pair[1].to_owned());
-                    }
-                }
-            }
             "dotnet" => {
                 for pair in args.windows(2) {
                     if (pair[0] == "-c" || pair[0] == "--configuration") && !pair[1].is_empty() {
@@ -666,7 +637,6 @@ fn extract_build_configuration(
         }
     }
     match kind {
-        "cmake" => key_env_vars.get("CMAKE_BUILD_TYPE").cloned(),
         "npm" | "pnpm" | "yarn" | "node" => key_env_vars.get("NODE_ENV").cloned(),
         "dotnet" => key_env_vars.get("DOTNET_ENVIRONMENT").cloned(),
         _ => None,

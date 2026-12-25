@@ -208,6 +208,11 @@ impl Fixture {
             last_error: None,
             managed_cache_paths: vec![],
             managed_cache_ids: BTreeMap::new(),
+            is_git_repo: true,
+            derive_source: None,
+            snapshot_id: None,
+            source_path: None,
+            stats_summary: None,
         };
         self.save_record(&rec, false);
         rec
@@ -247,6 +252,11 @@ impl Fixture {
             last_error: None,
             managed_cache_paths: vec![],
             managed_cache_ids: BTreeMap::new(),
+            is_git_repo: true,
+            derive_source: None,
+            snapshot_id: None,
+            source_path: None,
+            stats_summary: None,
         };
         self.save_record(&rec, false);
         rec

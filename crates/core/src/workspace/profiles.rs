@@ -1,3 +1,9 @@
+//! 旧版 Project Profiles 与缓存继承兼容扩展。
+//!
+//! 自通用 COW 工作空间引擎（`workspace::derive`）成为默认入口后，本模块不再参与默认工作空间创建，
+//! 仅保留旧版 `baseline create/apply` 与显式 `--mode cached-copy|auto` 兼容路径所需的最小能力
+//! （已验证的 `nodejs`/`dotnet`/`rust`/`nsh` 兼容扩展、安全 Glob 排除与 pnpm Rebase），
+//! 已清理未验证且停止扩展的 `maven`/`gradle`/`python`/`cmake`/`go` 语言启发式规则。
 pub(super) mod build_facts;
 pub(super) mod pnpm;
 
@@ -10,9 +16,7 @@ pub use pnpm::PnpmRebaseReport;
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
-const ALLOWED_PROFILES: &[&str] = &[
-    "nodejs", "dotnet", "rust", "nsh", "maven", "gradle", "python", "cmake", "go",
-];
+const ALLOWED_PROFILES: &[&str] = &["nodejs", "dotnet", "rust", "nsh"];
 
 const ALLOWED_COMPATIBILITY_KEYS: &[&str] = &[
     "toolchain",
@@ -457,11 +461,6 @@ pub(super) fn profile_matches_kind(profile: &str, kind: &str) -> bool {
         "rust" => kind == "cargo",
         "dotnet" => kind == "dotnet",
         "nsh" => kind == "nsh",
-        "maven" => kind == "maven",
-        "gradle" => kind == "gradle",
-        "python" => kind == "python",
-        "cmake" => kind == "cmake",
-        "go" => kind == "go",
         _ => false,
     }
 }
@@ -473,15 +472,7 @@ pub(super) fn discover(repo: &Repo) -> Result<Vec<Project>> {
         if root.split('/').any(|p| {
             matches!(
                 p.to_ascii_lowercase().as_str(),
-                ".git"
-                    | "target"
-                    | "node_modules"
-                    | "bin"
-                    | "obj"
-                    | ".nsh"
-                    | "build"
-                    | ".venv"
-                    | ".gradle"
+                ".git" | "target" | "node_modules" | "bin" | "obj" | ".nsh" | "build"
             )
         }) || repo.special.contains(file)
         {
@@ -491,11 +482,6 @@ pub(super) fn discover(repo: &Repo) -> Result<Vec<Project>> {
         let kind = match base {
             "Cargo.toml" => "cargo",
             "nsh.json" => "nsh",
-            "pom.xml" => "maven",
-            "build.gradle" | "build.gradle.kts" => "gradle",
-            "pyproject.toml" => "python",
-            "CMakeLists.txt" => "cmake",
-            "go.mod" => "go",
             "package.json" => {
                 let data = repo.blob(file)?;
                 let Ok(pkg) = serde_json::from_str::<serde_json::Value>(&data) else {
@@ -603,23 +589,6 @@ fn extract_cargo_target_dir(command: &[String]) -> Option<&str> {
     safe_relative_dir(dir).then_some(dir)
 }
 
-fn safe_go_package_pattern(pkg: &str) -> bool {
-    if pkg == "./..." || pkg == "." {
-        return true;
-    }
-    if pkg.is_empty()
-        || pkg.starts_with('-')
-        || pkg.contains('\\')
-        || pkg.contains(':')
-        || pkg.chars().any(char::is_control)
-    {
-        return false;
-    }
-    let trimmed = pkg.strip_prefix("./").unwrap_or(pkg);
-    let trimmed = trimmed.strip_suffix("/...").unwrap_or(trimmed);
-    !trimmed.is_empty() && relative(trimmed).is_ok()
-}
-
 pub(super) fn matches_task(p: &Project, command: &[String]) -> bool {
     let args = command.iter().map(String::as_str).collect::<Vec<_>>();
     match (p.kind.as_str(), args.as_slice()) {
@@ -629,18 +598,10 @@ pub(super) fn matches_task(p: &Project, command: &[String]) -> bool {
         | ("npm", ["npm", "ci"] | ["npm", "run", "build"])
         | ("pnpm", ["pnpm", "install"] | ["pnpm", "run", "build"])
         | ("yarn", ["yarn", "install"] | ["yarn", "build"])
-        | ("dotnet", ["dotnet", "build" | "restore"])
-        | ("maven", ["mvn", "compile" | "package"])
-        | ("gradle", ["gradle", "build"]) => true,
+        | ("dotnet", ["dotnet", "build" | "restore"]) => true,
         ("dotnet", ["dotnet", "build" | "restore", file]) => {
             p.evidence.rsplit('/').next() == Some(*file)
         }
-        ("cmake", ["cmake", "-B" | "--build", dir]) => safe_relative_dir(dir),
-        ("cmake", ["cmake", "--build", dir, "--config", cfg]) => {
-            safe_relative_dir(dir) && !cfg.is_empty() && !cfg.starts_with('-') && name(cfg).is_ok()
-        }
-        ("go", ["go", "build"]) => true,
-        ("go", ["go", "build", target]) => safe_go_package_pattern(target),
         _ => false,
     }
 }
@@ -659,11 +620,6 @@ pub(super) fn suggest(p: &Project, repo: &Repo) -> Vec<String> {
             "restore",
             p.evidence.rsplit('/').next().unwrap_or_default(),
         ],
-        "maven" => vec!["mvn", "compile"],
-        "gradle" => vec!["gradle", "build"],
-        "cmake" => vec!["cmake", "-B", "build"],
-        "go" => vec!["go", "build", "./..."],
-        "python" => vec![],
         _ => vec![],
     }
     .into_iter()
@@ -671,30 +627,10 @@ pub(super) fn suggest(p: &Project, repo: &Repo) -> Vec<String> {
     .collect()
 }
 
-/// 最高优先级敏感路径硬拒绝检查，不能被任何项目配置移除或覆盖。
+/// 最高优先级敏感路径硬拒绝检查（统一复用 `derive::is_sensitive_path`），不能被任何项目配置移除或覆盖。
 pub(super) fn check_sensitive(p: &Path) -> Result<()> {
-    for part in p.iter() {
-        let n = part.to_string_lossy().to_lowercase();
-        if n == ".git"
-            || n.starts_with(".env")
-            || matches!(
-                n.as_str(),
-                ".npmrc"
-                    | ".netrc"
-                    | ".git-credentials"
-                    | "credentials"
-                    | "credentials.toml"
-                    | "id_rsa"
-                    | "id_ed25519"
-                    | ".ssh"
-                    | ".aws"
-            )
-            || [".pem", ".key", ".pfx", ".p12"]
-                .iter()
-                .any(|ext| n.ends_with(ext))
-        {
-            return Err(unsafe_path("缓存中存在敏感文件").at(p));
-        }
+    if super::derive::is_sensitive_path(p) {
+        return Err(unsafe_path("缓存中存在敏感文件").at(p));
     }
     Ok(())
 }
@@ -1228,10 +1164,8 @@ pub(super) fn plan(
                             .push(format!("任务 {task} Baseline 不兼容已跳过继承：{detail}"));
                         reason = "Baseline 与当前环境或锁文件不兼容，须重新准备";
                         let mut command = suggest(p, repo);
-                        if matches!(
-                            p.kind.as_str(),
-                            "cargo" | "maven" | "gradle" | "cmake" | "go"
-                        ) && let Some(spec) = spec
+                        if p.kind == "cargo"
+                            && let Some(spec) = spec
                         {
                             command = spec.command.clone();
                         }
@@ -1414,10 +1348,8 @@ pub(super) fn plan(
             }
         }
         let mut command = suggest(p, repo);
-        if matches!(
-            p.kind.as_str(),
-            "cargo" | "maven" | "gradle" | "cmake" | "go"
-        ) && let Some(spec) = spec
+        if p.kind == "cargo"
+            && let Some(spec) = spec
         {
             command = spec.command.clone();
         }
@@ -1425,7 +1357,6 @@ pub(super) fn plan(
             reason = match p.kind.as_str() {
                 "npm" => "缺少受控的普通 package-lock.json，请确认安装方式",
                 "nsh" => "缺少受控的 scripts/nsh.mjs，请确认构建入口",
-                "python" => "Python 虚拟环境依赖解释器与路径绑定，请使用项目原生工具重新准备",
                 _ => "请确认项目声明、包管理器及锁文件后再准备依赖",
             };
         }
@@ -1702,29 +1633,6 @@ mod tests {
         assert!(matches_task(&p, &args("node scripts/nsh.mjs build")));
         assert!(!matches_task(&p, &args("node scripts/nsh.mjs package")));
         assert!(!matches_task(&p, &args("node unrelated.js")));
-
-        p.kind = "maven".into();
-        assert!(matches_task(&p, &args("mvn compile")));
-        assert!(matches_task(&p, &args("mvn package")));
-        assert!(!matches_task(&p, &args("mvn deploy")));
-
-        p.kind = "gradle".into();
-        assert!(matches_task(&p, &args("gradle build")));
-        assert!(!matches_task(&p, &args("gradle publish")));
-
-        p.kind = "cmake".into();
-        assert!(matches_task(&p, &args("cmake -B build")));
-        assert!(matches_task(&p, &args("cmake --build build")));
-        assert!(matches_task(
-            &p,
-            &args("cmake --build out/rel --config Release")
-        ));
-        assert!(!matches_task(&p, &args("cmake --build ../escape")));
-
-        p.kind = "go".into();
-        assert!(matches_task(&p, &args("go build ./...")));
-        assert!(matches_task(&p, &args("go build ./cmd/app")));
-        assert!(!matches_task(&p, &args("go build -o /tmp/bin")));
     }
 
     #[test]
@@ -1924,7 +1832,7 @@ extra = true
     }
 
     #[test]
-    fn p2_stacks_discovery_and_default_disabled_inheritance() {
+    fn retired_unverified_stacks_are_not_auto_discovered() {
         let (_tmp, repo) = init_repo_with_files(&[
             ("java-app/pom.xml", "<project/>"),
             ("gradle-app/build.gradle.kts", "plugins {}"),
@@ -1934,46 +1842,9 @@ extra = true
                 "cmake_minimum_required(VERSION 3.20)",
             ),
             ("go-app/go.mod", "module example.com/demo\n"),
-            // 以下嵌套在排除目录内的标记必须忽略
-            ("build/nested/CMakeLists.txt", "ignored"),
-            (".venv/lib/pyproject.toml", "ignored"),
-            (".gradle/sub/build.gradle", "ignored"),
-            ("node_modules/pkg/pom.xml", "ignored"),
         ]);
-
-        let projects = discover(&repo).unwrap();
-        let mut kinds: Vec<(&str, &str)> = projects
-            .iter()
-            .map(|p| (p.root.as_str(), p.kind.as_str()))
-            .collect();
-        kinds.sort();
-        assert_eq!(
-            kinds,
-            vec![
-                ("cpp-app", "cmake"),
-                ("go-app", "go"),
-                ("gradle-app", "gradle"),
-                ("java-app", "maven"),
-                ("py-app", "python"),
-            ]
-        );
-
-        for p in &projects {
-            // 默认不开启自动缓存继承
-            assert!(task_inherit_paths(p, None).is_empty());
-            assert!(!candidate(p, "target", &repo));
-            assert!(!candidate(p, "build", &repo));
-            assert!(!candidate(p, ".venv", &repo));
-            let cmd = suggest(p, &repo);
-            match p.kind.as_str() {
-                "maven" => assert_eq!(cmd, vec!["mvn", "compile"]),
-                "gradle" => assert_eq!(cmd, vec!["gradle", "build"]),
-                "cmake" => assert_eq!(cmd, vec!["cmake", "-B", "build"]),
-                "go" => assert_eq!(cmd, vec!["go", "build", "./..."]),
-                "python" => assert!(cmd.is_empty()),
-                other => panic!("意外的技术栈: {other}"),
-            }
-        }
+        // 通用工作空间派生已与技术栈解耦，不再为未验证语言维护启发式识别表。
+        assert!(discover(&repo).unwrap().is_empty());
     }
 
     #[test]

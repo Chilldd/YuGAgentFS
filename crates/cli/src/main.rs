@@ -16,7 +16,7 @@ fn invalid() -> Error {
     Error::new(
         "INVALID_ARGUMENT",
         "arguments",
-        "用法：yugfs init [--repo 路径] [--root 目录] | workspace create|list|info|remove|recover|prune-git|lease ... | baseline create|list|info|remove|prune|recover|apply ... | doctor [源 目标] | clone 源 目标 [--mode clone|clone-only|copy|auto] [--threads N] [--dry-run] | volume list|info ID|mount ID [--home 路径]|create 路径 --size 52GB [--auto-mount]|recover [--dry-run] [--home 路径] [ID]|automount enable|disable|status ID。均支持 --json",
+        "用法：yugfs init [--repo 路径] [--root 目录] | workspace create|derive|apply|stats|list|info|remove|recover|prune-git|lease ... | snapshot create|list|info|restore|remove|prune|recover ... | baseline create|list|info|remove|prune|recover|apply ... | stats [--repo 路径] [--all] [--deep] | doctor [源 目标] | clone 源 目标 [--mode clone|clone-only|copy|auto] [--threads N] [--dry-run] | volume list|info ID|mount ID [--home 路径]|create 路径 --size 52GB [--auto-mount]|recover [--dry-run] [--home 路径] [ID]|compact-preflight ID [--home 路径]|automount enable|disable|status ID。均支持 --json",
     )
 }
 fn cancellation() -> Result<CancelToken> {
@@ -33,6 +33,15 @@ fn execute(args: &[String]) -> Result<Value> {
         [cmd, opts @ ..] if cmd == "init" => workspace_cli::init(opts),
         [cmd, sub, opts @ ..] if cmd == "workspace" && sub == "create" => {
             workspace_cli::create(&engine, opts)
+        }
+        [cmd, sub, opts @ ..] if cmd == "workspace" && sub == "derive" => {
+            workspace_cli::derive(&engine, opts)
+        }
+        [cmd, sub, opts @ ..] if cmd == "workspace" && sub == "apply" => {
+            workspace_cli::apply(&engine, opts)
+        }
+        [cmd, sub, opts @ ..] if cmd == "workspace" && sub == "stats" => {
+            workspace_cli::stats(&engine, opts)
         }
         [cmd, sub, opts @ ..] if cmd == "workspace" && sub == "list" => {
             workspace_cli::list(&engine, opts)
@@ -73,6 +82,36 @@ fn execute(args: &[String]) -> Result<Value> {
         [cmd, sub, opts @ ..] if cmd == "baseline" && sub == "apply" => {
             baseline_cli::apply(&engine, opts)
         }
+        [cmd, sub, opts @ ..] if cmd == "snapshot" && sub == "create" => {
+            snapshot_cli::create(&engine, opts)
+        }
+        [cmd, sub, opts @ ..] if cmd == "snapshot" && sub == "list" => {
+            snapshot_cli::list(&engine, opts)
+        }
+        [cmd, sub, opts @ ..] if cmd == "snapshot" && sub == "info" => {
+            snapshot_cli::info(&engine, opts)
+        }
+        [cmd, sub, opts @ ..] if cmd == "snapshot" && sub == "restore" => {
+            snapshot_cli::restore(&engine, opts)
+        }
+        [cmd, sub, opts @ ..] if cmd == "snapshot" && sub == "remove" => {
+            snapshot_cli::remove(&engine, opts)
+        }
+        [cmd, sub, opts @ ..] if cmd == "snapshot" && sub == "prune" => {
+            snapshot_cli::prune(&engine, opts)
+        }
+        [cmd, sub, opts @ ..] if cmd == "snapshot" && sub == "recover" => {
+            snapshot_cli::recover(&engine, opts)
+        }
+        [cmd, opts @ ..] if cmd == "stats" => global_stats(&engine, opts),
+        [cmd, op, id, opts @ ..] if cmd == "volume" && op == "compact-preflight" => match opts {
+            [] => Ok(json!(volume::compact::preflight_compact(id, None)?)),
+            [flag, home] if flag == "--home" => Ok(json!(volume::compact::preflight_compact(
+                id,
+                Some(std::path::Path::new(home))
+            )?)),
+            _ => Err(invalid()),
+        },
         [cmd, op] if cmd == "volume" && op == "list" => Ok(json!(volume::list()?)),
         [cmd, op, id] if cmd == "volume" && op == "info" => Ok(json!(volume::info(id)?)),
         [cmd, op, id, opts @ ..] if cmd == "volume" && op == "mount" => match opts {
@@ -193,7 +232,7 @@ fn main() -> std::process::ExitCode {
     }
     let command = if args
         .first()
-        .is_some_and(|s| s == "volume" || s == "workspace" || s == "baseline")
+        .is_some_and(|s| s == "volume" || s == "workspace" || s == "baseline" || s == "snapshot")
     {
         args.iter().take(2).cloned().collect::<Vec<_>>().join(" ")
     } else {
@@ -239,6 +278,9 @@ fn show(cmd: &str, v: &Value) {
         cmd,
         "init"
             | "workspace create"
+            | "workspace derive"
+            | "workspace apply"
+            | "workspace stats"
             | "workspace list"
             | "workspace info"
             | "workspace remove"
@@ -250,6 +292,61 @@ fn show(cmd: &str, v: &Value) {
     }
     if cmd.starts_with("baseline ") {
         return baseline_cli::show(cmd, v);
+    }
+    if cmd.starts_with("snapshot ") {
+        return snapshot_cli::show(cmd, v);
+    }
+    if cmd == "stats" {
+        println!(
+            "全局统计  工作空间 {}  Snapshot {}  Baseline {}\n逻辑总量 {} B  累计克隆 {} B  累计写入 {} B",
+            v["workspaceCount"],
+            v["snapshotCount"],
+            v["baselineCount"],
+            v["totalWorkspaceLogicalBytes"],
+            v["totalClonedBytes"],
+            v["totalWrittenBytes"]
+        );
+        if let Some(free) = v["volumeFreeBytes"].as_u64() {
+            println!("ReFS 卷剩余  {free} B");
+        }
+        if let Some(alloc) = v["vhdxHostAllocatedBytes"].as_u64() {
+            let ratio = v["vhdxBloatRatio"]
+                .as_f64()
+                .map(|r| format!("{r:.2}x"))
+                .unwrap_or_else(|| "-".into());
+            println!("VHDX 宿主分配  {alloc} B  膨胀比 {ratio}");
+        }
+        if let Some(d) = v["deep"].as_object() {
+            println!(
+                "深度物理簇分析  独享簇 {} B  共享簇 {} B  去重物理 {} B  未落盘/空洞 {} B  耗时 {} ms",
+                d["uniquePhysicalClusterBytes"],
+                d["sharedPhysicalClusterBytes"],
+                d["dedupedTotalPhysicalBytes"],
+                d["unallocatedOrDelayedBytes"],
+                d["probeMs"]
+            );
+        }
+        return;
+    }
+    if cmd == "volume compact-preflight" {
+        println!(
+            "VHDX Compact 预检  {}  可压缩 {}  管理员 {}  活跃租约 {}  活跃锁 {}",
+            v["volumeId"].as_str().unwrap_or(""),
+            v["canCompact"],
+            v["isAdmin"],
+            v["activeLeases"],
+            v["activeLocks"]
+        );
+        for b in v["blockers"].as_array().into_iter().flatten() {
+            println!("  阻断  {}", b.as_str().unwrap_or(""));
+        }
+        for w in v["warnings"].as_array().into_iter().flatten() {
+            println!("  警告  {}", w.as_str().unwrap_or(""));
+        }
+        for s in v["suggestions"].as_array().into_iter().flatten() {
+            println!("  建议  {}", s.as_str().unwrap_or(""));
+        }
+        return;
     }
     fn volume(v: &Value) {
         println!(
@@ -470,7 +567,101 @@ fn show(cmd: &str, v: &Value) {
     }
 }
 mod baseline_cli;
+mod snapshot_cli;
 mod workspace_cli;
+
+fn global_stats(engine: &Engine, args: &[String]) -> Result<Value> {
+    let mut repo = std::path::PathBuf::from(".");
+    let mut all = false;
+    let mut deep = false;
+    let mut seen = std::collections::HashSet::new();
+    let mut it = args.iter();
+    while let Some(flag) = it.next() {
+        if !seen.insert(flag.as_str()) {
+            return Err(invalid());
+        }
+        match flag.as_str() {
+            "--repo" => {
+                let v = it
+                    .next()
+                    .filter(|s| !s.is_empty() && !s.starts_with("--"))
+                    .ok_or_else(invalid)?;
+                repo = v.into();
+            }
+            "--all" => all = true,
+            "--deep" => deep = true,
+            _ => return Err(invalid()),
+        }
+    }
+    let ws_list = engine.list_workspaces(&workspace::ListOptions {
+        repo: repo.clone(),
+        all,
+    })?;
+    let snap_count = engine
+        .list_snapshots(&workspace::SnapshotListOptions {
+            repo: repo.clone(),
+            all,
+        })
+        .map(|s| s.snapshots.len() as u64)
+        .unwrap_or(0);
+    let bl_count = engine
+        .list_baselines(&workspace::BaselineListOptions {
+            repo: repo.clone(),
+            all,
+        })
+        .map(|b| b.baselines.len() as u64)
+        .unwrap_or(0);
+
+    let mut total_logical = 0u64;
+    let mut total_cloned = 0u64;
+    let mut total_written = 0u64;
+    let mut active_paths: Vec<std::path::PathBuf> = vec![];
+    for ws in &ws_list.workspaces {
+        if let Some(st) = &ws.stats_summary {
+            total_logical = total_logical.saturating_add(st.counts.logical_bytes);
+            total_cloned = total_cloned.saturating_add(st.counts.cloned_bytes);
+            total_written = total_written.saturating_add(st.counts.written_bytes);
+        }
+        if ws.directory_exists && ws.identity_matched {
+            active_paths.push(ws.path.clone());
+        }
+    }
+
+    let cap = volume::check_volume_capacity(&repo, 0).ok();
+    let deep_stats = if deep && !active_paths.is_empty() {
+        let cancel = cancellation()?;
+        let refs: Vec<&std::path::Path> = active_paths
+            .iter()
+            .map(std::path::PathBuf::as_path)
+            .collect();
+        Some(stats::probe_deep_clusters_multi(
+            &refs,
+            &stats::DeepProbeOptions {
+                measurement_scope: "global-workspaces".into(),
+                cloned_bytes_reported: Some(total_cloned),
+                cancel,
+            },
+        )?)
+    } else {
+        None
+    };
+
+    let global = stats::GlobalStats {
+        workspace_count: ws_list.workspaces.len() as u64,
+        snapshot_count: snap_count,
+        baseline_count: bl_count,
+        total_workspace_logical_bytes: total_logical,
+        total_cloned_bytes: total_cloned,
+        total_written_bytes: total_written,
+        volume_free_bytes: cap.as_ref().and_then(|c| c.volume_free_bytes),
+        volume_used_bytes: cap.as_ref().and_then(|c| c.volume_used_bytes),
+        vhdx_host_allocated_bytes: cap.as_ref().and_then(|c| c.host_allocated_bytes),
+        vhdx_host_free_bytes: cap.as_ref().and_then(|c| c.host_free_bytes),
+        vhdx_bloat_ratio: cap.as_ref().and_then(|c| c.bloat_ratio),
+        deep: deep_stats,
+    };
+    Ok(json!(global))
+}
 
 fn doctor_summary(engine: &Engine) -> Result<Value> {
     let current = engine.inspect_volume(".")?;
@@ -632,5 +823,26 @@ mod tests {
             "../escape".to_string(),
         ];
         assert_eq!(execute(&unsafe_id).unwrap_err().code, "PATH_UNSAFE");
+
+        // workspace derive 互斥参数检查
+        let conflict_derive = vec![
+            "workspace".to_string(),
+            "derive".to_string(),
+            "--ref".to_string(),
+            "HEAD".to_string(),
+            "--current".to_string(),
+        ];
+        assert_eq!(
+            execute(&conflict_derive).unwrap_err().code,
+            "INVALID_ARGUMENT"
+        );
+
+        // snapshot info 缺少目标检查
+        let bad_snap = vec!["snapshot".to_string(), "info".to_string()];
+        assert_eq!(execute(&bad_snap).unwrap_err().code, "INVALID_ARGUMENT");
+
+        // stats 非法参数检查
+        let bad_stats = vec!["stats".to_string(), "--unknown".to_string()];
+        assert_eq!(execute(&bad_stats).unwrap_err().code, "INVALID_ARGUMENT");
     }
 }

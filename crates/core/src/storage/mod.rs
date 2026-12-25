@@ -1,10 +1,12 @@
+mod batch;
 mod execute;
 pub(crate) mod platform;
 use crate::{Error, Result, unsafe_path};
+pub use batch::{BatchEntry, BatchEntryKind, BatchOptions, BatchPlan, BatchReport, SkipDetail};
 pub use execute::{Cleanup, Report};
 pub(crate) use execute::{materialize_workspace_junction, verify_junction_targets_in_boundary};
 use platform::*;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     fs::File,
     path::{Path, PathBuf},
@@ -39,7 +41,7 @@ pub struct Probe {
     pub clone_verified: Option<bool>,
     pub clone_unavailable: Option<Error>,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum CloneMode {
     #[default]
@@ -47,6 +49,20 @@ pub enum CloneMode {
     CloneOnly,
     Copy,
     Auto,
+}
+
+/// 通用闭合硬链接处理策略（与具体技术栈解耦）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum HardlinkPolicy {
+    /// 默认拒绝多硬链接文件（保持独立 `clone` CLI 既有严格语义）。
+    #[default]
+    Reject,
+    /// 校验树内闭合后，将各别名拆分为独立 COW/复制文件。
+    SplitInternal,
+    /// 校验树内闭合后，主成员 COW/复制到目标新文件，同组其余成员在目标内重建硬链接
+    /// （优先保持原始文件别名语义，同时确保源与目标之间完全写隔离）。
+    PreserveInternal,
 }
 #[derive(Default, Clone, Debug)]
 pub struct CancelToken(Arc<AtomicBool>);
@@ -68,25 +84,38 @@ impl CancelToken {
 fn is_zero(v: &u64) -> bool {
     *v == 0
 }
-#[derive(Debug, Default, Clone, Serialize)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Counts {
+    #[serde(default)]
     pub empty: u64,
+    #[serde(default)]
     pub cloned: u64,
+    #[serde(default)]
     pub mixed: u64,
+    #[serde(default)]
     pub copied: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub hardlinked: u64,
+    #[serde(default)]
     pub failed: u64,
+    #[serde(default)]
     pub skipped: u64,
+    #[serde(default)]
     pub unfinished: u64,
+    #[serde(default)]
     pub logical_bytes: u64,
+    #[serde(default)]
     pub cloned_bytes: u64,
+    #[serde(default)]
     pub written_bytes: u64,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub sparse_hole_bytes: u64,
+    #[serde(default)]
     pub partial_bytes: u64,
 }
 impl Counts {
-    fn add_detailed(&mut self, len: u64, cloned: u64, written: u64) {
+    pub(crate) fn add_detailed(&mut self, len: u64, cloned: u64, written: u64) {
         let transferred = cloned.saturating_add(written).min(len);
         self.logical_bytes += len;
         self.cloned_bytes += cloned;
@@ -98,6 +127,21 @@ impl Counts {
             (_, 0) => self.cloned += 1,
             _ => self.mixed += 1,
         }
+    }
+    pub(crate) fn merge(&mut self, other: &Counts) {
+        self.empty += other.empty;
+        self.cloned += other.cloned;
+        self.mixed += other.mixed;
+        self.copied += other.copied;
+        self.hardlinked += other.hardlinked;
+        self.failed += other.failed;
+        self.skipped += other.skipped;
+        self.unfinished += other.unfinished;
+        self.logical_bytes += other.logical_bytes;
+        self.cloned_bytes += other.cloned_bytes;
+        self.written_bytes += other.written_bytes;
+        self.sparse_hole_bytes += other.sparse_hole_bytes;
+        self.partial_bytes += other.partial_bytes;
     }
 }
 #[derive(Debug, Serialize)]
@@ -160,6 +204,10 @@ struct Item {
     parent: Option<usize>,
     aligned: u64,
     sparse_ranges: Vec<(u64, u64)>,
+    /// 仅在 `HardlinkPolicy::PreserveInternal` 时对同组非首个成员指向主成员在 `tree.files` 中的索引。
+    hardlink_primary: Option<usize>,
+    /// 目标文件在验证阶段期望的硬链接数（普通文件与 `SplitInternal` 为 1，`PreserveInternal` 为组内链接数）。
+    expected_target_links: u32,
 }
 impl Item {
     fn planned_clone_bytes(&self, cluster: u64) -> u64 {
@@ -237,7 +285,9 @@ struct Tree {
     files: Vec<Item>,
     junctions: Vec<Junction>,
     junction_bounds: Option<JunctionBounds>,
-    allow_internal_hardlinks: bool,
+    hardlink_policy: HardlinkPolicy,
+    allow_small_file_copy: bool,
+    min_clone_bytes: Option<u64>,
     plan: Plan,
 }
 #[derive(Default)]
@@ -294,7 +344,9 @@ pub struct Request<'a> {
     callback: Option<Callback<'a>>,
     junction_bounds: Option<(PathBuf, PathBuf)>,
     defer_external_junctions: bool,
-    allow_internal_hardlinks: bool,
+    hardlink_policy: HardlinkPolicy,
+    allow_small_file_copy: bool,
+    min_clone_bytes: Option<u64>,
 }
 impl Engine {
     pub fn new() -> Self {
@@ -316,7 +368,9 @@ impl Engine {
             callback: None,
             junction_bounds: None,
             defer_external_junctions: false,
-            allow_internal_hardlinks: false,
+            hardlink_policy: HardlinkPolicy::Reject,
+            allow_small_file_copy: false,
+            min_clone_bytes: None,
         }
     }
     pub fn probe(&self, a: impl AsRef<Path>, b: impl AsRef<Path>) -> Result<Probe> {
@@ -357,9 +411,25 @@ impl<'a> Request<'a> {
         self.defer_external_junctions = true;
         self
     }
-    /// 仅限受控缓存通道（如 Cargo/NSH `target`）启用：允许缓存树内闭环的多硬链接文件在目标侧按写时复制拆分为独立普通文件。
+    /// 仅限受控缓存通道（如旧 Cargo/NSH `target`）启用：允许缓存树内闭环的多硬链接文件在目标侧按写时复制拆分为独立普通文件。
     pub(crate) fn allow_internal_hardlinks(mut self) -> Self {
-        self.allow_internal_hardlinks = true;
+        self.hardlink_policy = HardlinkPolicy::SplitInternal;
+        self
+    }
+    /// 设置通用闭合硬链接处理策略。
+    pub fn hardlink_policy(mut self, policy: HardlinkPolicy) -> Self {
+        self.hardlink_policy = policy;
+        self
+    }
+    /// 启用通用文件级小文件复制策略：同卷支持 COW 时，不足有效克隆阈值的小文件或纯小文件目录
+    /// 直接高效复制，不再因缺少整簇而阻断或将整批降级为 Standard。
+    pub fn allow_small_file_copy(mut self) -> Self {
+        self.allow_small_file_copy = true;
+        self
+    }
+    /// 设置启用块克隆的最小文件字节阈值（默认取卷 `cluster_bytes`）。
+    pub fn min_clone_bytes(mut self, bytes: u64) -> Self {
+        self.min_clone_bytes = Some(bytes);
         self
     }
     fn notify(&self, stage: &'static str, files: u64) -> Result<()> {
@@ -476,7 +546,9 @@ impl<'a> Request<'a> {
             files: vec![],
             junctions: vec![],
             junction_bounds,
-            allow_internal_hardlinks: self.allow_internal_hardlinks,
+            hardlink_policy: self.hardlink_policy,
+            allow_small_file_copy: self.allow_small_file_copy,
+            min_clone_bytes: self.min_clone_bytes,
             plan: Plan {
                 probe,
                 requested_mode: self.mode,
@@ -516,7 +588,12 @@ impl<'a> Request<'a> {
             return Err(e);
         }
         p.scan_complete = true;
-        decide(p, &mut tree.files);
+        decide(
+            p,
+            &mut tree.files,
+            tree.allow_small_file_copy,
+            tree.min_clone_bytes,
+        );
         if let Some(mut e) = p.blockers.first().cloned() {
             e.data = Some(Box::new(serde_json::json!(p)));
             return Err(e);
@@ -559,6 +636,8 @@ impl<'a> Request<'a> {
                 parent,
                 aligned: 0,
                 sparse_ranges,
+                hardlink_primary: None,
+                expected_target_links: 1,
             };
             if item.meta.dir {
                 let idx = tree.dirs.len();
@@ -593,7 +672,8 @@ impl<'a> Request<'a> {
                     if file.metadata()?.is_dir() {
                         stack.push((rel, Some(idx), file))
                     } else {
-                        let meta = inspect_with_hardlinks(&file, self.allow_internal_hardlinks)
+                        let allow_hl = self.hardlink_policy != HardlinkPolicy::Reject;
+                        let meta = inspect_with_hardlinks(&file, allow_hl)
                             .map_err(|e| e.at(&rel).stage("scan"))?;
                         let sparse_ranges = if meta.is_sparse() && meta.len > 0 {
                             query_allocated_ranges(&file, meta.len)
@@ -607,6 +687,8 @@ impl<'a> Request<'a> {
                             parent: Some(idx),
                             aligned: 0,
                             sparse_ranges,
+                            hardlink_primary: None,
+                            expected_target_links: 1,
                         });
                         tree.plan.discovered += 1;
                         if tree.plan.discovered.is_multiple_of(128) {
@@ -619,48 +701,54 @@ impl<'a> Request<'a> {
                 tree.plan.discovered += 1
             }
         }
-        if self.allow_internal_hardlinks {
-            validate_hardlink_closure(&tree.files)?;
+        if self.hardlink_policy != HardlinkPolicy::Reject {
+            validate_hardlink_closure(&mut tree.files, self.hardlink_policy)?;
         }
         self.notify("plan", tree.plan.discovered)
     }
 }
-fn validate_hardlink_closure(files: &[Item]) -> Result<()> {
+fn validate_hardlink_closure(files: &mut [Item], policy: HardlinkPolicy) -> Result<()> {
     use std::collections::HashMap;
-    let mut groups: HashMap<&Id, (&Item, usize)> = HashMap::new();
-    for item in files {
+    let mut groups: HashMap<Id, Vec<usize>> = HashMap::new();
+    for (idx, item) in files.iter().enumerate() {
         if item.meta.nlinks == 0 {
             return Err(Error::new("UNSUPPORTED_FILE", "scan", "文件硬链接数异常").at(&item.path));
         }
         if item.meta.nlinks == 1 {
             continue;
         }
-        match groups.get_mut(&item.meta.id) {
-            Some((first, count)) => {
-                if first.meta != item.meta {
-                    return Err(changed(&item.path).stage("scan"));
-                }
-                *count += 1;
-            }
-            None => {
-                groups.insert(&item.meta.id, (item, 1));
-            }
+        let entry = groups.entry(item.meta.id.clone()).or_default();
+        if let Some(&first_idx) = entry.first()
+            && files[first_idx].meta != item.meta
+        {
+            return Err(changed(&item.path).stage("scan"));
         }
+        entry.push(idx);
     }
-    for (first, seen) in groups.into_values() {
-        let expected = first.meta.nlinks as usize;
+    for indices in groups.into_values() {
+        let first_idx = indices[0];
+        let expected = files[first_idx].meta.nlinks as usize;
+        let seen = indices.len();
         if seen < expected {
             return Err(Error::new(
                 "UNSUPPORTED_FILE",
                 "scan",
                 format!(
-                    "多硬链接文件未在本次缓存树内闭环（树内 {seen} 处，实际共 {expected} 个硬链接）"
+                    "多硬链接文件未在本次目录树内闭环（树内 {seen} 处，实际共 {expected} 个硬链接）"
                 ),
             )
-            .at(&first.path));
+            .at(&files[first_idx].path));
         }
         if seen > expected {
-            return Err(changed(&first.path).stage("scan"));
+            return Err(changed(&files[first_idx].path).stage("scan"));
+        }
+        if policy == HardlinkPolicy::PreserveInternal {
+            let link_cnt = expected as u32;
+            files[first_idx].expected_target_links = link_cnt;
+            for &member_idx in &indices[1..] {
+                files[member_idx].hardlink_primary = Some(first_idx);
+                files[member_idx].expected_target_links = link_cnt;
+            }
         }
     }
     Ok(())
@@ -734,18 +822,34 @@ fn resolve_junction_target(
 fn changed(p: &Path) -> Error {
     Error::new("SOURCE_CHANGED", "validate", "对象身份或元数据已改变").at(p)
 }
-fn decide(p: &mut Plan, files: &mut [Item]) {
+fn decide(
+    p: &mut Plan,
+    files: &mut [Item],
+    allow_small_file_copy: bool,
+    min_clone_bytes: Option<u64>,
+) {
     let c = p.probe.source.cluster_bytes;
+    let eff_min_clone = min_clone_bytes.unwrap_or(c).max(c);
     let mode = p.requested_mode;
-    let has_data = files.iter().any(|i| i.meta.len > 0);
+    let has_data = files
+        .iter()
+        .any(|i| i.hardlink_primary.is_none() && i.meta.len > 0);
     if !has_data {
-        p.planned.empty = files.len() as u64;
+        for i in files.iter() {
+            if i.hardlink_primary.is_some() {
+                p.planned.hardlinked += 1;
+            } else {
+                p.planned.empty += 1;
+            }
+        }
         return;
     }
-    let has_cloneable = files.iter().any(|i| i.planned_clone_bytes(c) > 0);
+    let has_cloneable = files.iter().any(|i| {
+        i.hardlink_primary.is_none() && i.meta.len >= eff_min_clone && i.planned_clone_bytes(c) > 0
+    });
     let reason = if let Some(err) = &p.probe.clone_unavailable {
         Some((err.code, err.message.as_str()))
-    } else if !has_cloneable {
+    } else if !has_cloneable && !allow_small_file_copy {
         Some(("CLONE_UNSUPPORTED", "没有可共享的整簇"))
     } else {
         None
@@ -761,8 +865,13 @@ fn decide(p: &mut Plan, files: &mut [Item]) {
         }
     }
     for i in files {
+        if i.hardlink_primary.is_some() {
+            i.aligned = 0;
+            p.planned.hardlinked += 1;
+            continue;
+        }
         let len = i.meta.len;
-        let can_clone = !copy && p.probe.clone_unavailable.is_none();
+        let can_clone = !copy && p.probe.clone_unavailable.is_none() && len >= eff_min_clone;
         i.aligned = if can_clone { len - len % c } else { 0 };
         let (planned_cloned, planned_written) = if can_clone {
             (i.planned_clone_bytes(c), i.planned_tail_bytes(i.aligned))
@@ -789,6 +898,10 @@ fn decide(p: &mut Plan, files: &mut [Item]) {
         } else {
             CloneMode::Clone
         });
-        p.backend = if copy { "copy" } else { "refs" }
+        p.backend = if copy || (!has_cloneable && allow_small_file_copy) {
+            "copy"
+        } else {
+            "refs"
+        }
     }
 }

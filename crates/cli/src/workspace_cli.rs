@@ -1,9 +1,11 @@
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use yugfs_core::{
+    stats::{self, DeepProbeOptions},
     workspace::{
-        self, InfoOptions, LeaseAcquireOptions, LeaseListOptions, LeaseReleaseOptions, ListOptions,
-        Mode, Options, PruneGitOptions, RecoverOptions, RemoveOptions,
+        self, DeriveOptions, DeriveSource, ExternalApplyOptions, InfoOptions, InheritIgnoredPolicy,
+        LeaseAcquireOptions, LeaseListOptions, LeaseReleaseOptions, ListOptions, Mode, Options,
+        PruneGitOptions, RecoverOptions, RemoveOptions, VerifyMode,
     },
     *,
 };
@@ -11,7 +13,10 @@ fn invalid_usage(msg: &str) -> Error {
     Error::new("INVALID_ARGUMENT", "arguments", msg)
 }
 const USAGE_INIT: &str = "用法：yugfs init [--repo 路径] [--root 目录] [--dry-run]";
-const USAGE_CREATE: &str = "用法：yugfs workspace create [--repo 路径] [--from 版本] [--branch 名称 | --new-branch 名称] [--name 名称] [--path 路径] [--mode standard|lightweight|cached-copy|auto] [--task ID] [--baseline 目标 | --source 工作树 --source-stable] [--trust-config] [--allow-copy] [--dry-run]";
+const USAGE_CREATE: &str = "用法：yugfs workspace create [--repo 路径] [--name 名称] [--path 路径] [--branch 名称 | --new-branch 名称] [--ref 版本 | --current | --snapshot 目标] [--include-untracked | --no-untracked] [--allow-staged-flatten] [--inherit-ignored none|safe|paths] [--inherit 相对路径] [--hardlink reject|split|preserve] [--allow-copy] [--dry-run] | 兼容模式：--mode standard|lightweight|cached-copy|auto [--from 版本] [--task ID] [--baseline 目标 | --source 工作树 --source-stable] [--trust-config]";
+const USAGE_DERIVE: &str = "用法（兼容别名，推荐使用 workspace create）：yugfs workspace derive [--repo 路径] [--name 名称] [--path 路径] [--branch 名称 | --new-branch 名称] [--ref 版本 | --current | --snapshot 目标] [--include-untracked | --no-untracked] [--allow-staged-flatten] [--inherit-ignored none|safe|paths] [--inherit 相对路径] [--hardlink reject|split|preserve] [--allow-copy] [--dry-run]";
+const USAGE_APPLY: &str = "用法：yugfs workspace apply [--worktree 路径] (--source 路径 | --snapshot 目标) [--include-untracked] [--inherit-ignored none|safe|paths] [--inherit 相对路径] [--allow-copy] [--dry-run]";
+const USAGE_STATS: &str = "用法：yugfs workspace stats <目标> [--repo 路径] [--all] [--deep]";
 const USAGE_LIST: &str = "用法：yugfs workspace list [--repo 路径] [--all]";
 const USAGE_INFO: &str = "用法：yugfs workspace info <目标> [--repo 路径] [--all]";
 const USAGE_REMOVE: &str = "用法：yugfs workspace remove <目标> [--repo 路径] [--all] [--force] [--delete-branch] [--dry-run]";
@@ -70,16 +75,266 @@ pub fn init(args: &[String]) -> Result<Value> {
     let (o, root, dry) = parse(args, true)?;
     Ok(json!(workspace::init(&o.repo, root.as_deref(), dry)?))
 }
+/// 判断 `workspace create` 是否请求旧版兼容路径（显式 `--mode standard|cached-copy|auto` 或旧 Baseline/Profile 参数）。
+fn uses_legacy_create_flow(args: &[String]) -> bool {
+    let mut it = args.iter();
+    while let Some(flag) = it.next() {
+        match flag.as_str() {
+            "--task" | "--baseline" | "--source" | "--source-stable" | "--trust-config" => {
+                return true;
+            }
+            "--mode" => {
+                if let Some(m) = it.next()
+                    && m != "lightweight"
+                {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 pub fn create(engine: &Engine, args: &[String]) -> Result<Value> {
-    let (mut o, _, dry) = parse(args, false)?;
+    if uses_legacy_create_flow(args) {
+        let (mut o, _, dry) = parse(args, false)?;
+        o.cancel = super::cancellation()?;
+        o.progress = Some(super::progress);
+        let ws = if dry {
+            engine.plan_workspace(&o)?
+        } else {
+            engine.create_workspace(&o)?
+        };
+        return Ok(json!(ws));
+    }
+    // 默认通用 Lightweight COW 派生路径（支持 --ref/--from、--current、--snapshot、--mode lightweight）
+    derive_impl(engine, args, USAGE_CREATE, true)
+}
+
+pub fn derive(engine: &Engine, args: &[String]) -> Result<Value> {
+    derive_impl(engine, args, USAGE_DERIVE, false)
+}
+
+fn derive_impl(
+    engine: &Engine,
+    args: &[String],
+    usage: &str,
+    allow_compat_flags: bool,
+) -> Result<Value> {
+    let mut o = DeriveOptions::default();
+    let mut src_ref: Option<String> = None;
+    let mut src_current = false;
+    let mut src_snapshot: Option<String> = None;
+    let mut include_untracked = true;
+    let mut allow_staged_flatten = false;
+    let mut inherit_mode: Option<String> = None;
+    let mut inherit_paths: Vec<String> = vec![];
+    let mut seen = std::collections::HashSet::new();
+    let mut it = args.iter();
+    while let Some(flag) = it.next() {
+        if flag != "--inherit" && !seen.insert(flag.as_str()) {
+            return Err(invalid_usage(usage));
+        }
+        let mut next = || {
+            it.next()
+                .filter(|s| !s.is_empty() && !s.starts_with("--"))
+                .cloned()
+                .ok_or_else(|| invalid_usage(usage))
+        };
+        match flag.as_str() {
+            "--repo" => o.repo = next()?.into(),
+            "--name" => o.name = Some(next()?),
+            "--path" => o.path = Some(next()?.into()),
+            "--branch" => o.branch = Some(next()?),
+            "--new-branch" => o.new_branch = Some(next()?),
+            "--ref" => src_ref = Some(next()?),
+            "--from" if allow_compat_flags => {
+                if src_ref.is_some() {
+                    return Err(invalid_usage(usage));
+                }
+                src_ref = Some(next()?);
+            }
+            "--mode" if allow_compat_flags => {
+                if next()?.as_str() != "lightweight" {
+                    return Err(invalid_usage(usage));
+                }
+            }
+            "--current" => src_current = true,
+            "--snapshot" => src_snapshot = Some(next()?),
+            "--include-untracked" => include_untracked = true,
+            "--no-untracked" => include_untracked = false,
+            "--allow-staged-flatten" => allow_staged_flatten = true,
+            "--inherit-ignored" => inherit_mode = Some(next()?),
+            "--inherit" => inherit_paths.push(next()?),
+            "--hardlink" => {
+                o.hardlink_policy = match next()?.as_str() {
+                    "reject" => HardlinkPolicy::Reject,
+                    "split" | "split-internal" => HardlinkPolicy::SplitInternal,
+                    "preserve" | "preserve-internal" => HardlinkPolicy::PreserveInternal,
+                    _ => return Err(invalid_usage(usage)),
+                }
+            }
+            "--allow-copy" => o.allow_copy = true,
+            "--dry-run" => o.dry_run = true,
+            _ => return Err(invalid_usage(usage)),
+        }
+    }
+    let mode_count = usize::from(src_ref.is_some())
+        + usize::from(src_current)
+        + usize::from(src_snapshot.is_some());
+    if mode_count > 1 {
+        return Err(invalid_usage(
+            "参数冲突：--ref、--current 与 --snapshot 三者互斥",
+        ));
+    }
+    let inherit_policy = match inherit_mode.as_deref() {
+        Some("none") => {
+            if !inherit_paths.is_empty() {
+                return Err(invalid_usage(usage));
+            }
+            InheritIgnoredPolicy::None
+        }
+        Some("safe") => InheritIgnoredPolicy::SafeDefault,
+        Some("paths") => {
+            if inherit_paths.is_empty() {
+                return Err(invalid_usage(usage));
+            }
+            InheritIgnoredPolicy::Paths(inherit_paths)
+        }
+        None if !inherit_paths.is_empty() => InheritIgnoredPolicy::Paths(inherit_paths),
+        None => InheritIgnoredPolicy::None,
+        _ => return Err(invalid_usage(usage)),
+    };
+    o.source = if let Some(rev) = src_ref {
+        o.inherit_ignored = inherit_policy;
+        DeriveSource::Ref { rev }
+    } else if src_current {
+        DeriveSource::Current {
+            include_untracked,
+            inherit_ignored: inherit_policy,
+            allow_staged_flatten,
+        }
+    } else if let Some(target) = src_snapshot {
+        DeriveSource::Snapshot {
+            target,
+            verify_mode: VerifyMode::FullSha256,
+        }
+    } else {
+        o.inherit_ignored = inherit_policy;
+        DeriveSource::Ref {
+            rev: "HEAD".to_owned(),
+        }
+    };
     o.cancel = super::cancellation()?;
     o.progress = Some(super::progress);
-    let ws = if dry {
-        engine.plan_workspace(&o)?
+    let rep = if o.dry_run {
+        engine.plan_derive(&o)?
     } else {
-        engine.create_workspace(&o)?
+        engine.derive_workspace(&o)?
     };
-    Ok(json!(ws))
+    Ok(json!(rep))
+}
+
+pub fn apply(engine: &Engine, args: &[String]) -> Result<Value> {
+    let mut o = ExternalApplyOptions::default();
+    let mut inherit_mode: Option<String> = None;
+    let mut inherit_paths: Vec<String> = vec![];
+    let mut seen = std::collections::HashSet::new();
+    let mut it = args.iter();
+    while let Some(flag) = it.next() {
+        if flag != "--inherit" && !seen.insert(flag.as_str()) {
+            return Err(invalid_usage(USAGE_APPLY));
+        }
+        let mut next = || {
+            it.next()
+                .filter(|s| !s.is_empty() && !s.starts_with("--"))
+                .cloned()
+                .ok_or_else(|| invalid_usage(USAGE_APPLY))
+        };
+        match flag.as_str() {
+            "--worktree" => o.worktree = next()?.into(),
+            "--source" => o.source = Some(next()?.into()),
+            "--snapshot" => o.snapshot = Some(next()?),
+            "--include-untracked" => o.include_untracked = true,
+            "--inherit-ignored" => inherit_mode = Some(next()?),
+            "--inherit" => inherit_paths.push(next()?),
+            "--allow-copy" => o.allow_copy = true,
+            "--dry-run" => o.dry_run = true,
+            _ => return Err(invalid_usage(USAGE_APPLY)),
+        }
+    }
+    o.inherit_ignored = match inherit_mode.as_deref() {
+        Some("none") => InheritIgnoredPolicy::None,
+        Some("safe") => InheritIgnoredPolicy::SafeDefault,
+        Some("paths") => {
+            if inherit_paths.is_empty() {
+                return Err(invalid_usage(USAGE_APPLY));
+            }
+            InheritIgnoredPolicy::Paths(inherit_paths)
+        }
+        None if !inherit_paths.is_empty() => InheritIgnoredPolicy::Paths(inherit_paths),
+        None => InheritIgnoredPolicy::SafeDefault,
+        _ => return Err(invalid_usage(USAGE_APPLY)),
+    };
+    o.cancel = super::cancellation()?;
+    Ok(json!(engine.apply_state_to_worktree(&o)?))
+}
+
+pub fn stats(engine: &Engine, args: &[String]) -> Result<Value> {
+    let mut repo: PathBuf = ".".into();
+    let mut target: Option<String> = None;
+    let mut all = false;
+    let mut deep = false;
+    let mut seen = std::collections::HashSet::new();
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        if arg.starts_with("--") {
+            if !seen.insert(arg.as_str()) {
+                return Err(invalid_usage(USAGE_STATS));
+            }
+            match arg.as_str() {
+                "--repo" => {
+                    let v = it
+                        .next()
+                        .filter(|s| !s.is_empty() && !s.starts_with("--"))
+                        .ok_or_else(|| invalid_usage(USAGE_STATS))?;
+                    repo = v.into();
+                }
+                "--all" => all = true,
+                "--deep" => deep = true,
+                _ => return Err(invalid_usage(USAGE_STATS)),
+            }
+        } else if target.is_none() && !arg.is_empty() && !arg.starts_with('-') {
+            target = Some(arg.clone());
+        } else {
+            return Err(invalid_usage(USAGE_STATS));
+        }
+    }
+    let target = target.ok_or_else(|| invalid_usage(USAGE_STATS))?;
+    let info = engine.workspace_info(&InfoOptions { repo, target, all })?;
+    let deep_stats = if deep && info.directory_exists && info.identity_matched {
+        let cancel = super::cancellation()?;
+        let cloned_reported = info.stats_summary.as_ref().map(|s| s.counts.cloned_bytes);
+        Some(stats::probe_deep_clusters(
+            &info.path,
+            &DeepProbeOptions {
+                measurement_scope: format!("workspace:{}", info.workspace_id),
+                cloned_bytes_reported: cloned_reported,
+                cancel,
+            },
+        )?)
+    } else {
+        None
+    };
+    Ok(json!({
+        "workspaceId": info.workspace_id,
+        "name": info.name,
+        "path": info.path,
+        "status": info.status,
+        "operationStats": info.stats_summary,
+        "deep": deep_stats,
+    }))
 }
 struct LifecycleArgs {
     repo: PathBuf,
@@ -325,6 +580,9 @@ pub fn lease(engine: &Engine, action: &str, args: &[String]) -> Result<Value> {
 }
 pub fn show(cmd: &str, data: &Value) {
     match cmd {
+        "workspace derive" => show_derive(data),
+        "workspace apply" => show_apply_state(data),
+        "workspace stats" => show_ws_stats(data),
         "workspace list" => show_list(data),
         "workspace info" => show_info(data),
         "workspace remove" => show_remove(data),
@@ -332,6 +590,89 @@ pub fn show(cmd: &str, data: &Value) {
         "workspace prune-git" => show_prune_git(data),
         "workspace lease" => show_lease(data),
         _ => show_create(data),
+    }
+}
+fn show_derive(v: &Value) {
+    let verb = if v["dryRun"] == true {
+        "派生预览"
+    } else {
+        "已派生工作空间"
+    };
+    println!(
+        "{verb}  {}  {}\n路径  {}\n来源类型  {}  Git仓库 {}",
+        v["workspaceId"].as_str().unwrap_or(""),
+        v["name"].as_str().unwrap_or(""),
+        v["path"].as_str().unwrap_or(""),
+        v["deriveSource"].as_str().unwrap_or(""),
+        v["isGitRepo"]
+    );
+    if let Some(c) = v["commit"].as_str() {
+        println!("提交  {c}");
+    }
+    if let Some(s) = v["stats"].as_object() {
+        let cnt = &s["counts"];
+        println!(
+            "存储统计  逻辑 {} B  克隆 {} B  写入 {} B  空洞 {} B  耗时 {} ms",
+            cnt["logicalBytes"],
+            cnt["clonedBytes"],
+            cnt["writtenBytes"],
+            cnt["sparseHoleBytes"],
+            s["timings"]["totalMs"]
+        );
+    }
+    for w in v["warnings"].as_array().into_iter().flatten() {
+        println!("提示  {}", w.as_str().unwrap_or(""));
+    }
+}
+fn show_apply_state(v: &Value) {
+    let verb = if v["dryRun"] == true {
+        "应用预览"
+    } else {
+        "已应用状态"
+    };
+    println!(
+        "{verb}  工作树 {}  来源 {}",
+        v["worktree"].as_str().unwrap_or(""),
+        v["sourceKind"].as_str().unwrap_or("")
+    );
+    if let Some(s) = v["stats"].as_object() {
+        let cnt = &s["counts"];
+        println!(
+            "存储统计  逻辑 {} B  克隆 {} B  写入 {} B",
+            cnt["logicalBytes"], cnt["clonedBytes"], cnt["writtenBytes"]
+        );
+    }
+}
+fn show_ws_stats(v: &Value) {
+    println!(
+        "工作空间统计  {}  {}  [{}]\n路径  {}",
+        v["workspaceId"].as_str().unwrap_or(""),
+        v["name"].as_str().unwrap_or(""),
+        v["status"].as_str().unwrap_or(""),
+        v["path"].as_str().unwrap_or("")
+    );
+    if let Some(op) = v["operationStats"].as_object() {
+        let c = &op["counts"];
+        println!(
+            "创建统计  策略 {}  逻辑 {} B  克隆 {} B  写入 {} B  总耗时 {} ms",
+            op["actualStrategy"].as_str().unwrap_or(""),
+            c["logicalBytes"],
+            c["clonedBytes"],
+            c["writtenBytes"],
+            op["timings"]["totalMs"]
+        );
+    }
+    if let Some(d) = v["deep"].as_object() {
+        println!(
+            "深度物理簇分析  逻辑 {} B  分配 {} B  独享簇 {} B  共享簇 {} B  去重总物理 {} B  未落盘/空洞 {} B  耗时 {} ms",
+            d["logicalBytes"],
+            d["allocatedBytes"],
+            d["uniquePhysicalClusterBytes"],
+            d["sharedPhysicalClusterBytes"],
+            d["dedupedTotalPhysicalBytes"],
+            d["unallocatedOrDelayedBytes"],
+            d["probeMs"]
+        );
     }
 }
 fn show_list(data: &Value) {
@@ -569,6 +910,9 @@ fn show_lease(v: &Value) {
     }
 }
 fn show_create(data: &Value) {
+    if data.get("deriveSource").is_some() {
+        return show_derive(data);
+    }
     if let Some(root) = data["root"].as_str() {
         println!("管理根  {root}  已初始化 {}", data["initialized"]);
         return;

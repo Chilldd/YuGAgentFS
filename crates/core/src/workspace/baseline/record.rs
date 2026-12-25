@@ -1,16 +1,17 @@
 use crate::{
-    CancelToken, Error, Result, operation_id,
-    storage::platform::{
-        Chain, Id, capabilities, child, local, name, names, publish, reject_link, reopen_owned,
-        replace,
-    },
+    CancelToken, Error, Result,
+    storage::platform::{Chain, Id, capabilities, local, name, names},
     unsafe_path,
     workspace::{
-        Mode, invalid, is_not_found, leaf,
-        lifecycle::{RecordError, RecordState, path_eq},
-        parent,
+        Mode,
+        immutable::record_io::{
+            delete_json_record, read_json_record, record_file_name, save_json_record,
+            select_by_target as immutable_select_by_target, validate_managed_item_path,
+        },
+        is_not_found,
+        lifecycle::{RecordError, RecordState},
         profiles::BuildFacts,
-        relative, write,
+        relative,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -93,9 +94,7 @@ impl BaselineRecord {
 }
 
 pub(in crate::workspace) fn baseline_record_file(baseline_id: &str) -> Result<String> {
-    let file = format!("{baseline_id}.json");
-    name(&file)?;
-    Ok(file)
+    record_file_name(baseline_id)
 }
 
 pub(super) fn save_baseline_record(
@@ -103,46 +102,18 @@ pub(super) fn save_baseline_record(
     rec: &BaselineRecord,
     overwrite: bool,
 ) -> Result<()> {
-    let target = baseline_record_file(&rec.baseline_id)?;
-    let tmp = format!(".bl-{}.tmp", operation_id());
-    let mut temp = child(records_dir, &tmp, Some(false), false)?;
-    let res = write(&mut temp, rec).and_then(|_| {
-        if overwrite {
-            replace(&temp, records_dir, &target)
-        } else {
-            publish(&temp, records_dir, &target)
-        }
-    });
-    if let Err(mut e) = res {
-        if let Err(cleanup) = crate::storage::platform::remove(&temp) {
-            e.message.push_str(&format!("，临时记录清理失败 {cleanup}"));
-        }
-        return Err(e);
-    }
-    Ok(())
+    save_json_record(records_dir, &rec.baseline_id, "bl", rec, overwrite)
 }
 
 pub(super) fn delete_baseline_record(records_dir: &File, baseline_id: &str) -> Result<bool> {
-    let file = baseline_record_file(baseline_id)?;
-    match reopen_owned(records_dir, &file) {
-        Ok(f) => {
-            reject_link(&f)?;
-            crate::storage::platform::remove(&f)?;
-            Ok(true)
-        }
-        Err(e) if is_not_found(&e) => Ok(false),
-        Err(e) => Err(e),
-    }
+    delete_json_record(records_dir, baseline_id)
 }
 
 pub(in crate::workspace) fn read_baseline_record(
     records_dir: &File,
     filename: &str,
 ) -> Result<BaselineRecord> {
-    let f = child(records_dir, filename, None, true)?;
-    reject_link(&f)?;
-    let rec: BaselineRecord =
-        serde_json::from_reader(f).map_err(|_| unsafe_path("Baseline 记录损坏"))?;
+    let rec: BaselineRecord = read_json_record(records_dir, filename, "Baseline")?;
     let expected = baseline_record_file(&rec.baseline_id)?;
     if !expected.eq_ignore_ascii_case(filename) {
         return Err(unsafe_path("Baseline 记录名称与标识不匹配"));
@@ -162,17 +133,7 @@ pub(in crate::workspace) fn validate_baseline_path(
     root: &Path,
     project: &str,
 ) -> Result<()> {
-    name(project)?;
-    if leaf(path)?.eq_ignore_ascii_case(crate::MOUNT_NAME)
-        || leaf(path)?.eq_ignore_ascii_case(".git")
-    {
-        return Err(unsafe_path("受管入口或元数据路径拒绝删除").at(path));
-    }
-    let managed = root.join("baselines").join(project);
-    if !parent(path).ok().is_some_and(|p| path_eq(p, &managed)) {
-        return Err(unsafe_path("Baseline 路径不在受管目录内，拒绝删除").at(path));
-    }
-    Ok(())
+    validate_managed_item_path(path, root, "baselines", project, "Baseline")
 }
 
 pub(super) struct RawBaselineRecords {
@@ -253,54 +214,15 @@ pub(super) fn select_by_target<'a, T>(
     name_of: impl Fn(&T) -> &str,
     path_of: impl Fn(&T) -> &Path,
 ) -> Result<&'a T> {
-    if target.is_empty() {
-        return Err(invalid("目标 Baseline 标识不能为空"));
-    }
-    if let Some(found) = items.iter().find(|r| id_of(r) == target) {
-        return Ok(found);
-    }
-    if let Ok(abs) = local(Path::new(target))
-        && let Some(found) = items.iter().find(|r| path_eq(path_of(r), &abs))
-    {
-        return Ok(found);
-    }
-    let mut matches: Vec<_> = items
-        .iter()
-        .filter(|r| {
-            name_of(r).eq_ignore_ascii_case(target)
-                || path_of(r)
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .is_some_and(|n| n.eq_ignore_ascii_case(target))
-        })
-        .collect();
-    match matches.len() {
-        0 => {
-            if let Ok(expected) = baseline_record_file(target)
-                && let Some(corrupt) = errors.iter().find(|e| {
-                    e.path
-                        .as_deref()
-                        .and_then(|p| Path::new(p).file_name())
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|n| n.eq_ignore_ascii_case(&expected))
-                })
-            {
-                return Err(corrupt.clone());
-            }
-            Err(Error::new("BASELINE_NOT_FOUND", "locate", "未找到匹配的 Baseline").at(target))
-        }
-        1 => Ok(matches.remove(0)),
-        _ => {
-            let ids: Vec<_> = matches.iter().map(|m| id_of(m)).collect();
-            Err(Error::new(
-                "AMBIGUOUS_TARGET",
-                "locate",
-                format!(
-                    "匹配到多个同名 Baseline，请改用 baselineId：{}",
-                    ids.join(", ")
-                ),
-            )
-            .at(target))
-        }
-    }
+    immutable_select_by_target(
+        items,
+        errors,
+        target,
+        "Baseline",
+        "baselineId",
+        "BASELINE_NOT_FOUND",
+        id_of,
+        name_of,
+        path_of,
+    )
 }

@@ -78,17 +78,21 @@ yugfs volume automount enable <volume-id>
 
 触发硬阻断时，命令会拒绝写入并返回 `error.code: "DISK_FULL"`，同时在 JSON `data` 中附带完整 `CapacityReport` 供运维或编排脚本判断具体瓶颈在卷内还是宿主盘。
 
-### 4.3 日常巡检与离线安全压缩
+### 4.3 日常巡检、Compact 安全预检与离线安全压缩
 定期执行：
 ```powershell
 yugfs doctor --json
+yugfs stats --deep --json
 yugfs volume info <volume-id> --json
+yugfs volume compact-preflight <volume-id> --json
 ```
-重点关注 `managedVolumes[].capacity` 中的 `risk`、`volumeFreeBytes`、`hostFreeBytes`、`bloatRatio`、`reclaimableEstimateBytes` 与 `suggestions`。
+重点关注：
+- `managedVolumes[].capacity` 中的 `risk`、`volumeFreeBytes`、`hostFreeBytes`、`bloatRatio`、`reclaimableEstimateBytes`、`imageSparse`、`isPhysicalDevDrive` 与 `suggestions`；
+- `volume compact-preflight` 输出的 `canCompact`、`activeLeases`、`activeLocks` 与 `blockers`（该命令纯只读，绝不会卸载或压缩 VHDX）。
 
-当确认需要回收宿主盘 VHDX 膨胀空间时，严格按以下顺序手工操作：
-1. **先清理卷内冗余数据**：移除不再使用的工作空间（`yugfs workspace remove`）与过期基线（`yugfs baseline prune --keep N`）。
-2. **确认零占用**：关闭所有正在访问该卷的 IDE、终端、构建进程与 Agent，确认无任何程序持有卷内文件句柄，并确认无活跃工作空间租约。
+当 `canCompact == true` 且确认需要回收宿主盘 VHDX 膨胀空间时，严格按以下顺序手工操作：
+1. **先清理卷内冗余数据**：移除不再使用的工作空间（`yugfs workspace remove`）、过期快照（`yugfs snapshot prune --keep N`）与过期旧基线（`yugfs baseline prune --keep N`）。
+2. **确认零占用**：重新执行 `yugfs volume compact-preflight <volume-id> --json` 确认 `activeLeases == 0` 且 `activeLocks == 0`，并关闭所有访问该卷的 IDE、终端、构建进程与 Agent。
 3. **安全卸载镜像**（管理员 PowerShell）：确认安全分离 VHDX（`Dismount-VHD -Path <storage.vhdx>`），切勿在仍有写入或挂载异常时强行断开。
 4. **执行离线压缩**（管理员 PowerShell）：
    ```powershell
@@ -221,19 +225,21 @@ yugfs workspace info <目标> --json
 
 ---
 
-## 8. 工作空间与基线中断恢复流程
+## 8. 工作空间、Snapshot 与基线中断恢复流程
 
-当 `workspace create`、`baseline create` 或大目录传输因 `Ctrl+C`、`Ctrl+Break` 或进程崩溃中断时：
+当 `workspace create`、`snapshot create`、`baseline create` 或大目录传输因 `Ctrl+C`、`Ctrl+Break` 或进程崩溃中断时：
 
 1. **先只读预览残留范围**（绝不盲目手工 `rm -rf`）：
    ```powershell
    yugfs workspace recover --dry-run --json
+   yugfs snapshot recover --dry-run --json
    yugfs baseline recover --dry-run --json
    ```
 2. **核对输出**：确认待清理项仅包含未完成（`Creating` / `Incomplete` / `Failed`）的残缺对象与孤立暂存目录。
 3. **执行安全清理**：
    ```powershell
    yugfs workspace recover --json
+   yugfs snapshot recover --json
    yugfs baseline recover --json
    ```
 
@@ -244,30 +250,30 @@ yugfs workspace info <目标> --json
 
 ---
 
-## 9. Baseline 完整性校验与篡改处置
+## 9. Snapshot 与旧 Baseline 完整性校验及篡改处置
 
 ### 9.1 不可变性保证边界
-受管 Baseline 发布后标记为 `immutabilityMode: "logical-immutable+readonly-attribute+sha256-manifest"`：
-- **逻辑不可变**：`yugfs` 约定基线仅用于只读派生与注入，严禁在基线目录内原地构建；
-- **OS 只读属性保护**：发布时对基线内普通文件设置 `FILE_ATTRIBUTE_READONLY`（`readonlyProtected: true`），防止普通外部工具误写（但不替代同权限用户的 OS 权限隔离）；
-- **流式 SHA-256 内容摘要**：发布时记录每个缓存条目的 `contentDigest` 与 `fileCount`，后续派生、注入及主动核查时均在共享读锁下复核。
+受管 Snapshot 与历史 Baseline 共享 `workspace/immutable/` 基础设施，发布后均采用三层保护：
+- **逻辑不可变**：仅用于只读派生与恢复，严禁在 `.yug/snapshots/` 或 `.yug/baselines/` 目录内原地构建或写入；
+- **OS 只读属性保护**：发布时设置 `FILE_ATTRIBUTE_READONLY`（Snapshot 额外记录原始只读文件列表 `originalReadonlyPaths`，派生/恢复时清除保护只读并准确恢复原始只读文件）；
+- **流式 SHA-256 内容摘要与清单防篡改投影**：发布时计算树内容摘要与清单摘要，派生、恢复及 `--verify` 巡检时在共享读锁下复核（绝不仅凭文件大小、mtime 或只读位跳过校验）。
 
 ### 9.2 主动完整性巡检
 ```powershell
+yugfs snapshot info <快照ID或名称> --verify --json
 yugfs baseline info <基线ID或名称> --verify --json
 ```
-核查三种可能结果：
-1. **完整通过**：返回退出码 `0`，`integrityVerified: true` 且 `integrity.intact: true`。
-2. **旧版基线兼容告警**：若基线创建于早期版本（记录缺少 `contentDigest`），返回退出码 `0`，`integrity.legacyDigestMissing: true` 并在 `warnings` 中提示“仅完成目录身份与元数据核验”。建议尽快在干净源码与构建树上重新发布新版 Baseline，以获得完整内容哈希与只读保护。
-3. **检测到篡改（`BASELINE_TAMPERED`）**：返回退出码 `1`，`error.code: "BASELINE_TAMPERED"`，且 `data`（`BaselineIntegrityReport`）指明具体被修改的条目路径、预期与实际摘要或文件数差异。
+核查结果：
+1. **完整通过**：返回退出码 `0`，`integrityVerified: true`。
+2. **检测到篡改（`SNAPSHOT_TAMPERED` / `BASELINE_TAMPERED`）**：返回退出码 `1`，自动阻断后续派生或恢复，并在 `data` 中附带差异明细。
+3. **旧版基线兼容告警**：缺少内容摘要的历史 Baseline 返回 `integrity.legacyDigestMissing: true` 与显式警告，建议逐步迁移至 Snapshot。
 
 ### 9.3 篡改后的安全处置步骤
-1. **停止复用**：被篡改的 Baseline 已被自动阻断（`workspace create --baseline` 与 `baseline apply` 均会返回 `BASELINE_TAMPERED` 拒绝使用），切勿手工修改登记 JSON 绕过校验。
-2. **排查外部写入来源**：确认是否有构建命令、IDE 索引或脚本误指向了 `.yug/baselines/...` 目录。
-3. **移除损坏基线并重建**：
+1. **停止复用**：被篡改的 Snapshot/Baseline 已被自动阻断，切勿手工修改登记 JSON 绕过校验。
+2. **排查外部写入来源**：确认是否有构建命令、IDE 索引或脚本误指向了 `.yug/snapshots/` 或 `.yug/baselines/`。
+3. **移除损坏对象并重建**：
    ```powershell
-   yugfs baseline remove <基线ID或名称> --dry-run --json
-   yugfs baseline remove <基线ID或名称> --json
-   # 从已验证且停写的干净工作树重新发布：
-   yugfs baseline create --source "<干净工作树>" --source-stable --name "<名称>" --json
+   yugfs snapshot remove <快照ID或名称> --dry-run --json
+   yugfs snapshot remove <快照ID或名称> --json
+   yugfs snapshot create --source "<干净已停写工作树>" --source-stable --name "<名称>" --json
    ```
