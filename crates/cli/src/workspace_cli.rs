@@ -1,7 +1,10 @@
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use yugfs_core::{
-    workspace::{self, InfoOptions, ListOptions, Mode, Options, RecoverOptions, RemoveOptions},
+    workspace::{
+        self, InfoOptions, LeaseAcquireOptions, LeaseListOptions, LeaseReleaseOptions, ListOptions,
+        Mode, Options, PruneGitOptions, RecoverOptions, RemoveOptions,
+    },
     *,
 };
 fn invalid_usage(msg: &str) -> Error {
@@ -14,6 +17,8 @@ const USAGE_INFO: &str = "用法：yugfs workspace info <目标> [--repo 路径]
 const USAGE_REMOVE: &str = "用法：yugfs workspace remove <目标> [--repo 路径] [--all] [--force] [--delete-branch] [--dry-run]";
 const USAGE_RECOVER: &str =
     "用法：yugfs workspace recover [目标] [--repo 路径] [--all] [--force] [--dry-run]";
+const USAGE_PRUNE_GIT: &str = "用法：yugfs workspace prune-git [--repo 路径] (--dry-run | --yes)";
+const USAGE_LEASE: &str = "用法：yugfs workspace lease acquire <目标> --holder <持锁方> --purpose <用途> [--pid <PID>] [--repo 路径] [--all] | release <目标> <租约ID> [--repo 路径] [--all] | list <目标> [--repo 路径] [--all]";
 fn parse(args: &[String], init: bool) -> Result<(Options, Option<PathBuf>, bool)> {
     let usage = if init { USAGE_INIT } else { USAGE_CREATE };
     let mut o = Options::default();
@@ -175,12 +180,157 @@ pub fn recover(engine: &Engine, args: &[String]) -> Result<Value> {
         cancel,
     })?))
 }
+pub fn prune_git(engine: &Engine, args: &[String]) -> Result<Value> {
+    let mut repo: PathBuf = ".".into();
+    let mut dry_run = false;
+    let mut yes = false;
+    let mut seen = std::collections::HashSet::new();
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        if !seen.insert(arg.as_str()) {
+            return Err(invalid_usage(USAGE_PRUNE_GIT));
+        }
+        match arg.as_str() {
+            "--repo" => {
+                let v = it
+                    .next()
+                    .filter(|s| !s.is_empty() && !s.starts_with("--"))
+                    .ok_or_else(|| invalid_usage(USAGE_PRUNE_GIT))?;
+                repo = v.into();
+            }
+            "--dry-run" => dry_run = true,
+            "--yes" => yes = true,
+            _ => return Err(invalid_usage(USAGE_PRUNE_GIT)),
+        }
+    }
+    if !dry_run && !yes {
+        return Err(invalid_usage(USAGE_PRUNE_GIT));
+    }
+    Ok(json!(engine.prune_git_worktrees(&PruneGitOptions {
+        repo,
+        dry_run,
+        yes,
+    })?))
+}
+pub fn lease(engine: &Engine, action: &str, args: &[String]) -> Result<Value> {
+    match action {
+        "acquire" => {
+            let mut repo: PathBuf = ".".into();
+            let mut target: Option<String> = None;
+            let mut all = false;
+            let mut holder: Option<String> = None;
+            let mut purpose: Option<String> = None;
+            let mut pid: Option<u32> = None;
+            let mut seen = std::collections::HashSet::new();
+            let mut it = args.iter();
+            while let Some(arg) = it.next() {
+                if arg.starts_with("--") {
+                    if !seen.insert(arg.as_str()) {
+                        return Err(invalid_usage(USAGE_LEASE));
+                    }
+                    let mut next = || {
+                        it.next()
+                            .filter(|s| !s.is_empty() && !s.starts_with("--"))
+                            .cloned()
+                            .ok_or_else(|| invalid_usage(USAGE_LEASE))
+                    };
+                    match arg.as_str() {
+                        "--repo" => repo = next()?.into(),
+                        "--all" => all = true,
+                        "--holder" => holder = Some(next()?),
+                        "--purpose" => purpose = Some(next()?),
+                        "--pid" => {
+                            let raw = next()?;
+                            pid = Some(raw.parse::<u32>().map_err(|_| invalid_usage(USAGE_LEASE))?);
+                        }
+                        _ => return Err(invalid_usage(USAGE_LEASE)),
+                    }
+                } else if target.is_none() && !arg.is_empty() && !arg.starts_with('-') {
+                    target = Some(arg.clone());
+                } else {
+                    return Err(invalid_usage(USAGE_LEASE));
+                }
+            }
+            let target = target.ok_or_else(|| invalid_usage(USAGE_LEASE))?;
+            let holder = holder.ok_or_else(|| invalid_usage(USAGE_LEASE))?;
+            let purpose = purpose.ok_or_else(|| invalid_usage(USAGE_LEASE))?;
+            Ok(json!(engine.acquire_external_workspace_lease(
+                &LeaseAcquireOptions {
+                    repo,
+                    target,
+                    all,
+                    holder,
+                    purpose,
+                    pid,
+                }
+            )?))
+        }
+        "release" => {
+            let mut repo: PathBuf = ".".into();
+            let mut target: Option<String> = None;
+            let mut lease_id: Option<String> = None;
+            let mut all = false;
+            let mut seen = std::collections::HashSet::new();
+            let mut it = args.iter();
+            while let Some(arg) = it.next() {
+                if arg.starts_with("--") {
+                    if !seen.insert(arg.as_str()) {
+                        return Err(invalid_usage(USAGE_LEASE));
+                    }
+                    match arg.as_str() {
+                        "--repo" => {
+                            let v = it
+                                .next()
+                                .filter(|s| !s.is_empty() && !s.starts_with("--"))
+                                .ok_or_else(|| invalid_usage(USAGE_LEASE))?;
+                            repo = v.into();
+                        }
+                        "--all" => all = true,
+                        _ => return Err(invalid_usage(USAGE_LEASE)),
+                    }
+                } else if !arg.is_empty() && !arg.starts_with('-') {
+                    if target.is_none() {
+                        target = Some(arg.clone());
+                    } else if lease_id.is_none() {
+                        lease_id = Some(arg.clone());
+                    } else {
+                        return Err(invalid_usage(USAGE_LEASE));
+                    }
+                } else {
+                    return Err(invalid_usage(USAGE_LEASE));
+                }
+            }
+            let target = target.ok_or_else(|| invalid_usage(USAGE_LEASE))?;
+            let lease_id = lease_id.ok_or_else(|| invalid_usage(USAGE_LEASE))?;
+            Ok(json!(engine.release_workspace_lease(
+                &LeaseReleaseOptions {
+                    repo,
+                    target,
+                    all,
+                    lease_id,
+                }
+            )?))
+        }
+        "list" => {
+            let a = parse_lifecycle(args, USAGE_LEASE, true, true, false, false, false)?;
+            let target = a.target.ok_or_else(|| invalid_usage(USAGE_LEASE))?;
+            Ok(json!(engine.list_workspace_leases(&LeaseListOptions {
+                repo: a.repo,
+                target,
+                all: a.all,
+            })?))
+        }
+        _ => Err(invalid_usage(USAGE_LEASE)),
+    }
+}
 pub fn show(cmd: &str, data: &Value) {
     match cmd {
         "workspace list" => show_list(data),
         "workspace info" => show_info(data),
         "workspace remove" => show_remove(data),
         "workspace recover" => show_recover(data),
+        "workspace prune-git" => show_prune_git(data),
+        "workspace lease" => show_lease(data),
         _ => show_create(data),
     }
 }
@@ -252,8 +402,32 @@ fn show_info(v: &Value) {
         v["gitLocked"],
         v["recoverable"]
     );
+    if let Some(usage) = v["usageState"].as_str() {
+        println!(
+            "使用状态  {usage}（仅基于本工具锁、Workspace Lease 与构建锁探测，无法拦截任意未接入外部进程）"
+        );
+    }
+    if let Some(pres) = v["headPreservation"].as_str() {
+        println!("HEAD 保护  {pres}");
+    }
     if let Some(dirty) = v["dirty"].as_bool() {
-        println!("未提交修改  {dirty}");
+        println!(
+            "未提交修改  {dirty}（已跟踪变更 {}  未跟踪 {}  未知忽略 {}）",
+            v["trackedModifiedCount"], v["untrackedCount"], v["unknownIgnoredCount"]
+        );
+    }
+    if let Some(leases) = v["activeLeases"].as_array()
+        && !leases.is_empty()
+    {
+        for l in leases {
+            println!(
+                "活跃租约  {}  holder={}  purpose={}  pid={}",
+                l["leaseId"].as_str().unwrap_or(""),
+                l["holder"].as_str().unwrap_or(""),
+                l["purpose"].as_str().unwrap_or(""),
+                l["pid"]
+            );
+        }
     }
     if let Some(err) = v["lastError"].as_object() {
         println!(
@@ -327,6 +501,70 @@ fn show_recover(v: &Value) {
             "恢复错误  {}  {}",
             e["path"].as_str().unwrap_or(""),
             e["message"].as_str().unwrap_or("")
+        );
+    }
+}
+fn show_prune_git(v: &Value) {
+    let label = if v["dryRun"] == true {
+        "Git Worktree 修剪预览"
+    } else {
+        "Git Worktree 修剪完成"
+    };
+    println!(
+        "{label}  仓库 {}  受影响项 {}",
+        v["repo"].as_str().unwrap_or(""),
+        v["candidates"].as_array().map_or(0, Vec::len)
+    );
+    for c in v["candidates"].as_array().into_iter().flatten() {
+        let origin = if c["managedByYugfs"] == true {
+            "YuGFS"
+        } else {
+            "外部"
+        };
+        println!(
+            "  [{origin}]  {}  {}",
+            c["path"].as_str().unwrap_or(""),
+            c["pruneReason"].as_str().unwrap_or("")
+        );
+    }
+    for line in v["gitOutput"].as_array().into_iter().flatten() {
+        println!("  git  {}", line.as_str().unwrap_or(""));
+    }
+    for w in v["warnings"].as_array().into_iter().flatten() {
+        println!("提示  {}", w.as_str().unwrap_or(""));
+    }
+}
+fn show_lease(v: &Value) {
+    if let Some(leases) = v["leases"].as_array() {
+        println!(
+            "工作空间  {}  租约数 {}",
+            v["workspaceId"].as_str().unwrap_or(""),
+            leases.len()
+        );
+        for l in leases {
+            println!(
+                "  {}  active={}  holder={}  purpose={}  pid={}",
+                l["leaseId"].as_str().unwrap_or(""),
+                l["active"],
+                l["holder"].as_str().unwrap_or(""),
+                l["purpose"].as_str().unwrap_or(""),
+                l["pid"]
+            );
+        }
+    } else if v.get("released").is_some() {
+        println!(
+            "租约  {}  已释放 {}",
+            v["leaseId"].as_str().unwrap_or(""),
+            v["released"]
+        );
+    } else {
+        println!(
+            "已授予租约  {}  workspace={}  holder={}  purpose={}  pid={}",
+            v["leaseId"].as_str().unwrap_or(""),
+            v["workspaceId"].as_str().unwrap_or(""),
+            v["holder"].as_str().unwrap_or(""),
+            v["purpose"].as_str().unwrap_or(""),
+            v["pid"]
         );
     }
 }

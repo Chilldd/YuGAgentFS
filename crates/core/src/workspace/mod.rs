@@ -16,11 +16,15 @@ pub use baseline::{
 use git::Repo;
 pub use git::git_version;
 pub use lifecycle::{
-    InfoOptions, ListOptions, RecordError, RecordState, RecoverItem, RecoverOptions, RecoverReport,
-    RemoveOptions, RemoveResult, WorkspaceInfo, WorkspaceList, WorkspaceStatus, info, list,
-    recover, remove,
+    HeadPreservation, InfoOptions, LeaseAcquireOptions, LeaseInfo, LeaseList, LeaseListOptions,
+    LeaseReleaseOptions, LeaseReleaseResult, ListOptions, PrunableWorktree, PruneGitOptions,
+    PruneGitReport, RecordError, RecordState, RecoverItem, RecoverOptions, RecoverReport,
+    RemoveOptions, RemoveResult, UsageState, WorkspaceInfo, WorkspaceLease, WorkspaceList,
+    WorkspaceStatus, acquire_external_lease, acquire_lease, acquire_lease_by_id,
+    git_worktree_prune, git_worktree_prune_preview, info, inspect_leases, list, list_leases,
+    recover, release_lease, release_lease_by_id, remove,
 };
-use lifecycle::{WorkspaceLock, WorkspaceRecord, now_ms, save_record};
+use lifecycle::{WorkspaceLock, WorkspaceRecord, normalize_rel_path, now_ms, save_record};
 pub use profiles::{
     Action, BuildFacts, CompatibilityResult, CompatibilityStatus, PnpmRebaseReport, Project,
     Transfer,
@@ -414,6 +418,33 @@ impl Engine {
     pub fn recover_workspaces(&self, opts: &RecoverOptions) -> Result<RecoverReport> {
         recover(opts)
     }
+    pub fn acquire_workspace_lease(&self, opts: &LeaseAcquireOptions) -> Result<WorkspaceLease> {
+        acquire_lease(opts)
+    }
+    pub fn acquire_external_workspace_lease(
+        &self,
+        opts: &LeaseAcquireOptions,
+    ) -> Result<LeaseInfo> {
+        acquire_external_lease(opts)
+    }
+    pub fn release_workspace_lease(
+        &self,
+        opts: &LeaseReleaseOptions,
+    ) -> Result<LeaseReleaseResult> {
+        release_lease(opts)
+    }
+    pub fn list_workspace_leases(&self, opts: &LeaseListOptions) -> Result<LeaseList> {
+        list_leases(opts)
+    }
+    pub fn inspect_workspace_leases(&self, workspace_id: &str) -> Result<Vec<LeaseInfo>> {
+        inspect_leases(workspace_id)
+    }
+    pub fn preview_git_worktree_prune(&self, repo: &Path) -> Result<PruneGitReport> {
+        git_worktree_prune_preview(repo)
+    }
+    pub fn prune_git_worktrees(&self, opts: &PruneGitOptions) -> Result<PruneGitReport> {
+        git_worktree_prune(opts)
+    }
     pub fn plan_baseline(&self, opts: &BaselineCreateOptions) -> Result<Baseline> {
         let mut dry = opts.clone();
         dry.dry_run = true;
@@ -560,6 +591,8 @@ impl Engine {
                 created_at_ms: Some(ts),
                 updated_at_ms: Some(ts),
                 last_error: None,
+                managed_cache_paths: vec![],
+                managed_cache_ids: std::collections::BTreeMap::new(),
             };
             save_record(records.last(), &rec, false)?;
             records_pin = Some(records);
@@ -576,9 +609,12 @@ impl Engine {
             saved_record = Some(rec.clone());
             o.cancel.check()?;
             profiles::execute(self, &repo, o, &mut ws, cache_source.as_ref())?;
+            let (cache_paths, cache_ids) = collect_managed_caches(&ws);
             ws.cache_complete = !ws.transfers.is_empty();
             rec.actual_mode = Some(ws.actual_mode);
             rec.cache_complete = ws.cache_complete;
+            rec.managed_cache_paths = cache_paths;
+            rec.managed_cache_ids = cache_ids;
             rec.state = Some(RecordState::Ready);
             rec.updated_at_ms = Some(now_ms());
             save_record(records_pin.as_ref().unwrap().last(), &rec, true)?;
@@ -588,11 +624,14 @@ impl Engine {
         if let Err(mut e) = result {
             ws.preparation_required = true;
             if let (Some(records), Some(mut rec)) = (records_pin.as_ref(), saved_record) {
+                let (cache_paths, cache_ids) = collect_managed_caches(&ws);
                 rec.directory_created = ws.directory_created;
                 rec.workspace_created = ws.workspace_created;
                 rec.source_ready = ws.source_ready;
                 rec.cache_complete = ws.cache_complete;
                 rec.actual_mode = Some(ws.actual_mode);
+                rec.managed_cache_paths = cache_paths;
+                rec.managed_cache_ids = cache_ids;
                 rec.state = Some(if e.code == "CANCELLED" {
                     RecordState::Cancelled
                 } else {
@@ -615,6 +654,31 @@ impl Engine {
         }
         Ok(ws)
     }
+}
+
+fn collect_managed_caches(ws: &Workspace) -> (Vec<String>, std::collections::BTreeMap<String, Id>) {
+    let mut paths = vec![];
+    let mut seen = std::collections::HashSet::new();
+    let mut ids = std::collections::BTreeMap::new();
+    for t in &ws.transfers {
+        if t.actual.is_none() && !t.plan.published {
+            continue;
+        }
+        let norm = normalize_rel_path(&t.path);
+        if norm.is_empty() {
+            continue;
+        }
+        let key = norm.to_ascii_lowercase();
+        if seen.insert(key.clone()) {
+            paths.push(norm.clone());
+        }
+        if let Ok(chain) = Chain::open(&ws.path.join(&norm))
+            && let Ok(obj_id) = id(chain.last())
+        {
+            ids.insert(key, obj_id);
+        }
+    }
+    (paths, ids)
 }
 
 #[cfg(test)]

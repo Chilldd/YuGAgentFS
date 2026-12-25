@@ -46,22 +46,50 @@ pub fn git_version() -> Result<String> {
         .map(|s| s.trim().to_owned())
         .map_err(|_| failure("Git 版本输出编码无效"))
 }
-fn run(mut cmd: Command, path: &Path, args: &[&str]) -> Result<String> {
+fn run_output(mut cmd: Command, path: &Path, args: &[&str]) -> Result<std::process::Output> {
     let out = cmd
         .args(args)
         .output()
         .map_err(|e| Error::from(e).stage("git"))?;
     if !out.status.success() {
-        return Err(failure(format!(
-            "git {} 失败，退出码 {:?}",
-            args[0],
-            out.status.code()
-        ))
-        .at(path));
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+        let detail = if stderr.is_empty() {
+            format!("git {} 失败，退出码 {:?}", args[0], out.status.code())
+        } else {
+            format!(
+                "git {} 失败，退出码 {:?}：{}",
+                args[0],
+                out.status.code(),
+                stderr
+            )
+        };
+        return Err(failure(detail).at(path));
     }
+    Ok(out)
+}
+fn run(cmd: Command, path: &Path, args: &[&str]) -> Result<String> {
+    let out = run_output(cmd, path, args)?;
     String::from_utf8(out.stdout)
         .map(|s| s.trim_end_matches(['\r', '\n']).to_owned())
         .map_err(|_| failure("Git 路径编码无效"))
+}
+fn run_raw(cmd: Command, path: &Path, args: &[&str]) -> Result<String> {
+    let out = run_output(cmd, path, args)?;
+    String::from_utf8(out.stdout).map_err(|_| failure("Git 输出编码无效"))
+}
+fn run_combined_lines(cmd: Command, path: &Path, args: &[&str]) -> Result<Vec<String>> {
+    let out = run_output(cmd, path, args)?;
+    let mut lines = vec![];
+    for stream in [&out.stdout, &out.stderr] {
+        let text = String::from_utf8_lossy(stream);
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if !trimmed.is_empty() {
+                lines.push(trimmed.to_owned());
+            }
+        }
+    }
+    Ok(lines)
 }
 pub fn top(p: &Path) -> Result<PathBuf> {
     let _guard = Chain::open(&local(p)?)?;
@@ -86,9 +114,14 @@ pub(crate) fn validate_branch_name(repo: &Path, b: &str) -> Result<()> {
         .map_err(|_| invalid("分支名无效"))?;
     Ok(())
 }
-// status 在时间戳变化时也可能启动 clean/process。预检按原始内容保守判断，
-// 不进入子模块执行其自己的过滤器。正式检出和检出后的校验保留 Git 转换。
-pub(crate) fn preflight_dirty(repo: &Path) -> Result<bool> {
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct WorktreeStatus {
+    pub tracked_modified: Vec<String>,
+    pub untracked: Vec<String>,
+    pub ignored: Vec<String>,
+}
+
+fn command_without_filters(repo: &Path) -> Result<Command> {
     let names = git(repo, &["config", "--null", "--name-only", "--list"])?;
     let mut cmd = command(repo);
     let mut drivers = std::collections::BTreeSet::new();
@@ -102,18 +135,87 @@ pub(crate) fn preflight_dirty(repo: &Path) -> Result<bool> {
             }
         }
     }
-    Ok(!run(
+    Ok(cmd)
+}
+
+fn parse_porcelain_status(raw: &str) -> WorktreeStatus {
+    let mut status = WorktreeStatus::default();
+    let mut tokens = raw.split('\0');
+    while let Some(entry) = tokens.next() {
+        if entry.len() < 3 {
+            continue;
+        }
+        let bytes = entry.as_bytes();
+        let x = bytes[0] as char;
+        let y = bytes[1] as char;
+        if bytes[2] != b' ' {
+            continue;
+        }
+        let path = entry[3..].to_owned();
+        if x == '?' && y == '?' {
+            status.untracked.push(path);
+        } else if x == '!' && y == '!' {
+            status.ignored.push(path);
+        } else {
+            status.tracked_modified.push(path);
+            if matches!(x, 'R' | 'C') || matches!(y, 'R' | 'C') {
+                // -z 格式下重命名与复制条目的下一段是原路径，必须消费掉避免误判。
+                let _ = tokens.next();
+            }
+        }
+    }
+    status
+}
+
+// status 在时间戳变化时也可能启动 clean/process。预检按原始内容保守判断，
+// 不进入子模块执行其自己的过滤器。正式检出和检出后的校验保留 Git 转换。
+pub(crate) fn preflight_status(repo: &Path) -> Result<WorktreeStatus> {
+    let cmd = command_without_filters(repo)?;
+    let raw = run_raw(
         cmd,
         repo,
         &[
             "status",
             "--porcelain=v1",
             "-z",
-            "--untracked-files=normal",
+            "--ignored=matching",
+            "--untracked-files=all",
             "--ignore-submodules=dirty",
         ],
-    )?
-    .is_empty())
+    )?;
+    Ok(parse_porcelain_status(&raw))
+}
+
+pub(crate) fn preflight_dirty(repo: &Path) -> Result<bool> {
+    let st = preflight_status(repo)?;
+    Ok(!st.tracked_modified.is_empty() || !st.untracked.is_empty())
+}
+
+/// 检查指定提交是否被至少一个持久 Git 引用（分支、标签、远程跟踪引用）可达。
+/// 严禁把 reflog 视为持久保护。
+pub(crate) fn commit_saved_by_persistent_ref(repo: &Path, oid: &str) -> Result<bool> {
+    if oid.len() < 7
+        || oid.len() > 64
+        || !oid.bytes().all(|b| b.is_ascii_hexdigit())
+        || oid.bytes().all(|b| b == b'0')
+    {
+        return Err(invalid("无效的提交哈希"));
+    }
+    let full_oid = resolve(repo, oid)?;
+    let refs = git(
+        repo,
+        &[
+            "for-each-ref",
+            "--count=1",
+            "--format=%(refname)",
+            "--contains",
+            &full_oid,
+            "refs/heads",
+            "refs/tags",
+            "refs/remotes",
+        ],
+    )?;
+    Ok(!refs.trim().is_empty())
 }
 fn dirty(repo: &Path) -> Result<bool> {
     Ok(!git(
@@ -228,19 +330,50 @@ fn parse_worktree_porcelain(raw: &str) -> Vec<WorktreeEntry> {
     }
     entries
 }
-pub(crate) fn worktree_remove(main: &Path, dst: &Path, force_locked: bool) -> Result<()> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WorktreeRemoveMode {
+    /// 非 force 安全删除：仅传 `git worktree remove -- <path>`，保留 Git 原生数据保护。
+    Safe,
+    /// 强制删除：`git worktree remove --force -- <path>`。
+    Force,
+    /// 强制删除已锁定工作树：`git worktree remove --force --force -- <path>`。
+    ForceLocked,
+}
+
+pub(crate) fn worktree_remove(main: &Path, dst: &Path, mode: WorktreeRemoveMode) -> Result<()> {
     let target = dst.to_str().ok_or_else(|| unsafe_path("路径编码异常"))?;
-    let mut args = vec!["worktree", "remove", "--force"];
-    if force_locked {
-        args.push("--force");
+    let mut args = vec!["worktree", "remove"];
+    match mode {
+        WorktreeRemoveMode::Safe => {}
+        WorktreeRemoveMode::Force => args.push("--force"),
+        WorktreeRemoveMode::ForceLocked => args.extend(["--force", "--force"]),
     }
     args.extend(["--", target]);
     git(main, &args)?;
     Ok(())
 }
-pub(crate) fn worktree_prune(main: &Path) -> Result<()> {
-    git(main, &["worktree", "prune", "--expire", "now"])?;
-    Ok(())
+
+pub(crate) fn worktree_prune_preview(main: &Path) -> Result<Vec<String>> {
+    run_combined_lines(
+        command(main),
+        main,
+        &[
+            "worktree",
+            "prune",
+            "--dry-run",
+            "--verbose",
+            "--expire",
+            "now",
+        ],
+    )
+}
+
+pub(crate) fn worktree_prune(main: &Path) -> Result<Vec<String>> {
+    run_combined_lines(
+        command(main),
+        main,
+        &["worktree", "prune", "--verbose", "--expire", "now"],
+    )
 }
 pub(crate) fn branch_head(main: &Path, branch: &str) -> Result<Option<String>> {
     validate_branch_name(main, branch)?;
@@ -422,4 +555,13 @@ fn windows_tree_conflicts() {
         paths.insert(a).unwrap();
         assert_eq!(paths.insert(b).unwrap_err().code, "PATH_UNSAFE");
     }
+}
+
+#[test]
+fn porcelain_status_classifies_tracked_renames_untracked_and_ignored() {
+    let raw = " M src/lib.rs\0R  new.rs\0old.rs\0?? untracked/a.txt\0!! .env\0!! target/\0";
+    let st = parse_porcelain_status(raw);
+    assert_eq!(st.tracked_modified, vec!["src/lib.rs", "new.rs"]);
+    assert_eq!(st.untracked, vec!["untracked/a.txt"]);
+    assert_eq!(st.ignored, vec![".env", "target/"]);
 }

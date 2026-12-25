@@ -1,11 +1,15 @@
 use super::{
-    git::{self, RepoRef, WorktreeEntry},
+    git::{self, RepoRef, WorktreeEntry, WorktreeRemoveMode, WorktreeStatus},
     *,
 };
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use windows::Win32::{
+    Foundation::{CloseHandle, ERROR_ACCESS_DENIED, STILL_ACTIVE},
+    System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
 };
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -89,6 +93,187 @@ pub(super) struct WorkspaceRecord {
     pub updated_at_ms: Option<u64>,
     #[serde(default)]
     pub last_error: Option<RecordError>,
+    #[serde(default)]
+    pub managed_cache_paths: Vec<String>,
+    #[serde(default)]
+    pub managed_cache_ids: BTreeMap<String, Id>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum HeadPreservation {
+    OnBranch,
+    SavedByRef,
+    UnsavedDetached,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum UsageState {
+    Creating,
+    Removing,
+    Building,
+    Leased,
+    Idle,
+    Unknown,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LeaseInfo {
+    pub lease_id: String,
+    pub workspace_id: String,
+    pub holder: String,
+    pub purpose: String,
+    pub pid: u32,
+    pub acquired_at_ms: u64,
+    pub active: bool,
+    #[serde(default)]
+    pub lock_backed: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct LeaseAcquireOptions {
+    pub repo: PathBuf,
+    pub target: String,
+    pub all: bool,
+    pub holder: String,
+    pub purpose: String,
+    pub pid: Option<u32>,
+}
+
+impl LeaseAcquireOptions {
+    pub fn new(
+        target: impl Into<String>,
+        holder: impl Into<String>,
+        purpose: impl Into<String>,
+    ) -> Self {
+        Self {
+            repo: ".".into(),
+            target: target.into(),
+            all: false,
+            holder: holder.into(),
+            purpose: purpose.into(),
+            pid: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct LeaseReleaseOptions {
+    pub repo: PathBuf,
+    pub target: String,
+    pub all: bool,
+    pub lease_id: String,
+}
+
+impl LeaseReleaseOptions {
+    pub fn new(target: impl Into<String>, lease_id: impl Into<String>) -> Self {
+        Self {
+            repo: ".".into(),
+            target: target.into(),
+            all: false,
+            lease_id: lease_id.into(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeaseReleaseResult {
+    pub workspace_id: String,
+    pub lease_id: String,
+    pub released: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct LeaseListOptions {
+    pub repo: PathBuf,
+    pub target: String,
+    pub all: bool,
+}
+
+impl LeaseListOptions {
+    pub fn new(target: impl Into<String>) -> Self {
+        Self {
+            repo: ".".into(),
+            target: target.into(),
+            all: false,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeaseList {
+    pub workspace_id: String,
+    pub leases: Vec<LeaseInfo>,
+}
+
+pub struct WorkspaceLease {
+    info: LeaseInfo,
+    _lock_file: File,
+    lease_dir: PathBuf,
+    released: bool,
+}
+
+impl WorkspaceLease {
+    pub fn info(&self) -> &LeaseInfo {
+        &self.info
+    }
+
+    pub fn release(mut self) -> Result<()> {
+        self.released = true;
+        remove_lease_files(&self.lease_dir, &self.info.lease_id)?;
+        Ok(())
+    }
+}
+
+impl Drop for WorkspaceLease {
+    fn drop(&mut self) {
+        if !self.released {
+            let _ = remove_lease_files(&self.lease_dir, &self.info.lease_id);
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct PruneGitOptions {
+    pub repo: PathBuf,
+    pub dry_run: bool,
+    pub yes: bool,
+}
+
+impl Default for PruneGitOptions {
+    fn default() -> Self {
+        Self {
+            repo: ".".into(),
+            dry_run: true,
+            yes: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrunableWorktree {
+    pub path: PathBuf,
+    pub locked: bool,
+    pub lock_reason: Option<String>,
+    pub prune_reason: Option<String>,
+    pub managed_by_yugfs: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PruneGitReport {
+    pub repo: PathBuf,
+    pub dry_run: bool,
+    pub pruned: bool,
+    pub candidates: Vec<PrunableWorktree>,
+    pub git_output: Vec<String>,
+    pub warnings: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -119,13 +304,24 @@ pub struct WorkspaceInfo {
     pub baseline_id: Option<String>,
     pub record_state: Option<RecordState>,
     pub status: WorkspaceStatus,
+    pub usage_state: UsageState,
     pub active: bool,
+    pub active_leases: Vec<LeaseInfo>,
+    pub active_build_detected: Option<bool>,
     pub directory_exists: bool,
     pub identity_matched: bool,
     pub git_registered: bool,
     pub git_locked: bool,
     pub git_prunable: bool,
     pub dirty: Option<bool>,
+    pub tracked_modified_count: usize,
+    pub untracked_count: usize,
+    pub unknown_ignored_count: usize,
+    pub unknown_ignored_sample: Vec<String>,
+    pub managed_cache_paths: Vec<String>,
+    pub detached_head: bool,
+    pub detached_commit_saved: Option<bool>,
+    pub head_preservation: HeadPreservation,
     pub actual_head: Option<String>,
     pub actual_branch: Option<String>,
     pub directory_created: bool,
@@ -289,6 +485,410 @@ impl WorkspaceLock {
             Ok(None)
         }
     }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LeaseRecord {
+    lease_id: String,
+    workspace_id: String,
+    holder: String,
+    purpose: String,
+    pid: u32,
+    acquired_at_ms: u64,
+    #[serde(default)]
+    lock_backed: bool,
+}
+
+fn validate_lease_text(field: &str, value: &str) -> Result<()> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.len() > 256 || trimmed.chars().any(char::is_control) {
+        return Err(invalid(&format!("租约字段 {field} 不能为空或包含控制字符")));
+    }
+    Ok(())
+}
+
+fn lease_dir_for_workspace(workspace_id: &str) -> Result<PathBuf> {
+    Ok(volume::registry()?
+        .join("leases")
+        .join(digest(workspace_id)))
+}
+
+fn ensure_lease_dir(workspace_id: &str) -> Result<(PathBuf, Chain)> {
+    let leases_root = volume::registry()?.join("leases");
+    let _home = volume::ensure_dir(parent(&leases_root)?)?;
+    let _root = volume::ensure_dir(&leases_root)?;
+    let dir_path = leases_root.join(digest(workspace_id));
+    let dir = volume::ensure_dir(&dir_path)?;
+    Ok((dir_path, dir))
+}
+
+fn lease_json_name(lease_id: &str) -> Result<String> {
+    let f = format!("{lease_id}.json");
+    name(&f)?;
+    Ok(f)
+}
+
+fn lease_lock_name(lease_id: &str) -> Result<String> {
+    let f = format!("{lease_id}.lock");
+    name(&f)?;
+    Ok(f)
+}
+
+fn is_process_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    unsafe {
+        match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+            Ok(handle) => {
+                let mut code = 0u32;
+                let ok = GetExitCodeProcess(handle, &mut code).is_ok();
+                let _ = CloseHandle(handle);
+                ok && code == STILL_ACTIVE.0 as u32
+            }
+            Err(e) if e.code() == ERROR_ACCESS_DENIED.to_hresult() => true,
+            Err(_) => false,
+        }
+    }
+}
+
+fn probe_lease_active(lease_dir: &File, rec: &LeaseRecord) -> Result<bool> {
+    if rec.lock_backed {
+        let lock_file = lease_lock_name(&rec.lease_id)?;
+        let f = match open_lock_file(lease_dir, &lock_file, true) {
+            Ok(f) => f,
+            Err(e) if is_not_found(&e) => return Ok(false),
+            Err(e) if matches!(e.os_code, Some(32 | 33)) => return Ok(true),
+            Err(e) => return Err(e),
+        };
+        // 若可立即拿到排他锁，说明原持锁进程已退出或崩溃，租约已失效。
+        let acquired = try_lock_file(&f, true)?;
+        Ok(!acquired)
+    } else if rec.pid != 0 {
+        Ok(is_process_alive(rec.pid))
+    } else {
+        Ok(true)
+    }
+}
+
+fn remove_lease_files(lease_dir: &Path, lease_id: &str) -> Result<bool> {
+    let json_name = lease_json_name(lease_id)?;
+    let lock_name = lease_lock_name(lease_id)?;
+    let dir = match Chain::plain(lease_dir) {
+        Ok(c) => c,
+        Err(e) if is_not_found(&e) => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let mut removed = false;
+    match reopen_owned(dir.last(), &json_name) {
+        Ok(f) => {
+            reject_link(&f)?;
+            crate::storage::platform::remove(&f)?;
+            removed = true;
+        }
+        Err(e) if is_not_found(&e) => {}
+        Err(e) => return Err(e),
+    }
+    if let Ok(f) = reopen_owned(dir.last(), &lock_name)
+        && !is_link(&f).unwrap_or(true)
+    {
+        let _ = crate::storage::platform::remove(&f);
+    }
+    Ok(removed)
+}
+
+fn cleanup_stale_leases(workspace_id: &str) {
+    let Ok(dir_path) = lease_dir_for_workspace(workspace_id) else {
+        return;
+    };
+    let Ok(dir) = Chain::plain(&dir_path) else {
+        return;
+    };
+    let Ok(files) = names(dir.last(), &CancelToken::default()) else {
+        return;
+    };
+    for file in files {
+        let Some(lease_id) = file.strip_suffix(".json") else {
+            continue;
+        };
+        let Ok(f) = child(dir.last(), &file, None, true) else {
+            continue;
+        };
+        if is_link(&f).unwrap_or(true) {
+            continue;
+        }
+        let Ok(rec) = serde_json::from_reader::<_, LeaseRecord>(f) else {
+            continue;
+        };
+        if matches!(probe_lease_active(dir.last(), &rec), Ok(false)) {
+            let _ = remove_lease_files(&dir_path, lease_id);
+        }
+    }
+    drop(dir);
+    if let Ok(fresh_dir) = Chain::plain(&dir_path)
+        && names(fresh_dir.last(), &CancelToken::default())
+            .map(|v| v.is_empty())
+            .unwrap_or(false)
+    {
+        drop(fresh_dir);
+        if let Ok(parent_dir) = Chain::plain(parent(&dir_path).unwrap_or(&dir_path))
+            && let Ok(leaf_name) = leaf(&dir_path)
+            && let Ok(d) = reopen_owned(parent_dir.last(), leaf_name)
+            && !is_link(&d).unwrap_or(true)
+        {
+            let _ = crate::storage::platform::remove(&d);
+        }
+    }
+}
+
+pub fn inspect_leases(workspace_id: &str) -> Result<Vec<LeaseInfo>> {
+    name(workspace_id)?;
+    let dir_path = lease_dir_for_workspace(workspace_id)?;
+    let dir = match Chain::plain(&dir_path) {
+        Ok(c) => c,
+        Err(e) if is_not_found(&e) => return Ok(vec![]),
+        Err(e) => return Err(e),
+    };
+    let mut files = names(dir.last(), &CancelToken::default())?;
+    files.sort();
+    let mut out = vec![];
+    for file in files {
+        if !file.ends_with(".json") {
+            continue;
+        }
+        let f = match child(dir.last(), &file, None, true) {
+            Ok(f) => f,
+            Err(e) if is_not_found(&e) => continue,
+            Err(e) => return Err(e),
+        };
+        if is_link(&f)? {
+            continue;
+        }
+        let Ok(rec) = serde_json::from_reader::<_, LeaseRecord>(f) else {
+            continue;
+        };
+        if rec.workspace_id != workspace_id {
+            continue;
+        }
+        let active = probe_lease_active(dir.last(), &rec)?;
+        out.push(LeaseInfo {
+            lease_id: rec.lease_id,
+            workspace_id: rec.workspace_id,
+            holder: rec.holder,
+            purpose: rec.purpose,
+            pid: rec.pid,
+            acquired_at_ms: rec.acquired_at_ms,
+            active,
+            lock_backed: rec.lock_backed,
+        });
+    }
+    out.sort_by_key(|l| (l.acquired_at_ms, l.lease_id.clone()));
+    Ok(out)
+}
+
+pub fn acquire_lease_by_id(
+    workspace_id: &str,
+    holder: &str,
+    purpose: &str,
+) -> Result<WorkspaceLease> {
+    name(workspace_id)?;
+    validate_lease_text("holder", holder)?;
+    validate_lease_text("purpose", purpose)?;
+    cleanup_stale_leases(workspace_id);
+    let (lease_dir, dir) = ensure_lease_dir(workspace_id)?;
+    let lease_id = format!("lease-{}", operation_id());
+    let lock_name = lease_lock_name(&lease_id)?;
+    let json_name = lease_json_name(&lease_id)?;
+
+    let lock_file = open_lock_file(dir.last(), &lock_name, true).map_err(|e| e.stage("lock"))?;
+    if !try_lock_file(&lock_file, true).map_err(|e| e.stage("lock"))? {
+        return Err(Error::new(
+            "WORKSPACE_IN_USE",
+            "lock",
+            "无法获取工作空间租约锁",
+        ));
+    }
+
+    let rec = LeaseRecord {
+        lease_id: lease_id.clone(),
+        workspace_id: workspace_id.to_owned(),
+        holder: holder.trim().to_owned(),
+        purpose: purpose.trim().to_owned(),
+        pid: std::process::id(),
+        acquired_at_ms: now_ms(),
+        lock_backed: true,
+    };
+
+    let tmp_name = format!(".lease-{}.tmp", operation_id());
+    let mut temp = child(dir.last(), &tmp_name, Some(false), false)?;
+    if let Err(mut e) = write(&mut temp, &rec).and_then(|_| publish(&temp, dir.last(), &json_name))
+    {
+        if let Err(cleanup) = crate::storage::platform::remove(&temp) {
+            e.message.push_str(&format!("，临时租约清理失败 {cleanup}"));
+        }
+        return Err(e);
+    }
+
+    let info = LeaseInfo {
+        lease_id: rec.lease_id,
+        workspace_id: rec.workspace_id,
+        holder: rec.holder,
+        purpose: rec.purpose,
+        pid: rec.pid,
+        acquired_at_ms: rec.acquired_at_ms,
+        active: true,
+        lock_backed: true,
+    };
+
+    Ok(WorkspaceLease {
+        info,
+        _lock_file: lock_file,
+        lease_dir,
+        released: false,
+    })
+}
+
+fn resolve_target_for_lease(repo: &Path, target: &str, all: bool) -> Result<WorkspaceInfo> {
+    let scope = resolve_scope(repo, all)?;
+    let mgmt = scope.management.ok_or_else(|| {
+        Error::new(
+            "WORKSPACE_NOT_FOUND",
+            "locate",
+            "当前卷尚未初始化工作空间管理根",
+        )
+    })?;
+    info_in_root(
+        &mgmt.root,
+        &scope.volume,
+        scope.project_filter.as_deref(),
+        target,
+    )
+}
+
+pub fn acquire_lease(opts: &LeaseAcquireOptions) -> Result<WorkspaceLease> {
+    let ws = resolve_target_for_lease(&opts.repo, &opts.target, opts.all)?;
+    if ws.status == WorkspaceStatus::IdentityMismatch {
+        return Err(unsafe_path("工作空间路径身份不符，拒绝授予租约").at(&ws.path));
+    }
+    if matches!(ws.record_state, Some(RecordState::Removing)) {
+        return Err(Error::new(
+            "WORKSPACE_IN_USE",
+            "lock",
+            "工作空间正在移除中，不能授予新租约",
+        )
+        .at(&ws.path));
+    }
+    acquire_lease_by_id(&ws.workspace_id, &opts.holder, &opts.purpose)
+}
+
+/// 面向 CLI / 跨进程调用方的持久化租约登记（可选绑定宿主 PID 存活检测；不传 PID 则需显式释放）。
+pub fn acquire_external_lease(opts: &LeaseAcquireOptions) -> Result<LeaseInfo> {
+    validate_lease_text("holder", &opts.holder)?;
+    validate_lease_text("purpose", &opts.purpose)?;
+    let ws = resolve_target_for_lease(&opts.repo, &opts.target, opts.all)?;
+    if ws.status == WorkspaceStatus::IdentityMismatch {
+        return Err(unsafe_path("工作空间路径身份不符，拒绝授予租约").at(&ws.path));
+    }
+    if matches!(ws.record_state, Some(RecordState::Removing)) {
+        return Err(Error::new(
+            "WORKSPACE_IN_USE",
+            "lock",
+            "工作空间正在移除中，不能授予新租约",
+        )
+        .at(&ws.path));
+    }
+    if let Some(pid) = opts.pid
+        && (pid == 0 || !is_process_alive(pid))
+    {
+        return Err(invalid("指定的租约宿主 PID 无效或进程已退出"));
+    }
+    cleanup_stale_leases(&ws.workspace_id);
+    let (_lease_dir, dir) = ensure_lease_dir(&ws.workspace_id)?;
+    let lease_id = format!("lease-{}", operation_id());
+    let json_name = lease_json_name(&lease_id)?;
+    let rec = LeaseRecord {
+        lease_id: lease_id.clone(),
+        workspace_id: ws.workspace_id.clone(),
+        holder: opts.holder.trim().to_owned(),
+        purpose: opts.purpose.trim().to_owned(),
+        pid: opts.pid.unwrap_or(0),
+        acquired_at_ms: now_ms(),
+        lock_backed: false,
+    };
+    let tmp_name = format!(".lease-{}.tmp", operation_id());
+    let mut temp = child(dir.last(), &tmp_name, Some(false), false)?;
+    if let Err(mut e) = write(&mut temp, &rec).and_then(|_| publish(&temp, dir.last(), &json_name))
+    {
+        if let Err(cleanup) = crate::storage::platform::remove(&temp) {
+            e.message.push_str(&format!("，临时租约清理失败 {cleanup}"));
+        }
+        return Err(e);
+    }
+    Ok(LeaseInfo {
+        lease_id: rec.lease_id,
+        workspace_id: rec.workspace_id,
+        holder: rec.holder,
+        purpose: rec.purpose,
+        pid: rec.pid,
+        acquired_at_ms: rec.acquired_at_ms,
+        active: true,
+        lock_backed: false,
+    })
+}
+
+pub fn release_lease_by_id(workspace_id: &str, lease_id: &str) -> Result<LeaseReleaseResult> {
+    name(workspace_id)?;
+    name(lease_id)?;
+    let dir_path = lease_dir_for_workspace(workspace_id)?;
+    let dir = match Chain::plain(&dir_path) {
+        Ok(c) => c,
+        Err(e) if is_not_found(&e) => {
+            return Ok(LeaseReleaseResult {
+                workspace_id: workspace_id.to_owned(),
+                lease_id: lease_id.to_owned(),
+                released: false,
+            });
+        }
+        Err(e) => return Err(e),
+    };
+    let json_name = lease_json_name(lease_id)?;
+    if let Ok(f) = child(dir.last(), &json_name, None, true)
+        && !is_link(&f)?
+        && let Ok(rec) = serde_json::from_reader::<_, LeaseRecord>(f)
+        && rec.lock_backed
+        && probe_lease_active(dir.last(), &rec)?
+    {
+        return Err(Error::new(
+            "WORKSPACE_IN_USE",
+            "lock",
+            format!(
+                "租约 {lease_id} 正由进程 PID {}（{}）持有系统文件锁，请由持锁方释放或等待其退出",
+                rec.pid, rec.holder
+            ),
+        ));
+    }
+    let released = remove_lease_files(&dir_path, lease_id)?;
+    cleanup_stale_leases(workspace_id);
+    Ok(LeaseReleaseResult {
+        workspace_id: workspace_id.to_owned(),
+        lease_id: lease_id.to_owned(),
+        released,
+    })
+}
+
+pub fn release_lease(opts: &LeaseReleaseOptions) -> Result<LeaseReleaseResult> {
+    let ws = resolve_target_for_lease(&opts.repo, &opts.target, opts.all)?;
+    release_lease_by_id(&ws.workspace_id, &opts.lease_id)
+}
+
+pub fn list_leases(opts: &LeaseListOptions) -> Result<LeaseList> {
+    let ws = resolve_target_for_lease(&opts.repo, &opts.target, opts.all)?;
+    let leases = inspect_leases(&ws.workspace_id)?;
+    Ok(LeaseList {
+        workspace_id: ws.workspace_id,
+        leases,
+    })
 }
 
 pub(super) fn record_file_name(workspace_id: &str) -> Result<String> {
@@ -698,6 +1298,357 @@ pub(super) fn check_activity_locks(
     Ok(())
 }
 
+fn probe_cargo_locks_in_target_dir_once(
+    dir_handle: &File,
+    dir_path: &Path,
+    depth: usize,
+) -> Result<bool> {
+    let lock_path = dir_path.join(".cargo-lock");
+    if !probe_cargo_lock_once(dir_handle, &lock_path)? {
+        return Ok(true);
+    }
+    if depth >= 2 {
+        return Ok(false);
+    }
+    let cancel = CancelToken::default();
+    let children = names(dir_handle, &cancel)?;
+    for entry in children {
+        if entry.eq_ignore_ascii_case(".git")
+            || entry.eq_ignore_ascii_case("node_modules")
+            || entry.eq_ignore_ascii_case("deps")
+            || entry.eq_ignore_ascii_case("build")
+            || entry.eq_ignore_ascii_case("incremental")
+            || entry.eq_ignore_ascii_case(".fingerprint")
+            || entry.eq_ignore_ascii_case("examples")
+        {
+            continue;
+        }
+        let sub = match child(dir_handle, &entry, None, false) {
+            Ok(f) => f,
+            Err(_) => continue,
+        };
+        if is_link(&sub).unwrap_or(true) || !sub.metadata().map(|m| m.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        if probe_cargo_locks_in_target_dir_once(&sub, &dir_path.join(&entry), depth + 1)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn has_active_build_lock_once(ws_path: &Path, cache_dirs: &[String]) -> Result<bool> {
+    let mut seen: HashSet<String> = HashSet::new();
+    for rel in cache_dirs.iter().map(String::as_str).chain(["target"]) {
+        let norm = normalize_rel_path(rel);
+        if norm.is_empty() || norm == "." {
+            continue;
+        }
+        if relative(&norm).is_err() {
+            continue;
+        }
+        let key = norm.to_ascii_lowercase();
+        if !seen.insert(key) {
+            continue;
+        }
+        let dir_path = ws_path.join(&norm);
+        let dir_chain = match Chain::open(&dir_path) {
+            Ok(c) => c,
+            Err(e) if is_not_found(&e) => continue,
+            Err(e) => return Err(e.at(&dir_path)),
+        };
+        if !dir_chain.last().metadata()?.is_dir() {
+            continue;
+        }
+        if probe_cargo_locks_in_target_dir_once(dir_chain.last(), &dir_path, 0)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub(super) fn normalize_rel_path(rel: &str) -> String {
+    rel.replace('\\', "/").trim_matches('/').to_owned()
+}
+
+fn is_managed_cache_entry(entry: &str, managed_cache_paths: &[String]) -> bool {
+    let norm = normalize_rel_path(entry).to_ascii_lowercase();
+    if norm.is_empty() {
+        return false;
+    }
+    managed_cache_paths.iter().any(|m| {
+        let base = normalize_rel_path(m).to_ascii_lowercase();
+        !base.is_empty() && (norm == base || norm.starts_with(&format!("{base}/")))
+    })
+}
+
+fn is_tool_temp_path(entry: &str) -> bool {
+    let norm = normalize_rel_path(entry);
+    !norm.is_empty() && norm.split('/').any(is_operation_temp_name)
+}
+
+#[derive(Clone, Debug, Default)]
+struct ClassifiedStatus {
+    tracked_modified: Vec<String>,
+    untracked: Vec<String>,
+    unknown_ignored: Vec<String>,
+}
+
+fn classify_worktree_status(
+    raw: WorktreeStatus,
+    managed_cache_paths: &[String],
+) -> ClassifiedStatus {
+    let untracked = raw
+        .untracked
+        .into_iter()
+        .filter(|p| !is_tool_temp_path(p))
+        .collect();
+    let unknown_ignored = raw
+        .ignored
+        .into_iter()
+        .filter(|p| !is_managed_cache_entry(p, managed_cache_paths) && !is_tool_temp_path(p))
+        .collect();
+    ClassifiedStatus {
+        tracked_modified: raw.tracked_modified,
+        untracked,
+        unknown_ignored,
+    }
+}
+
+fn format_sample(items: &[String], limit: usize) -> String {
+    let shown: Vec<&str> = items.iter().take(limit).map(String::as_str).collect();
+    if items.len() > limit {
+        format!("{} 等共 {} 项", shown.join("、"), items.len())
+    } else {
+        shown.join("、")
+    }
+}
+
+fn format_leases_summary(leases: &[LeaseInfo]) -> String {
+    leases
+        .iter()
+        .take(3)
+        .map(|l| {
+            format!(
+                "{}[holder={}, purpose={}, pid={}]",
+                l.lease_id, l.holder, l.purpose, l.pid
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn scan_managed_cache_for_sensitive(
+    dir: &File,
+    rel_prefix: &str,
+    cancel: &CancelToken,
+) -> Result<()> {
+    for entry in names(dir, cancel)? {
+        cancel.check()?;
+        let sub_rel = format!("{rel_prefix}/{entry}");
+        profiles::check_sensitive(Path::new(&sub_rel)).map_err(|_| {
+            Error::new(
+                "UNKNOWN_IGNORED_FILES",
+                "preflight",
+                format!(
+                    "已登记受管缓存目录内检测到敏感或疑似用户文件（{sub_rel}），拒绝自动清理；请移走文件或确认后使用 --force"
+                ),
+            )
+            .at(&sub_rel)
+        })?;
+        let item = match child(dir, &entry, None, false) {
+            Ok(f) => f,
+            Err(e) if is_not_found(&e) => continue,
+            Err(e) => return Err(e),
+        };
+        if is_link(&item)? {
+            continue;
+        }
+        if item.metadata()?.is_dir() {
+            scan_managed_cache_for_sensitive(&item, &sub_rel, cancel)?;
+        }
+    }
+    Ok(())
+}
+
+fn open_relative_child(root: &File, rel: &str, for_delete: bool) -> Result<Option<File>> {
+    let norm = normalize_rel_path(rel);
+    relative(&norm)?;
+    let parts: Vec<&str> = norm.split('/').collect();
+    let mut cur: Option<File> = None;
+    for (idx, part) in parts.iter().enumerate() {
+        let parent_ref = cur.as_ref().unwrap_or(root);
+        let is_last = idx + 1 == parts.len();
+        let next = if is_last && for_delete {
+            reopen_owned(parent_ref, part)
+        } else {
+            child(parent_ref, part, None, false)
+        };
+        let next = match next {
+            Ok(f) => f,
+            Err(e) if is_not_found(&e) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        reject_link(&next)?;
+        cur = Some(next);
+    }
+    Ok(cur)
+}
+
+fn verify_managed_caches_safe(
+    ws_root: &File,
+    rec: &WorkspaceRecord,
+    cancel: &CancelToken,
+) -> Result<()> {
+    for raw_rel in &rec.managed_cache_paths {
+        cancel.check()?;
+        let norm = normalize_rel_path(raw_rel);
+        if norm.is_empty() {
+            continue;
+        }
+        relative(&norm)?;
+        let Some(handle) = open_relative_child(ws_root, &norm, false)? else {
+            continue;
+        };
+        let key = norm.to_ascii_lowercase();
+        if let Some(expected_id) = rec.managed_cache_ids.get(&key)
+            && id(&handle)? != *expected_id
+        {
+            return Err(unsafe_path(&format!(
+                "已登记受管缓存路径 {norm} 的对象身份与创建记录不符，拒绝在非 --force 模式下自动清理；请人工核实或使用 --force"
+            ))
+            .at(rec.path.join(&norm)));
+        }
+        if handle.metadata()?.is_dir() {
+            scan_managed_cache_for_sensitive(&handle, &norm, cancel)?;
+        }
+    }
+    Ok(())
+}
+
+fn dir_only_empty_or_engine_temps(dir: &File, cancel: &CancelToken) -> Result<bool> {
+    reject_link(dir)?;
+    for entry in names(dir, cancel)? {
+        cancel.check()?;
+        if is_operation_temp_name(&entry) {
+            continue;
+        }
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+fn clean_engine_temps_in_dir(dir: &File, cancel: &CancelToken) -> Result<()> {
+    for entry in names(dir, cancel)? {
+        cancel.check()?;
+        if !is_operation_temp_name(&entry) {
+            continue;
+        }
+        let item = match reopen_owned(dir, &entry) {
+            Ok(f) => f,
+            Err(e) if is_not_found(&e) => continue,
+            Err(e) => return Err(e),
+        };
+        reject_link(&item)?;
+        let item_id = id(&item)?;
+        if item.metadata()?.is_dir() {
+            clear_dir_verified(&item, &item_id, None, cancel)?;
+        }
+        crate::storage::platform::remove(&item)?;
+    }
+    Ok(())
+}
+
+fn clean_managed_caches_and_temps(
+    ws_root: &File,
+    rec: &WorkspaceRecord,
+    cancel: &CancelToken,
+) -> Result<bool> {
+    let mut cleaned_any = false;
+    verify_managed_caches_safe(ws_root, rec, cancel)?;
+    let mut temp_parents: HashSet<String> = HashSet::new();
+
+    for raw_rel in &rec.managed_cache_paths {
+        cancel.check()?;
+        let norm = normalize_rel_path(raw_rel);
+        if norm.is_empty() {
+            continue;
+        }
+        relative(&norm)?;
+        if let Some((parent_rel, _)) = norm.rsplit_once('/') {
+            temp_parents.insert(parent_rel.to_owned());
+        }
+        // 使用独立只读句柄检测构建锁，避免与后续 clear_dir_verified 共享同一目录句柄导致枚举游标停在 EOF。
+        if let Some(probe_handle) = open_relative_child(ws_root, &norm, false)?
+            && probe_handle.metadata()?.is_dir()
+        {
+            check_cargo_locks_in_target_dir(&probe_handle, &rec.path.join(&norm), 0, cancel)?;
+        }
+        let Some(handle) = open_relative_child(ws_root, &norm, true)? else {
+            continue;
+        };
+        let key = norm.to_ascii_lowercase();
+        let actual_id = id(&handle)?;
+        if let Some(expected_id) = rec.managed_cache_ids.get(&key)
+            && actual_id != *expected_id
+        {
+            return Err(unsafe_path(&format!(
+                "已登记受管缓存路径 {norm} 的对象身份在清理前发生变化，已停止自动清理"
+            ))
+            .at(rec.path.join(&norm)));
+        }
+        if handle.metadata()?.is_dir() {
+            clear_dir_verified(&handle, &actual_id, None, cancel)?;
+        }
+        crate::storage::platform::remove(&handle)?;
+        cleaned_any = true;
+    }
+
+    // 清理工作空间根目录和缓存父目录下由引擎生成的 .yugfs-* 临时残留
+    clean_engine_temps_in_dir(ws_root, cancel)?;
+    for parent_rel in temp_parents {
+        cancel.check()?;
+        if let Some(parent_handle) = open_relative_child(ws_root, &parent_rel, false)?
+            && parent_handle.metadata()?.is_dir()
+        {
+            clean_engine_temps_in_dir(&parent_handle, cancel)?;
+        }
+    }
+    Ok(cleaned_any)
+}
+
+fn verify_worktree_unregistered(
+    main: &Path,
+    path: &Path,
+    expected_id: Option<&Id>,
+) -> Result<bool> {
+    let entries = git::list_worktrees(main)?;
+    Ok(match_worktree(&entries, path, expected_id).is_none())
+}
+
+fn unsaved_commit_error(stage: &'static str, info: &WorkspaceInfo) -> Error {
+    let path_str = info.path.display();
+    let msg = match (info.head_preservation, info.actual_head.as_deref()) {
+        (HeadPreservation::UnsavedDetached, Some(oid)) => {
+            let short = &oid[..oid.len().min(12)];
+            format!(
+                "工作空间处于 detached HEAD 且当前提交 {short} 未被任何分支、标签或远程引用保存，直接删除可能导致提交丢失。请先创建分支保存：git -C \"{path_str}\" switch -c <新分支名>（或 git branch <新分支名> {oid}），或确认放弃后使用 --force"
+            )
+        }
+        (HeadPreservation::UnsavedDetached, None) => {
+            format!(
+                "工作空间处于 detached HEAD 且提交未被任何持久引用保存，直接删除可能导致提交丢失。请先执行 git -C \"{path_str}\" switch -c <新分支名> 保存提交，或确认放弃后使用 --force"
+            )
+        }
+        _ => {
+            format!(
+                "无法确认工作空间当前 HEAD 提交是否已被持久 Git 引用保存，拒绝在非 --force 模式下删除。请先运行 git -C \"{path_str}\" status 与 git -C \"{path_str}\" log -1 核实，或确认后使用 --force"
+            )
+        }
+    };
+    Error::new("UNSAVED_COMMITS", stage, msg).at(&info.path)
+}
+
 fn read_record(records_dir: &File, filename: &str) -> Result<WorkspaceRecord> {
     let f = child(records_dir, filename, None, true)?;
     reject_link(&f)?;
@@ -772,6 +1723,7 @@ fn inspect_record(
         warnings.push(w);
     }
 
+    let mut lock_check_failed = false;
     let active = if lock_held {
         false
     } else {
@@ -779,9 +1731,20 @@ fn inspect_record(
             Ok(Some(_guard)) => false,
             Ok(None) => true,
             Err(e) => {
+                lock_check_failed = true;
                 warnings.push(format!("无法检测工作空间锁状态：{}", e.message));
                 true
             }
+        }
+    };
+
+    let mut lease_check_failed = false;
+    let active_leases: Vec<LeaseInfo> = match inspect_leases(&rec.workspace_id) {
+        Ok(list) => list.into_iter().filter(|l| l.active).collect(),
+        Err(e) => {
+            lease_check_failed = true;
+            warnings.push(format!("无法检查工作空间租约状态：{}", e.message));
+            vec![]
         }
     };
 
@@ -811,6 +1774,9 @@ fn inspect_record(
     let mut git_registered = false;
     let mut git_locked = false;
     let mut git_prunable = false;
+    let mut detached_head = false;
+    let mut detached_commit_saved = None;
+    let mut head_preservation = HeadPreservation::Unknown;
     let mut actual_head = None;
     let mut actual_branch = None;
 
@@ -826,17 +1792,55 @@ fn inspect_record(
                     git_registered = true;
                     git_locked = wt.locked;
                     git_prunable = wt.prunable;
+                    detached_head = wt.detached;
                     actual_head = wt.head.clone();
                     actual_branch = wt.branch.clone();
+                    if wt.branch.is_some() && !wt.detached {
+                        head_preservation = HeadPreservation::OnBranch;
+                    } else if wt.detached {
+                        if let Some(oid) = wt.head.as_deref() {
+                            match git::commit_saved_by_persistent_ref(main, oid) {
+                                Ok(true) => {
+                                    detached_commit_saved = Some(true);
+                                    head_preservation = HeadPreservation::SavedByRef;
+                                }
+                                Ok(false) => {
+                                    detached_commit_saved = Some(false);
+                                    head_preservation = HeadPreservation::UnsavedDetached;
+                                }
+                                Err(e) => {
+                                    warnings.push(format!(
+                                        "无法确认 detached HEAD 提交是否被持久引用保存：{}",
+                                        e.message
+                                    ));
+                                    head_preservation = HeadPreservation::Unknown;
+                                }
+                            }
+                        } else {
+                            head_preservation = HeadPreservation::Unknown;
+                        }
+                    }
                 }
             }
             Err(msg) => warnings.push(format!("读取 Git worktree 列表失败：{msg}")),
         }
     }
 
+    let mut tracked_modified_count = 0usize;
+    let mut untracked_count = 0usize;
+    let mut unknown_ignored_count = 0usize;
+    let mut unknown_ignored_sample = vec![];
+
     let dirty = if directory_exists && identity_matched && git_registered && !git_prunable {
-        match git::preflight_dirty(&rec.path) {
-            Ok(d) => Some(d),
+        match git::preflight_status(&rec.path) {
+            Ok(raw) => {
+                let classified = classify_worktree_status(raw, &rec.managed_cache_paths);
+                tracked_modified_count = classified.tracked_modified.len();
+                untracked_count = classified.untracked.len();
+                unknown_ignored_count = classified.unknown_ignored.len();
+                unknown_ignored_sample = classified.unknown_ignored.into_iter().take(5).collect();
+                Some(tracked_modified_count > 0 || untracked_count > 0)
+            }
             Err(e) => {
                 warnings.push(format!("无法检查工作树修改状态：{}", e.message));
                 None
@@ -844,6 +1848,18 @@ fn inspect_record(
         }
     } else {
         None
+    };
+
+    let active_build_detected = if directory_exists && identity_matched {
+        match has_active_build_lock_once(&rec.path, &rec.managed_cache_paths) {
+            Ok(b) => Some(b),
+            Err(e) => {
+                warnings.push(format!("无法检测构建活跃锁状态：{}", e.message));
+                None
+            }
+        }
+    } else {
+        Some(false)
     };
 
     let status = if active {
@@ -868,6 +1884,31 @@ fn inspect_record(
                 }
             }
         }
+    };
+
+    let usage_state = if lock_check_failed {
+        UsageState::Unknown
+    } else if active {
+        match rec.state {
+            Some(RecordState::Creating) => UsageState::Creating,
+            Some(RecordState::Removing) => UsageState::Removing,
+            _ => UsageState::Removing,
+        }
+    } else if active_build_detected == Some(true) {
+        UsageState::Building
+    } else if !active_leases.is_empty() {
+        UsageState::Leased
+    } else if rec.state == Some(RecordState::Removing) {
+        UsageState::Removing
+    } else if rec.state == Some(RecordState::Creating) {
+        UsageState::Creating
+    } else if lease_check_failed
+        || active_build_detected.is_none()
+        || status == WorkspaceStatus::IdentityMismatch
+    {
+        UsageState::Unknown
+    } else {
+        UsageState::Idle
     };
 
     let recoverable = matches!(
@@ -898,13 +1939,24 @@ fn inspect_record(
         baseline_id: rec.baseline_id.clone(),
         record_state: rec.state,
         status,
+        usage_state,
         active,
+        active_leases,
+        active_build_detected,
         directory_exists,
         identity_matched,
         git_registered,
         git_locked,
         git_prunable,
         dirty,
+        tracked_modified_count,
+        untracked_count,
+        unknown_ignored_count,
+        unknown_ignored_sample,
+        managed_cache_paths: rec.managed_cache_paths.clone(),
+        detached_head,
+        detached_commit_saved,
+        head_preservation,
         actual_head,
         actual_branch,
         directory_created: rec.directory_created || directory_exists,
@@ -1059,11 +2111,35 @@ pub fn remove(opts: &RemoveOptions) -> Result<RemoveResult> {
     )
 }
 
+#[cfg(test)]
+#[derive(Default)]
+struct RemoveTestHooks<'a> {
+    after_removing_persisted: Option<&'a dyn Fn(&Path)>,
+    before_git_worktree_remove: Option<&'a dyn Fn(&Path)>,
+}
+
 pub(super) fn remove_in_root(
     root: &Path,
     volume: &str,
     project_filter: Option<&str>,
     opts: &RemoveOptions,
+) -> Result<RemoveResult> {
+    remove_in_root_inner(
+        root,
+        volume,
+        project_filter,
+        opts,
+        #[cfg(test)]
+        &RemoveTestHooks::default(),
+    )
+}
+
+fn remove_in_root_inner(
+    root: &Path,
+    volume: &str,
+    project_filter: Option<&str>,
+    opts: &RemoveOptions,
+    #[cfg(test)] hooks: &RemoveTestHooks<'_>,
 ) -> Result<RemoveResult> {
     opts.cancel.check()?;
     let (loaded, errors) = load_all_records(root, volume, project_filter, &opts.cancel)?;
@@ -1094,6 +2170,35 @@ pub(super) fn remove_in_root(
     let all_raw = load_all_raw_records(root, volume, &opts.cancel)?;
     let target_dir_id = (info.directory_exists && info.identity_matched).then_some(&rec.id);
     check_nested_workspaces(&all_raw, &rec.workspace_id, &info.path, target_dir_id)?;
+
+    let mut warnings = info.warnings.clone();
+
+    // 活跃租约检查：非 --force 默认拒绝；--force 显式记录警告并继续。
+    let active_leases: Vec<LeaseInfo> = inspect_leases(&rec.workspace_id)?
+        .into_iter()
+        .filter(|l| l.active)
+        .collect();
+    if !active_leases.is_empty() {
+        let summary = format_leases_summary(&active_leases);
+        if !opts.force {
+            return Err(Error::new(
+                "WORKSPACE_IN_USE",
+                "preflight",
+                format!(
+                    "工作空间当前持有 {} 个活跃租约（{}），请等待持锁方释放后重试，或确认后使用 --force",
+                    active_leases.len(),
+                    summary
+                ),
+            )
+            .at(&info.path));
+        }
+        warnings.push(format!(
+            "检测到 {} 个活跃工作空间租约（{}），已按 --force 授权继续删除",
+            active_leases.len(),
+            summary
+        ));
+    }
+
     if info.directory_exists && info.identity_matched {
         if std::env::current_dir()
             .ok()
@@ -1107,29 +2212,109 @@ pub(super) fn remove_in_root(
             )
             .at(&info.path));
         }
-        if info.git_locked && !opts.force {
-            return Err(Error::new(
-                "WORKSPACE_LOCKED",
-                "preflight",
-                "工作树已锁定，请解锁或使用 --force",
-            )
-            .at(&info.path));
+
+        // 活跃构建锁检查（target 及所有已登记受管缓存目录）
+        match check_activity_locks(
+            &info.path,
+            &rec.managed_cache_paths,
+            &["cargo_profile_lock".into()],
+            &opts.cancel,
+        ) {
+            Ok(()) => {}
+            Err(e) if e.code == "CANCELLED" => return Err(e),
+            Err(e) if !opts.force => return Err(e),
+            Err(e) => warnings.push(format!(
+                "检测到活跃构建锁或构建目录占用（{}），已按 --force 授权继续删除",
+                e.message
+            )),
         }
-        if info.dirty == Some(true) && !opts.force {
-            return Err(Error::new(
-                "DIRTY_WORKSPACE",
-                "preflight",
-                "工作空间存在未提交修改，请先处理或使用 --force",
-            )
-            .at(&info.path));
-        }
-        if info.dirty.is_none() && info.git_registered && !info.git_prunable && !opts.force {
-            return Err(Error::new(
-                "DIRTY_WORKSPACE",
-                "preflight",
-                "无法确认工作空间是否干净，请核实后使用 --force",
-            )
-            .at(&info.path));
+
+        if !opts.force {
+            if info.git_locked {
+                return Err(Error::new(
+                    "WORKSPACE_LOCKED",
+                    "preflight",
+                    "工作树已锁定，请解锁或使用 --force",
+                )
+                .at(&info.path));
+            }
+            if !info.git_registered || info.git_prunable {
+                return Err(Error::new(
+                    "WORKSPACE_UNREGISTERED",
+                    "preflight",
+                    "工作空间未在 Git 正常登记或元数据已失效，无法安全核实未提交修改与提交保存状态；请人工检查目录内容后使用 --force",
+                )
+                .at(&info.path));
+            }
+            let dir_chain = same(&info.path, volume)?;
+            if id(dir_chain.last())? != rec.id {
+                return Err(unsafe_path("目标路径身份已变化，拒绝自动删除").at(&info.path));
+            }
+            let has_regular_git_file = match child(dir_chain.last(), ".git", None, false) {
+                Ok(f) => !is_link(&f)? && f.metadata()?.is_file(),
+                Err(e) if is_not_found(&e) => false,
+                Err(e) => return Err(e),
+            };
+            if !has_regular_git_file {
+                return Err(Error::new(
+                    "WORKSPACE_UNREGISTERED",
+                    "preflight",
+                    "工作空间 .git 元数据文件缺失或损坏，无法安全核实状态；请人工检查目录内容后使用 --force",
+                )
+                .at(&info.path));
+            }
+            let raw_status = git::preflight_status(&info.path).map_err(|e| {
+                Error::new(
+                    "DIRTY_WORKSPACE",
+                    "preflight",
+                    format!(
+                        "无法确认工作空间是否干净（{}），请核实后使用 --force",
+                        e.message
+                    ),
+                )
+                .at(&info.path)
+            })?;
+            let classified = classify_worktree_status(raw_status, &rec.managed_cache_paths);
+            if !classified.tracked_modified.is_empty() {
+                return Err(Error::new(
+                    "DIRTY_WORKSPACE",
+                    "preflight",
+                    format!(
+                        "工作空间存在未提交修改（{}），请先提交/清理或使用 --force",
+                        format_sample(&classified.tracked_modified, 5)
+                    ),
+                )
+                .at(&info.path));
+            }
+            if !classified.untracked.is_empty() {
+                return Err(Error::new(
+                    "DIRTY_WORKSPACE",
+                    "preflight",
+                    format!(
+                        "工作空间存在未跟踪文件（{}），请先移走/提交或使用 --force",
+                        format_sample(&classified.untracked, 5)
+                    ),
+                )
+                .at(&info.path));
+            }
+            if !classified.unknown_ignored.is_empty() {
+                return Err(Error::new(
+                    "UNKNOWN_IGNORED_FILES",
+                    "preflight",
+                    format!(
+                        "工作空间存在未登记为受管缓存的忽略文件（{}），可能包含 .env、私有配置或手工数据；请移走文件或确认后使用 --force",
+                        format_sample(&classified.unknown_ignored, 5)
+                    ),
+                )
+                .at(&info.path));
+            }
+            verify_managed_caches_safe(dir_chain.last(), &rec, &opts.cancel)?;
+            if matches!(
+                info.head_preservation,
+                HeadPreservation::UnsavedDetached | HeadPreservation::Unknown
+            ) {
+                return Err(unsaved_commit_error("preflight", &info));
+            }
         }
     }
 
@@ -1167,7 +2352,7 @@ pub(super) fn remove_in_root(
 
     if opts.dry_run {
         return Ok(RemoveResult {
-            warnings: info.warnings.clone(),
+            warnings,
             workspace: info,
             dry_run: true,
             directory_removed: false,
@@ -1182,16 +2367,34 @@ pub(super) fn remove_in_root(
     rec.updated_at_ms = Some(now_ms());
     save_record(records_chain.last(), &rec, true)?;
 
-    let mut warnings = info.warnings.clone();
-    let (directory_removed, git_unregistered) = purge_workspace_artifacts(
+    #[cfg(test)]
+    if let Some(hook) = hooks.after_removing_persisted {
+        hook(&rec.path);
+    }
+
+    let purge_result = purge_workspace_artifacts(
         &rec,
         &info,
         volume,
-        opts.force || info.git_locked,
+        opts.force,
+        false,
         &opts.cancel,
         &mut warnings,
-    )?;
+        #[cfg(test)]
+        hooks,
+    );
+    let (directory_removed, git_unregistered) = match purge_result {
+        Ok(pair) => pair,
+        Err(e) => {
+            rec.last_error = Some(RecordError::from(&e));
+            rec.updated_at_ms = Some(now_ms());
+            let _ = save_record(records_chain.last(), &rec, true);
+            return Err(e);
+        }
+    };
+
     let record_removed = delete_record_file(records_chain.last(), &rec.workspace_id)?;
+    cleanup_stale_leases(&rec.workspace_id);
     cleanup_empty_project_dir(root, info.project.as_deref(), volume);
 
     let mut branch_deleted = None;
@@ -1229,14 +2432,18 @@ pub(super) fn remove_in_root(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn purge_workspace_artifacts(
     rec: &WorkspaceRecord,
     info: &WorkspaceInfo,
     volume: &str,
-    force_locked: bool,
+    force: bool,
+    allow_empty_unregistered_cleanup: bool,
     cancel: &CancelToken,
     warnings: &mut Vec<String>,
+    #[cfg(test)] hooks: &RemoveTestHooks<'_>,
 ) -> Result<(bool, bool)> {
+    cancel.check()?;
     let mut directory_removed = false;
     let mut git_unregistered = false;
 
@@ -1257,13 +2464,136 @@ fn purge_workspace_artifacts(
                 Err(e) if is_not_found(&e) => false,
                 Err(e) => return Err(e),
             };
-            if has_regular_git_file {
+
+            if !force {
+                if !has_regular_git_file {
+                    return Err(Error::new(
+                        "WORKSPACE_UNREGISTERED",
+                        "remove",
+                        "工作空间 .git 元数据文件缺失或已损坏，拒绝在非 --force 模式下删除目录",
+                    )
+                    .at(&rec.path));
+                }
+                // 非 --force 安全删除：严禁清空整个目录，仅清理明确登记归属的受管缓存与引擎临时对象。
+                clean_managed_caches_and_temps(&dir_handle, rec, cancel)?;
+                drop(dir_handle);
+                cancel.check()?;
+
+                // 清理完缓存后、调用 Git 删除前再核查一次状态，收紧忽略文件与未跟踪文件的 TOCTOU 窗口。
+                let post_status = git::preflight_status(&rec.path)?;
+                let classified = classify_worktree_status(post_status, &rec.managed_cache_paths);
+                if !classified.tracked_modified.is_empty() {
+                    return Err(Error::new(
+                        "DIRTY_WORKSPACE",
+                        "remove",
+                        format!(
+                            "预检后检测到工作空间产生未提交修改（{}），已中止安全删除并保留数据",
+                            format_sample(&classified.tracked_modified, 5)
+                        ),
+                    )
+                    .at(&rec.path));
+                }
+                if !classified.untracked.is_empty() {
+                    return Err(Error::new(
+                        "DIRTY_WORKSPACE",
+                        "remove",
+                        format!(
+                            "预检后检测到工作空间新增未跟踪文件（{}），已中止安全删除并保留数据",
+                            format_sample(&classified.untracked, 5)
+                        ),
+                    )
+                    .at(&rec.path));
+                }
+                if !classified.unknown_ignored.is_empty() {
+                    return Err(Error::new(
+                        "UNKNOWN_IGNORED_FILES",
+                        "remove",
+                        format!(
+                            "预检后检测到未知忽略文件（{}），已中止安全删除并保留数据",
+                            format_sample(&classified.unknown_ignored, 5)
+                        ),
+                    )
+                    .at(&rec.path));
+                }
+
+                #[cfg(test)]
+                if let Some(hook) = hooks.before_git_worktree_remove {
+                    hook(&rec.path);
+                }
+
+                cancel.check()?;
+                // 保留 Git 原生非 --force 保护，严禁失败后自动降级为暴力删除目录。
+                git::worktree_remove(main, &rec.path, WorktreeRemoveMode::Safe).map_err(|e| {
+                    Error::new(
+                        "GIT_ERROR",
+                        "remove",
+                        format!(
+                            "Git 安全移除工作树被拒绝（已保留目录与全部数据，未降级强制删除）：{}",
+                            e.message
+                        ),
+                    )
+                    .at(&rec.path)
+                })?;
+
+                if !verify_worktree_unregistered(main, &rec.path, Some(&rec.id))? {
+                    return Err(Error::new(
+                        "GIT_ERROR",
+                        "remove",
+                        "git worktree remove 返回成功，但复查 git worktree list 仍存在该工作树登记；未自动执行全局 prune，请手工核实",
+                    )
+                    .at(&rec.path));
+                }
+                git_unregistered = true;
+
+                match Chain::open(&rec.path) {
+                    Err(e) if is_not_found(&e) => directory_removed = true,
+                    Ok(rem) => {
+                        if id(rem.last())? == rec.id && names(rem.last(), cancel)?.is_empty() {
+                            drop(rem);
+                            let h = reopen_owned(parent_chain.last(), leaf_name)?;
+                            reject_link(&h)?;
+                            if id(&h)? == rec.id {
+                                crate::storage::platform::remove(&h)?;
+                                directory_removed = true;
+                            }
+                        } else {
+                            return Err(Error::new(
+                                "IO_ERROR",
+                                "remove",
+                                "Git 已注销工作树，但目录仍非空且存在残留文件，已保守停止删除",
+                            )
+                            .at(&rec.path));
+                        }
+                    }
+                    Err(e) => return Err(e),
+                }
+            } else if has_regular_git_file {
+                // 用户显式授权 --force：先按父句柄安全清空内容（避免外部 Junction 逃逸并处理只读文件），再调用 Git 精确注销。
                 clear_dir_verified(&dir_handle, &rec.id, Some(".git"), cancel)?;
                 drop(dir_handle);
 
-                match git::worktree_remove(main, &rec.path, force_locked) {
+                let mode = if info.git_locked {
+                    WorktreeRemoveMode::ForceLocked
+                } else {
+                    WorktreeRemoveMode::Force
+                };
+                match git::worktree_remove(main, &rec.path, mode) {
                     Ok(()) => {
-                        git_unregistered = true;
+                        match verify_worktree_unregistered(main, &rec.path, Some(&rec.id)) {
+                            Ok(true) => git_unregistered = true,
+                            Ok(false) => {
+                                warnings.push(
+                                    "git worktree remove 返回成功，但复查 git worktree list 仍存在该工作树登记；为保护同仓其他工作树未自动执行全局 prune，请先运行 yugfs workspace prune-git --dry-run 检查"
+                                        .into(),
+                                );
+                            }
+                            Err(e) => {
+                                warnings.push(format!(
+                                    "无法复查 Git worktree 注销状态（{}），未确认注销成功",
+                                    e.message
+                                ));
+                            }
+                        }
                         match Chain::open(&rec.path) {
                             Err(e) if is_not_found(&e) => directory_removed = true,
                             Ok(_) => {
@@ -1285,7 +2615,7 @@ fn purge_workspace_artifacts(
                     }
                     Err(e) => {
                         warnings.push(format!(
-                            "Git 精确注销工作树失败，已改用安全句柄清理并修剪登记：{}",
+                            "Git 精确注销工作树失败，已改用安全句柄清理目录；为保护同仓其他工作树，未自动执行 git worktree prune --expire now，请先运行 yugfs workspace prune-git --dry-run 核对受影响项后再显式清理：{}",
                             e.message
                         ));
                         match remove_tree_verified(parent_chain.last(), leaf_name, &rec.id, cancel)
@@ -1294,54 +2624,56 @@ fn purge_workspace_artifacts(
                             Err(rm_err) if is_not_found(&rm_err) => directory_removed = true,
                             Err(rm_err) => return Err(rm_err),
                         }
-                        if git::worktree_prune(main).is_ok() {
-                            git_unregistered = true;
-                        } else {
-                            warnings.push(
-                                "未能自动修剪 Git 悬空 worktree 登记，请手工检查 git worktree list"
-                                    .into(),
-                            );
-                        }
                     }
                 }
             } else {
                 drop(dir_handle);
                 remove_tree_verified(parent_chain.last(), leaf_name, &rec.id, cancel)?;
                 directory_removed = true;
-                if git::worktree_prune(main).is_ok() {
-                    git_unregistered = true;
-                }
-            }
-        } else {
-            remove_tree_verified(parent_chain.last(), leaf_name, &rec.id, cancel)?;
-            directory_removed = true;
-            if info.git_registered
-                && let Some(main) = info.main_repo.as_deref()
-                && git::worktree_prune(main).is_ok()
-            {
-                git_unregistered = true;
-            }
-        }
-    } else if info.git_registered
-        && let Some(main) = info.main_repo.as_deref()
-    {
-        if info.git_locked && force_locked {
-            if git::worktree_remove(main, &rec.path, true).is_ok()
-                || git::worktree_prune(main).is_ok()
-            {
-                git_unregistered = true;
-            } else {
                 warnings.push(
-                    "未能自动清理已锁定的 Git 悬空 worktree 登记，请手工检查 git worktree list"
+                    "工作空间 .git 文件缺失或损坏，已清理目录但未自动执行仓库级 git worktree prune；请先运行 yugfs workspace prune-git --dry-run 核对后再显式清理"
                         .into(),
                 );
             }
-        } else if git::worktree_prune(main).is_ok() {
-            git_unregistered = true;
         } else {
-            warnings
-                .push("未能自动清理 Git 悬空 worktree 登记，请手工检查 git worktree list".into());
+            if !force {
+                if !allow_empty_unregistered_cleanup {
+                    return Err(Error::new(
+                        "WORKSPACE_UNREGISTERED",
+                        "remove",
+                        "工作空间未在 Git 正常登记，拒绝在非 --force 模式下直接删除目录",
+                    )
+                    .at(&rec.path));
+                }
+                let dir_handle = reopen_owned(parent_chain.last(), leaf_name)?;
+                reject_link(&dir_handle)?;
+                if id(&dir_handle)? != rec.id {
+                    return Err(unsafe_path("工作空间目录身份已改变，停止删除").at(&rec.path));
+                }
+                if !dir_only_empty_or_engine_temps(&dir_handle, cancel)? {
+                    return Err(Error::new(
+                        "WORKSPACE_UNREGISTERED",
+                        "recover",
+                        "未完成检出的目录中包含非引擎临时文件，拒绝在非 --force 模式下清理",
+                    )
+                    .at(&rec.path));
+                }
+                drop(dir_handle);
+            }
+            remove_tree_verified(parent_chain.last(), leaf_name, &rec.id, cancel)?;
+            directory_removed = true;
+            if info.git_registered {
+                warnings.push(
+                    "工作空间目录已清理，但无法通过 Git 单工作树接口注销；为保护同仓其他工作树未自动执行全局 git worktree prune，请先运行 yugfs workspace prune-git --dry-run 检查"
+                        .into(),
+                );
+            }
         }
+    } else if info.git_registered {
+        warnings.push(
+            "工作空间目录已不存在，无法通过 Git 单工作树接口注销；为保护同仓其他工作树（含外部工具或离线路径工作树），已禁止自动执行 git worktree prune --expire now。请先运行 yugfs workspace prune-git --dry-run 核对受影响工作树后再按需执行 yugfs workspace prune-git --yes"
+                .into(),
+        );
     }
 
     Ok((directory_removed, git_unregistered))
@@ -1624,38 +2956,226 @@ pub(super) fn recover_in_root(
             });
             continue;
         }
-        if fresh.dirty == Some(true) && !opts.force {
-            if opts.target.is_some() {
-                return Err(Error::new(
-                    "DIRTY_WORKSPACE",
+        let mut item_warnings = fresh.warnings.clone();
+        let mut allow_empty_unregistered = false;
+
+        if fresh.directory_exists && fresh.identity_matched {
+            if std::env::current_dir()
+                .ok()
+                .and_then(|cwd| local(&cwd).ok())
+                .is_some_and(|cwd| overlaps(&cwd, &fresh.path))
+            {
+                let err = Error::new(
+                    "FILE_IN_USE",
                     "recover",
-                    "中断工作空间中存在未提交修改，请先核实或使用 --force",
+                    "当前工作目录位于目标工作空间内，请先切换到其他目录后再恢复清理",
                 )
-                .at(&fresh.path));
+                .at(&fresh.path);
+                if opts.target.is_some() {
+                    return Err(err);
+                }
+                report.skipped += 1;
+                report.items.push(RecoverItem {
+                    workspace_id: fresh.workspace_id,
+                    name: fresh.name,
+                    path: fresh.path,
+                    status: fresh.status,
+                    action: "skipped",
+                    directory_removed: false,
+                    git_unregistered: false,
+                    branch_deleted: None,
+                    record_removed: false,
+                    reason: Some(err.message),
+                    warnings: item_warnings,
+                    error: None,
+                });
+                continue;
             }
-            report.skipped += 1;
-            report.items.push(RecoverItem {
-                workspace_id: fresh.workspace_id,
-                name: fresh.name,
-                path: fresh.path,
-                status: fresh.status,
-                action: "skipped",
-                directory_removed: false,
-                git_unregistered: false,
-                branch_deleted: None,
-                record_removed: false,
-                reason: Some("工作空间存在未提交修改，已跳过（如需强制清理请加 --force）".into()),
-                warnings: fresh.warnings,
-                error: None,
-            });
-            continue;
+
+            let active_leases: Vec<LeaseInfo> = inspect_leases(&fresh.workspace_id)?
+                .into_iter()
+                .filter(|l| l.active)
+                .collect();
+            if !active_leases.is_empty() {
+                let summary = format_leases_summary(&active_leases);
+                if !opts.force {
+                    let err = Error::new(
+                        "WORKSPACE_IN_USE",
+                        "recover",
+                        format!(
+                            "工作空间当前持有 {} 个活跃租约（{}），已拒绝自动恢复清理（如需强制清理请加 --force）",
+                            active_leases.len(),
+                            summary
+                        ),
+                    )
+                    .at(&fresh.path);
+                    if opts.target.is_some() {
+                        return Err(err);
+                    }
+                    report.skipped += 1;
+                    report.items.push(RecoverItem {
+                        workspace_id: fresh.workspace_id,
+                        name: fresh.name,
+                        path: fresh.path,
+                        status: fresh.status,
+                        action: "skipped",
+                        directory_removed: false,
+                        git_unregistered: false,
+                        branch_deleted: None,
+                        record_removed: false,
+                        reason: Some(err.message),
+                        warnings: item_warnings,
+                        error: None,
+                    });
+                    continue;
+                }
+                item_warnings.push(format!(
+                    "检测到 {} 个活跃租约（{}），已按 --force 授权继续恢复清理",
+                    active_leases.len(),
+                    summary
+                ));
+            }
+
+            match check_activity_locks(
+                &fresh.path,
+                &item.raw.managed_cache_paths,
+                &["cargo_profile_lock".into()],
+                &opts.cancel,
+            ) {
+                Ok(()) => {}
+                Err(e) if e.code == "CANCELLED" => return Err(e),
+                Err(e) if !opts.force => {
+                    if opts.target.is_some() {
+                        return Err(e.stage("recover"));
+                    }
+                    report.skipped += 1;
+                    report.items.push(RecoverItem {
+                        workspace_id: fresh.workspace_id,
+                        name: fresh.name,
+                        path: fresh.path,
+                        status: fresh.status,
+                        action: "skipped",
+                        directory_removed: false,
+                        git_unregistered: false,
+                        branch_deleted: None,
+                        record_removed: false,
+                        reason: Some(e.message),
+                        warnings: item_warnings,
+                        error: None,
+                    });
+                    continue;
+                }
+                Err(e) => item_warnings.push(format!(
+                    "检测到活跃构建锁（{}），已按 --force 授权继续恢复清理",
+                    e.message
+                )),
+            }
+
+            if !opts.force {
+                let mut block_err: Option<Error> = None;
+                if fresh.git_locked {
+                    block_err = Some(
+                        Error::new(
+                            "WORKSPACE_LOCKED",
+                            "recover",
+                            "中断工作空间已锁定，请解锁或使用 --force",
+                        )
+                        .at(&fresh.path),
+                    );
+                } else if !fresh.git_registered || fresh.git_prunable {
+                    let is_pre_checkout_empty = !item.raw.workspace_created
+                        && same(&fresh.path, volume)
+                            .ok()
+                            .and_then(|c| {
+                                dir_only_empty_or_engine_temps(c.last(), &opts.cancel).ok()
+                            })
+                            .unwrap_or(false);
+                    if is_pre_checkout_empty {
+                        allow_empty_unregistered = true;
+                    } else {
+                        block_err = Some(
+                            Error::new(
+                                "WORKSPACE_UNREGISTERED",
+                                "recover",
+                                "中断工作空间未在 Git 正常登记且目录可能包含用户文件，已拒绝自动清理（如需强制清理请加 --force）",
+                            )
+                            .at(&fresh.path),
+                        );
+                    }
+                } else if fresh.dirty == Some(true) {
+                    block_err = Some(
+                        Error::new(
+                            "DIRTY_WORKSPACE",
+                            "recover",
+                            "中断工作空间中存在未提交修改或未跟踪文件，请先核实或使用 --force",
+                        )
+                        .at(&fresh.path),
+                    );
+                } else if fresh.dirty.is_none() {
+                    block_err = Some(
+                        Error::new(
+                            "DIRTY_WORKSPACE",
+                            "recover",
+                            "无法确认中断工作空间是否干净，已拒绝自动清理（如需强制清理请加 --force）",
+                        )
+                        .at(&fresh.path),
+                    );
+                } else if fresh.unknown_ignored_count > 0 {
+                    block_err = Some(
+                        Error::new(
+                            "UNKNOWN_IGNORED_FILES",
+                            "recover",
+                            format!(
+                                "中断工作空间包含未知忽略文件（{}），已拒绝自动清理；请移走文件或使用 --force",
+                                format_sample(&fresh.unknown_ignored_sample, 5)
+                            ),
+                        )
+                        .at(&fresh.path),
+                    );
+                } else if matches!(
+                    fresh.head_preservation,
+                    HeadPreservation::UnsavedDetached | HeadPreservation::Unknown
+                ) {
+                    block_err = Some(unsaved_commit_error("recover", &fresh));
+                } else if let Ok(dir_chain) = same(&fresh.path, volume)
+                    && let Err(e) =
+                        verify_managed_caches_safe(dir_chain.last(), &item.raw, &opts.cancel)
+                {
+                    block_err = Some(e.stage("recover"));
+                }
+
+                if let Some(err) = block_err {
+                    if opts.target.is_some() {
+                        return Err(err);
+                    }
+                    report.skipped += 1;
+                    report.items.push(RecoverItem {
+                        workspace_id: fresh.workspace_id,
+                        name: fresh.name,
+                        path: fresh.path,
+                        status: fresh.status,
+                        action: "skipped",
+                        directory_removed: false,
+                        git_unregistered: false,
+                        branch_deleted: None,
+                        record_removed: false,
+                        reason: Some(err.message),
+                        warnings: item_warnings,
+                        error: None,
+                    });
+                    continue;
+                }
+            }
         }
 
-        let mut item_warnings = fresh.warnings.clone();
         let candidate_branch = plan_recover_branch(&item.raw, &fresh, &mut item_warnings);
 
         if opts.dry_run {
             report.recovered += 1;
+            let planned_git_unreg = fresh.directory_exists
+                && fresh.identity_matched
+                && fresh.git_registered
+                && !fresh.git_prunable;
             report.items.push(RecoverItem {
                 workspace_id: fresh.workspace_id,
                 name: fresh.name,
@@ -1663,11 +3183,11 @@ pub(super) fn recover_in_root(
                 status: fresh.status,
                 action: "plan",
                 directory_removed: fresh.directory_exists && fresh.identity_matched,
-                git_unregistered: fresh.git_registered,
+                git_unregistered: planned_git_unreg,
                 branch_deleted: candidate_branch,
                 record_removed: true,
                 reason: Some(if fresh.status == WorkspaceStatus::Missing {
-                    "清理悬空记录与失效 Git 登记".into()
+                    "清理悬空 YuG 记录（不自动执行全局 git worktree prune）".into()
                 } else {
                     "清理中断或失败的工作空间残留".into()
                 }),
@@ -1690,9 +3210,12 @@ pub(super) fn recover_in_root(
                 &updating,
                 &fresh,
                 volume,
-                true,
+                opts.force,
+                allow_empty_unregistered,
                 &opts.cancel,
                 &mut item_warnings,
+                #[cfg(test)]
+                &RemoveTestHooks::default(),
             )?;
             let mut deleted_branch = None;
             if let Some(branch) = &candidate_branch
@@ -1706,6 +3229,7 @@ pub(super) fn recover_in_root(
                 }
             }
             let rec_removed = delete_record_file(rec_dir, &updating.workspace_id)?;
+            cleanup_stale_leases(&updating.workspace_id);
             cleanup_empty_project_dir(root, fresh.project.as_deref(), volume);
             Ok((dir_removed, git_unreg, deleted_branch, rec_removed))
         })();
@@ -2023,6 +3547,84 @@ fn plan_recover_branch(
     Some(branch.to_owned())
 }
 
+/// 预览仓库级 `git worktree prune --dry-run --verbose --expire now` 会影响的工作树，绝不执行清理。
+pub fn git_worktree_prune_preview(repo: &Path) -> Result<PruneGitReport> {
+    git_worktree_prune(&PruneGitOptions {
+        repo: repo.to_path_buf(),
+        dry_run: true,
+        yes: false,
+    })
+}
+
+/// 显式授权的仓库级 `git worktree prune` 能力。
+/// 必须指定 `dry_run = true` 或 `yes = true`，绝不静默执行。
+pub fn git_worktree_prune(opts: &PruneGitOptions) -> Result<PruneGitReport> {
+    if !opts.dry_run && !opts.yes {
+        return Err(invalid(
+            "执行仓库级 git worktree prune 可能影响同仓其他工具或离线路径上的工作树；请先使用 --dry-run 预览，确认后传 --yes 显式执行",
+        ));
+    }
+    let repo_ref = RepoRef::load(&opts.repo)?;
+    let managed_records = resolve_scope(&repo_ref.main, true)
+        .ok()
+        .and_then(|s| {
+            s.management.and_then(|m| {
+                load_all_raw_records(&m.root, &s.volume, &CancelToken::default()).ok()
+            })
+        })
+        .unwrap_or_default();
+
+    let entries = git::list_worktrees(&repo_ref.main)?;
+    let mut candidates = vec![];
+    let mut has_external = false;
+    for e in entries {
+        if !e.prunable {
+            continue;
+        }
+        let managed = managed_records.iter().any(|r| path_eq(&r.path, &e.path));
+        if !managed {
+            has_external = true;
+        }
+        candidates.push(PrunableWorktree {
+            path: e.path,
+            locked: e.locked,
+            lock_reason: e.lock_reason,
+            prune_reason: e.prune_reason,
+            managed_by_yugfs: managed,
+        });
+    }
+
+    let mut warnings = vec![];
+    if has_external {
+        warnings.push(
+            "预览列表中包含非 YuGFS 登记的外部工作树（可能是其他工具创建或位于离线/未挂载路径的工作树），请务必核对后再执行清理"
+                .into(),
+        );
+    }
+
+    if opts.dry_run {
+        let git_output = git::worktree_prune_preview(&repo_ref.main)?;
+        return Ok(PruneGitReport {
+            repo: repo_ref.main,
+            dry_run: true,
+            pruned: false,
+            candidates,
+            git_output,
+            warnings,
+        });
+    }
+
+    let git_output = git::worktree_prune(&repo_ref.main)?;
+    Ok(PruneGitReport {
+        repo: repo_ref.main,
+        dry_run: false,
+        pruned: true,
+        candidates,
+        git_output,
+        warnings,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2139,6 +3741,8 @@ mod tests {
                 created_at_ms: Some(now_ms()),
                 updated_at_ms: Some(now_ms()),
                 last_error: None,
+                managed_cache_paths: vec![],
+                managed_cache_ids: BTreeMap::new(),
             };
             let pin = Chain::open(&self.records).unwrap();
             save_record(pin.last(), &rec, false).unwrap();
@@ -2611,6 +4215,8 @@ mod tests {
             created_at_ms: Some(now_ms()),
             updated_at_ms: Some(now_ms()),
             last_error: None,
+            managed_cache_paths: vec![],
+            managed_cache_ids: BTreeMap::new(),
         };
         let rec_pin = Chain::open(&fx.records).unwrap();
         save_record(rec_pin.last(), &inner_rec, false).unwrap();
@@ -3176,5 +4782,1073 @@ mod tests {
         });
         check_activity_locks(&src, &["custom-cache".into()], &acts, &cancel).unwrap();
         releaser.join().unwrap();
+    }
+
+    fn uid(prefix: &str) -> String {
+        format!("{prefix}-{}", operation_id())
+    }
+
+    #[test]
+    fn safe_remove_clean_modified_untracked_and_unknown_ignored_protection() {
+        let fx = Fixture::new();
+        // 配置 .gitignore：含受管缓存 target/ 以及用户忽略文件 .env、.env.local、private-data/
+        fs::write(
+            fx.repo.join(".gitignore"),
+            "target/\n.env\n.env.local\nprivate-data/\n",
+        )
+        .unwrap();
+        test_git(&fx.repo, &["add", ".gitignore"]);
+        test_git(&fx.repo, &["commit", "-qm", "add gitignore"]);
+        let head = test_git(&fx.repo, &["rev-parse", "HEAD"]);
+        let mut fx = fx;
+        fx.head = head;
+
+        let sibling = fx.add_worktree(
+            &uid("sib"),
+            "sib",
+            Some("keep/sib"),
+            Some(RecordState::Ready),
+        );
+        fs::write(sibling.path.join("sib.txt"), "sibling-intact").unwrap();
+
+        // 1) 干净工作空间（分支上）正常非 force 删除
+        let clean_id = uid("clean");
+        let clean = fx.add_worktree(
+            &clean_id,
+            "clean",
+            Some("feat/clean"),
+            Some(RecordState::Ready),
+        );
+        let clean_info =
+            info_in_root(&fx.root, &fx.volume, Some(&fx.project_key), &clean_id).unwrap();
+        assert_eq!(clean_info.usage_state, UsageState::Idle);
+        assert_eq!(clean_info.head_preservation, HeadPreservation::OnBranch);
+        assert_eq!(clean_info.dirty, Some(false));
+        assert_eq!(clean_info.unknown_ignored_count, 0);
+
+        let rm_clean = remove_in_root(
+            &fx.root,
+            &fx.volume,
+            Some(&fx.project_key),
+            &RemoveOptions {
+                repo: fx.repo.clone(),
+                target: clean_id.clone(),
+                all: false,
+                force: false,
+                delete_branch: false,
+                dry_run: false,
+                cancel: CancelToken::default(),
+            },
+        )
+        .unwrap();
+        assert!(rm_clean.directory_removed);
+        assert!(rm_clean.git_unregistered);
+        assert!(rm_clean.record_removed);
+        assert!(!clean.path.exists());
+        assert!(
+            !git::list_worktrees(&fx.repo)
+                .unwrap()
+                .iter()
+                .any(|w| path_eq(&w.path, &clean.path))
+        );
+
+        // 2) 含已跟踪未提交修改默认拒绝删除
+        let mod_id = uid("mod");
+        let mod_ws = fx.add_worktree(&mod_id, "mod", Some("feat/mod"), Some(RecordState::Ready));
+        fs::write(mod_ws.path.join("README.md"), "modified-by-user\n").unwrap();
+        let mod_info = info_in_root(&fx.root, &fx.volume, Some(&fx.project_key), &mod_id).unwrap();
+        assert_eq!(mod_info.dirty, Some(true));
+        assert_eq!(mod_info.tracked_modified_count, 1);
+        let mod_err = remove_in_root(
+            &fx.root,
+            &fx.volume,
+            Some(&fx.project_key),
+            &RemoveOptions {
+                repo: fx.repo.clone(),
+                target: mod_id.clone(),
+                all: false,
+                force: false,
+                delete_branch: false,
+                dry_run: false,
+                cancel: CancelToken::default(),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(mod_err.code, "DIRTY_WORKSPACE");
+        assert_eq!(
+            fs::read_to_string(mod_ws.path.join("README.md")).unwrap(),
+            "modified-by-user\n"
+        );
+
+        // 3) 含未跟踪文件（含类似前缀的用户目录 .yugfs-backup）默认拒绝删除
+        let unt_id = uid("unt");
+        let unt_ws = fx.add_worktree(&unt_id, "unt", Some("feat/unt"), Some(RecordState::Ready));
+        fs::write(unt_ws.path.join("draft.txt"), "user-draft").unwrap();
+        fs::create_dir_all(unt_ws.path.join(".yugfs-backup")).unwrap();
+        fs::write(unt_ws.path.join(".yugfs-backup/notes.txt"), "keep").unwrap();
+        let unt_info = info_in_root(&fx.root, &fx.volume, Some(&fx.project_key), &unt_id).unwrap();
+        assert_eq!(unt_info.dirty, Some(true));
+        assert_eq!(unt_info.untracked_count, 2);
+        let unt_err = remove_in_root(
+            &fx.root,
+            &fx.volume,
+            Some(&fx.project_key),
+            &RemoveOptions {
+                repo: fx.repo.clone(),
+                target: unt_id.clone(),
+                all: false,
+                force: false,
+                delete_branch: false,
+                dry_run: false,
+                cancel: CancelToken::default(),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(unt_err.code, "DIRTY_WORKSPACE");
+        assert_eq!(
+            fs::read_to_string(unt_ws.path.join("draft.txt")).unwrap(),
+            "user-draft"
+        );
+        assert_eq!(
+            fs::read_to_string(unt_ws.path.join(".yugfs-backup/notes.txt")).unwrap(),
+            "keep"
+        );
+
+        // 4) 未知 ignored 文件（.env / private-data/）拒绝删除；已登记受管缓存 target/ 与引擎临时对象可安全清理
+        let ign_id = uid("ign");
+        let mut ign_ws =
+            fx.add_worktree(&ign_id, "ign", Some("feat/ign"), Some(RecordState::Ready));
+        let target_dir = ign_ws.path.join("target");
+        fs::create_dir_all(target_dir.join("debug")).unwrap();
+        fs::write(target_dir.join("debug/cache.bin"), b"build-cache").unwrap();
+        let target_id = id(Chain::open(&target_dir).unwrap().last()).unwrap();
+        ign_ws.managed_cache_paths = vec!["target".into()];
+        ign_ws.managed_cache_ids.insert("target".into(), target_id);
+        let rec_pin = Chain::open(&fx.records).unwrap();
+        save_record(rec_pin.last(), &ign_ws, true).unwrap();
+
+        fs::write(ign_ws.path.join(".env"), "API_KEY=secret\n").unwrap();
+        fs::create_dir_all(ign_ws.path.join("private-data")).unwrap();
+        fs::write(ign_ws.path.join("private-data/local.json"), "{}").unwrap();
+
+        let ign_info = info_in_root(&fx.root, &fx.volume, Some(&fx.project_key), &ign_id).unwrap();
+        assert_eq!(ign_info.dirty, Some(false));
+        assert_eq!(ign_info.unknown_ignored_count, 2);
+        assert!(ign_info.unknown_ignored_sample.iter().any(|s| s == ".env"));
+
+        let ign_err = remove_in_root(
+            &fx.root,
+            &fx.volume,
+            Some(&fx.project_key),
+            &RemoveOptions {
+                repo: fx.repo.clone(),
+                target: ign_id.clone(),
+                all: false,
+                force: false,
+                delete_branch: false,
+                dry_run: false,
+                cancel: CancelToken::default(),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(ign_err.code, "UNKNOWN_IGNORED_FILES");
+        assert!(ign_err.message.contains(".env"));
+        assert!(ign_err.message.contains("--force"));
+        // 拒绝后，未知忽略文件与受管缓存均完好保留
+        assert_eq!(
+            fs::read_to_string(ign_ws.path.join(".env")).unwrap(),
+            "API_KEY=secret\n"
+        );
+        assert!(target_dir.join("debug/cache.bin").exists());
+
+        // 4b) 已登记受管缓存内放入敏感文件 target/.env 时同样必须拒绝自动清理
+        fs::remove_file(ign_ws.path.join(".env")).unwrap();
+        fs::remove_dir_all(ign_ws.path.join("private-data")).unwrap();
+        fs::write(target_dir.join(".env"), "SECRET_IN_TARGET=1").unwrap();
+        let sens_err = remove_in_root(
+            &fx.root,
+            &fx.volume,
+            Some(&fx.project_key),
+            &RemoveOptions {
+                repo: fx.repo.clone(),
+                target: ign_id.clone(),
+                all: false,
+                force: false,
+                delete_branch: false,
+                dry_run: false,
+                cancel: CancelToken::default(),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(sens_err.code, "UNKNOWN_IGNORED_FILES");
+        assert!(target_dir.join(".env").exists());
+        fs::remove_file(target_dir.join(".env")).unwrap();
+
+        // 4c) 移走敏感文件，保留已登记受管缓存 target/ 和引擎临时对象 .yugfs-* -> 非 force 删除安全清理并成功
+        let engine_tmp = ign_ws.path.join(".yugfs-1a2b-18f43a2edfa0ccc4-1");
+        fs::create_dir_all(&engine_tmp).unwrap();
+        fs::write(engine_tmp.join("part.tmp"), b"tmp").unwrap();
+
+        let ok_rm = remove_in_root(
+            &fx.root,
+            &fx.volume,
+            Some(&fx.project_key),
+            &RemoveOptions {
+                repo: fx.repo.clone(),
+                target: ign_id.clone(),
+                all: false,
+                force: false,
+                delete_branch: false,
+                dry_run: false,
+                cancel: CancelToken::default(),
+            },
+        )
+        .unwrap();
+        assert!(ok_rm.directory_removed);
+        assert!(ok_rm.git_unregistered);
+        assert!(!ign_ws.path.exists());
+
+        // 4d) 未登记为受管缓存的 target/（标准模式创建后手工产生）一律按未知忽略文件保护
+        let unreg_cache_id = uid("unreg-cache");
+        let unreg_cache = fx.add_worktree(
+            &unreg_cache_id,
+            "unregc",
+            Some("feat/unregc"),
+            Some(RecordState::Ready),
+        );
+        fs::create_dir_all(unreg_cache.path.join("target")).unwrap();
+        fs::write(unreg_cache.path.join("target/manual.dat"), b"user-data").unwrap();
+        let unreg_cache_err = remove_in_root(
+            &fx.root,
+            &fx.volume,
+            Some(&fx.project_key),
+            &RemoveOptions {
+                repo: fx.repo.clone(),
+                target: unreg_cache_id,
+                all: false,
+                force: false,
+                delete_branch: false,
+                dry_run: false,
+                cancel: CancelToken::default(),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(unreg_cache_err.code, "UNKNOWN_IGNORED_FILES");
+        assert!(unreg_cache.path.join("target/manual.dat").exists());
+
+        // 验证主仓与其他工作空间完好
+        assert_eq!(
+            fs::read_to_string(fx.repo.join("README.md")).unwrap(),
+            "hello\n"
+        );
+        assert_eq!(
+            fs::read_to_string(sibling.path.join("sib.txt")).unwrap(),
+            "sibling-intact"
+        );
+    }
+
+    #[test]
+    fn detached_head_unsaved_blocked_and_saved_by_branch_tag_or_remote_allowed() {
+        let fx = Fixture::new();
+
+        // 1) 未被任何持久引用保存的 detached HEAD 提交 -> 默认拒绝，错误信息给建分支建议，--force 允许放弃
+        let unsaved_id = uid("det-unsaved");
+        let unsaved = fx.add_worktree(&unsaved_id, "det-unsaved", None, Some(RecordState::Ready));
+        fs::write(unsaved.path.join("work.txt"), "new-commit\n").unwrap();
+        test_git(&unsaved.path, &["add", "work.txt"]);
+        test_git(&unsaved.path, &["commit", "-qm", "unsaved detached commit"]);
+        let unsaved_oid = test_git(&unsaved.path, &["rev-parse", "HEAD"]);
+
+        let info = info_in_root(&fx.root, &fx.volume, Some(&fx.project_key), &unsaved_id).unwrap();
+        assert!(info.detached_head);
+        assert_eq!(info.detached_commit_saved, Some(false));
+        assert_eq!(info.head_preservation, HeadPreservation::UnsavedDetached);
+        assert_eq!(info.actual_head.as_deref(), Some(unsaved_oid.as_str()));
+
+        let err = remove_in_root(
+            &fx.root,
+            &fx.volume,
+            Some(&fx.project_key),
+            &RemoveOptions {
+                repo: fx.repo.clone(),
+                target: unsaved_id.clone(),
+                all: false,
+                force: false,
+                delete_branch: false,
+                dry_run: false,
+                cancel: CancelToken::default(),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "UNSAVED_COMMITS");
+        assert!(err.message.contains("switch -c"));
+        assert!(err.message.contains("git branch"));
+        assert!(unsaved.path.exists());
+
+        // 显式 --force 放弃后成功移除
+        let forced = remove_in_root(
+            &fx.root,
+            &fx.volume,
+            Some(&fx.project_key),
+            &RemoveOptions {
+                repo: fx.repo.clone(),
+                target: unsaved_id,
+                all: false,
+                force: true,
+                delete_branch: false,
+                dry_run: false,
+                cancel: CancelToken::default(),
+            },
+        )
+        .unwrap();
+        assert!(forced.directory_removed);
+        assert!(forced.git_unregistered);
+        assert!(!unsaved.path.exists());
+
+        // 2) 已被分支保存的 detached HEAD（默认停在 main 所在提交）允许正常非 force 删除
+        let by_branch_id = uid("det-branch");
+        let by_branch =
+            fx.add_worktree(&by_branch_id, "det-branch", None, Some(RecordState::Ready));
+        let bb_info =
+            info_in_root(&fx.root, &fx.volume, Some(&fx.project_key), &by_branch_id).unwrap();
+        assert!(bb_info.detached_head);
+        assert_eq!(bb_info.detached_commit_saved, Some(true));
+        assert_eq!(bb_info.head_preservation, HeadPreservation::SavedByRef);
+        let bb_rm = remove_in_root(
+            &fx.root,
+            &fx.volume,
+            Some(&fx.project_key),
+            &RemoveOptions {
+                repo: fx.repo.clone(),
+                target: by_branch_id,
+                all: false,
+                force: false,
+                delete_branch: false,
+                dry_run: false,
+                cancel: CancelToken::default(),
+            },
+        )
+        .unwrap();
+        assert!(bb_rm.directory_removed && bb_rm.git_unregistered);
+        assert!(!by_branch.path.exists());
+
+        // 3) 已被附注标签保存的 detached HEAD 提交允许正常非 force 删除
+        let by_tag_id = uid("det-tag");
+        let by_tag = fx.add_worktree(&by_tag_id, "det-tag", None, Some(RecordState::Ready));
+        fs::write(by_tag.path.join("tagged.txt"), "saved-by-tag\n").unwrap();
+        test_git(&by_tag.path, &["add", "tagged.txt"]);
+        test_git(&by_tag.path, &["commit", "-qm", "commit for tag"]);
+        test_git(
+            &by_tag.path,
+            &["tag", "-a", "v1.0-saved", "-m", "annotated tag"],
+        );
+        let tag_info =
+            info_in_root(&fx.root, &fx.volume, Some(&fx.project_key), &by_tag_id).unwrap();
+        assert!(tag_info.detached_head);
+        assert_eq!(tag_info.detached_commit_saved, Some(true));
+        assert_eq!(tag_info.head_preservation, HeadPreservation::SavedByRef);
+        let tag_rm = remove_in_root(
+            &fx.root,
+            &fx.volume,
+            Some(&fx.project_key),
+            &RemoveOptions {
+                repo: fx.repo.clone(),
+                target: by_tag_id,
+                all: false,
+                force: false,
+                delete_branch: false,
+                dry_run: false,
+                cancel: CancelToken::default(),
+            },
+        )
+        .unwrap();
+        assert!(tag_rm.directory_removed && tag_rm.git_unregistered);
+
+        // 4) 已被远程引用 refs/remotes/origin/saved 保存的 detached HEAD 提交允许正常非 force 删除
+        let by_rem_id = uid("det-rem");
+        let by_rem = fx.add_worktree(&by_rem_id, "det-rem", None, Some(RecordState::Ready));
+        fs::write(by_rem.path.join("remote.txt"), "saved-by-remote\n").unwrap();
+        test_git(&by_rem.path, &["add", "remote.txt"]);
+        test_git(&by_rem.path, &["commit", "-qm", "commit for remote ref"]);
+        let rem_oid = test_git(&by_rem.path, &["rev-parse", "HEAD"]);
+        test_git(
+            &fx.repo,
+            &["update-ref", "refs/remotes/origin/saved", &rem_oid],
+        );
+        let rem_info =
+            info_in_root(&fx.root, &fx.volume, Some(&fx.project_key), &by_rem_id).unwrap();
+        assert_eq!(rem_info.head_preservation, HeadPreservation::SavedByRef);
+        let rem_rm = remove_in_root(
+            &fx.root,
+            &fx.volume,
+            Some(&fx.project_key),
+            &RemoveOptions {
+                repo: fx.repo.clone(),
+                target: by_rem_id,
+                all: false,
+                force: false,
+                delete_branch: false,
+                dry_run: false,
+                cancel: CancelToken::default(),
+            },
+        )
+        .unwrap();
+        assert!(rem_rm.directory_removed && rem_rm.git_unregistered);
+    }
+
+    #[test]
+    fn broken_or_missing_git_registration_conservatively_protected() {
+        let fx = Fixture::new();
+
+        // 1) .git 文件损坏（删除 .git）-> 默认拒绝删除并保留用户文件
+        let broken_id = uid("broken-git");
+        let broken = fx.add_worktree(
+            &broken_id,
+            "broken",
+            Some("feat/broken"),
+            Some(RecordState::Ready),
+        );
+        fs::write(broken.path.join("precious.txt"), "do-not-lose").unwrap();
+        fs::remove_file(broken.path.join(".git")).unwrap();
+
+        let err = remove_in_root(
+            &fx.root,
+            &fx.volume,
+            Some(&fx.project_key),
+            &RemoveOptions {
+                repo: fx.repo.clone(),
+                target: broken_id.clone(),
+                all: false,
+                force: false,
+                delete_branch: false,
+                dry_run: false,
+                cancel: CancelToken::default(),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "WORKSPACE_UNREGISTERED");
+        assert_eq!(
+            fs::read_to_string(broken.path.join("precious.txt")).unwrap(),
+            "do-not-lose"
+        );
+
+        // 2) Git 登记丢失（目录存在但未在 Git worktrees 中）-> 默认拒绝 remove 和 recover
+        let unreg_id = uid("unreg-dir");
+        let project_dir = fx.root.join("workspaces").join(&fx.project_key);
+        fs::create_dir_all(&project_dir).unwrap();
+        let unreg_dir = project_dir.join(format!("unreg-{unreg_id}"));
+        fs::create_dir_all(&unreg_dir).unwrap();
+        fs::write(unreg_dir.join("user.txt"), "keep-me").unwrap();
+        let unreg_rec = WorkspaceRecord {
+            version: 1,
+            workspace_id: unreg_id.clone(),
+            name: Some("unreg".into()),
+            path: unreg_dir.clone(),
+            id: id(Chain::open(&unreg_dir).unwrap().last()).unwrap(),
+            project: Some(fx.project_key.clone()),
+            repo: fx.repo.clone(),
+            main_repo: Some(fx.repo.clone()),
+            commit: fx.head.clone(),
+            branch: None,
+            branch_created: false,
+            requested_mode: Some(Mode::Standard),
+            actual_mode: Some(Mode::Standard),
+            baseline_id: None,
+            state: Some(RecordState::Failed),
+            directory_created: true,
+            workspace_created: false,
+            source_ready: false,
+            cache_complete: false,
+            created_at_ms: Some(now_ms()),
+            updated_at_ms: Some(now_ms()),
+            last_error: None,
+            managed_cache_paths: vec![],
+            managed_cache_ids: BTreeMap::new(),
+        };
+        let rec_pin = Chain::open(&fx.records).unwrap();
+        save_record(rec_pin.last(), &unreg_rec, false).unwrap();
+
+        let rec_err = recover_in_root(
+            &fx.root,
+            &fx.volume,
+            Some(&fx.project_key),
+            None,
+            &RecoverOptions {
+                repo: fx.repo.clone(),
+                target: Some(unreg_id.clone()),
+                all: false,
+                force: false,
+                dry_run: false,
+                cancel: CancelToken::default(),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(rec_err.code, "WORKSPACE_UNREGISTERED");
+        assert_eq!(
+            fs::read_to_string(unreg_dir.join("user.txt")).unwrap(),
+            "keep-me"
+        );
+
+        // 移除用户文件后，真正空的预检出失败目录可被 recover 安全清理
+        fs::remove_file(unreg_dir.join("user.txt")).unwrap();
+        let rec_ok = recover_in_root(
+            &fx.root,
+            &fx.volume,
+            Some(&fx.project_key),
+            None,
+            &RecoverOptions {
+                repo: fx.repo.clone(),
+                target: Some(unreg_id),
+                all: false,
+                force: false,
+                dry_run: false,
+                cancel: CancelToken::default(),
+            },
+        )
+        .unwrap();
+        assert_eq!(rec_ok.recovered, 1);
+        assert!(!unreg_dir.exists());
+    }
+
+    #[test]
+    fn active_build_lock_and_workspace_lease_block_remove_and_report_usage_state() {
+        let fx = Fixture::new();
+        fs::write(fx.repo.join(".gitignore"), "target/\n").unwrap();
+        test_git(&fx.repo, &["add", ".gitignore"]);
+        test_git(&fx.repo, &["commit", "-qm", "ignore target"]);
+        let mut fx = fx;
+        fx.head = test_git(&fx.repo, &["rev-parse", "HEAD"]);
+
+        let ws_id = uid("usage");
+        let mut ws = fx.add_worktree(
+            &ws_id,
+            "usage",
+            Some("feat/usage"),
+            Some(RecordState::Ready),
+        );
+        let target_dir = ws.path.join("target/debug");
+        fs::create_dir_all(&target_dir).unwrap();
+        fs::write(target_dir.join(".cargo-lock"), b"").unwrap();
+        ws.managed_cache_paths = vec!["target".into()];
+        let rec_pin = Chain::open(&fx.records).unwrap();
+        save_record(rec_pin.last(), &ws, true).unwrap();
+
+        // 1) 活跃构建锁（.cargo-lock）-> usage_state == Building，默认拒绝删除
+        {
+            let target_chain = Chain::open(&target_dir).unwrap();
+            let cargo_lock = open_lock_file(target_chain.last(), ".cargo-lock", true).unwrap();
+            assert!(try_lock_file(&cargo_lock, true).unwrap());
+
+            let building_info =
+                info_in_root(&fx.root, &fx.volume, Some(&fx.project_key), &ws_id).unwrap();
+            assert_eq!(building_info.usage_state, UsageState::Building);
+            assert_eq!(building_info.active_build_detected, Some(true));
+
+            let build_err = remove_in_root(
+                &fx.root,
+                &fx.volume,
+                Some(&fx.project_key),
+                &RemoveOptions {
+                    repo: fx.repo.clone(),
+                    target: ws_id.clone(),
+                    all: false,
+                    force: false,
+                    delete_branch: false,
+                    dry_run: false,
+                    cancel: CancelToken::default(),
+                },
+            )
+            .unwrap_err();
+            assert_eq!(build_err.code, "FILE_IN_USE");
+        }
+
+        // 2) 活跃 WorkspaceLease（LockFileEx）-> usage_state == Leased，默认拒绝删除
+        let lease = acquire_lease_by_id(&ws_id, "yug-loop", "agent-session").unwrap();
+        assert_eq!(lease.info().holder, "yug-loop");
+        assert_eq!(lease.info().purpose, "agent-session");
+        assert_eq!(lease.info().pid, std::process::id());
+        assert!(lease.info().active);
+
+        let leased_info =
+            info_in_root(&fx.root, &fx.volume, Some(&fx.project_key), &ws_id).unwrap();
+        assert_eq!(leased_info.usage_state, UsageState::Leased);
+        assert_eq!(leased_info.active_leases.len(), 1);
+        assert_eq!(leased_info.active_leases[0].lease_id, lease.info().lease_id);
+
+        let lease_err = remove_in_root(
+            &fx.root,
+            &fx.volume,
+            Some(&fx.project_key),
+            &RemoveOptions {
+                repo: fx.repo.clone(),
+                target: ws_id.clone(),
+                all: false,
+                force: false,
+                delete_branch: false,
+                dry_run: false,
+                cancel: CancelToken::default(),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(lease_err.code, "WORKSPACE_IN_USE");
+        assert!(lease_err.message.contains("yug-loop"));
+
+        // 外部调用 release_lease_by_id 不能强拆活跃的 LockFileEx 租约
+        let rel_denied = release_lease_by_id(&ws_id, &lease.info().lease_id).unwrap_err();
+        assert_eq!(rel_denied.code, "WORKSPACE_IN_USE");
+
+        // 释放租约后恢复 Idle，且可安全非 force 删除
+        lease.release().unwrap();
+        assert!(inspect_leases(&ws_id).unwrap().is_empty());
+        let idle_info = info_in_root(&fx.root, &fx.volume, Some(&fx.project_key), &ws_id).unwrap();
+        assert_eq!(idle_info.usage_state, UsageState::Idle);
+        assert!(idle_info.active_leases.is_empty());
+
+        // 3) 模拟持锁进程崩溃遗留的失效 lock-backed 租约 JSON -> 探测为 inactive，不阻塞删除
+        let (lease_dir, dir_chain) = ensure_lease_dir(&ws_id).unwrap();
+        let stale_rec = LeaseRecord {
+            lease_id: "lease-crashed-1".into(),
+            workspace_id: ws_id.clone(),
+            holder: "crashed-agent".into(),
+            purpose: "aborted".into(),
+            pid: 999_999,
+            acquired_at_ms: now_ms(),
+            lock_backed: true,
+        };
+        let mut f = child(dir_chain.last(), "lease-crashed-1.json", Some(false), false).unwrap();
+        write(&mut f, &stale_rec).unwrap();
+        drop(f);
+        let inspected = inspect_leases(&ws_id).unwrap();
+        assert_eq!(inspected.len(), 1);
+        assert!(!inspected[0].active);
+        let _ = lease_dir;
+
+        let ok = remove_in_root(
+            &fx.root,
+            &fx.volume,
+            Some(&fx.project_key),
+            &RemoveOptions {
+                repo: fx.repo.clone(),
+                target: ws_id.clone(),
+                all: false,
+                force: false,
+                delete_branch: false,
+                dry_run: false,
+                cancel: CancelToken::default(),
+            },
+        )
+        .unwrap();
+        assert!(ok.directory_removed && ok.git_unregistered && ok.record_removed);
+        assert!(!ws.path.exists());
+    }
+
+    #[test]
+    fn toctou_modification_after_preflight_intercepted_by_safe_remove() {
+        let fx = Fixture::new();
+        fs::write(fx.repo.join(".gitignore"), ".env\n").unwrap();
+        test_git(&fx.repo, &["add", ".gitignore"]);
+        test_git(&fx.repo, &["commit", "-qm", "ignore env"]);
+        let mut fx = fx;
+        fx.head = test_git(&fx.repo, &["rev-parse", "HEAD"]);
+
+        // 1) 预检通过后、紧挨 git worktree remove 前修改已跟踪文件 -> 非 force git worktree remove 拦截，绝不降级删除
+        let t1_id = uid("toctou-mod");
+        let t1 = fx.add_worktree(&t1_id, "t1", Some("feat/t1"), Some(RecordState::Ready));
+        let mod_hook = |ws_path: &Path| {
+            fs::write(ws_path.join("README.md"), "late-edit\n").unwrap();
+        };
+        let err1 = remove_in_root_inner(
+            &fx.root,
+            &fx.volume,
+            Some(&fx.project_key),
+            &RemoveOptions {
+                repo: fx.repo.clone(),
+                target: t1_id.clone(),
+                all: false,
+                force: false,
+                delete_branch: false,
+                dry_run: false,
+                cancel: CancelToken::default(),
+            },
+            &RemoveTestHooks {
+                after_removing_persisted: None,
+                before_git_worktree_remove: Some(&mod_hook),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err1.code, "GIT_ERROR");
+        assert!(t1.path.exists());
+        assert_eq!(
+            fs::read_to_string(t1.path.join("README.md")).unwrap(),
+            "late-edit\n"
+        );
+
+        // 2) 预检通过后、紧挨 git worktree remove 前新增未跟踪文件 -> Git 非 force 拦截，保留文件
+        let t2_id = uid("toctou-unt");
+        let t2 = fx.add_worktree(&t2_id, "t2", Some("feat/t2"), Some(RecordState::Ready));
+        let unt_hook = |ws_path: &Path| {
+            fs::write(ws_path.join("late-new.txt"), "precious-new").unwrap();
+        };
+        let err2 = remove_in_root_inner(
+            &fx.root,
+            &fx.volume,
+            Some(&fx.project_key),
+            &RemoveOptions {
+                repo: fx.repo.clone(),
+                target: t2_id,
+                all: false,
+                force: false,
+                delete_branch: false,
+                dry_run: false,
+                cancel: CancelToken::default(),
+            },
+            &RemoveTestHooks {
+                after_removing_persisted: None,
+                before_git_worktree_remove: Some(&unt_hook),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err2.code, "GIT_ERROR");
+        assert_eq!(
+            fs::read_to_string(t2.path.join("late-new.txt")).unwrap(),
+            "precious-new"
+        );
+
+        // 3) 预检通过后写入未知 ignored 文件 .env -> 二次状态复查拦截，保留 .env 与目录
+        let t3_id = uid("toctou-ign");
+        let t3 = fx.add_worktree(&t3_id, "t3", Some("feat/t3"), Some(RecordState::Ready));
+        let env_hook = |ws_path: &Path| {
+            fs::write(ws_path.join(".env"), "SECRET=late").unwrap();
+        };
+        let err3 = remove_in_root_inner(
+            &fx.root,
+            &fx.volume,
+            Some(&fx.project_key),
+            &RemoveOptions {
+                repo: fx.repo.clone(),
+                target: t3_id,
+                all: false,
+                force: false,
+                delete_branch: false,
+                dry_run: false,
+                cancel: CancelToken::default(),
+            },
+            &RemoveTestHooks {
+                after_removing_persisted: Some(&env_hook),
+                before_git_worktree_remove: None,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err3.code, "UNKNOWN_IGNORED_FILES");
+        assert_eq!(
+            fs::read_to_string(t3.path.join(".env")).unwrap(),
+            "SECRET=late"
+        );
+    }
+
+    #[test]
+    fn cancel_during_remove_preserves_removing_state_for_recover() {
+        let fx = Fixture::new();
+        let ws_id = uid("cancel-rm");
+        let ws = fx.add_worktree(
+            &ws_id,
+            "cancel-rm",
+            Some("feat/cancel-rm"),
+            Some(RecordState::Ready),
+        );
+
+        let cancel = CancelToken::default();
+        let trigger = cancel.clone();
+        let cancel_hook = move |_: &Path| {
+            trigger.cancel();
+        };
+
+        let err = remove_in_root_inner(
+            &fx.root,
+            &fx.volume,
+            Some(&fx.project_key),
+            &RemoveOptions {
+                repo: fx.repo.clone(),
+                target: ws_id.clone(),
+                all: false,
+                force: false,
+                delete_branch: false,
+                dry_run: false,
+                cancel,
+            },
+            &RemoveTestHooks {
+                after_removing_persisted: Some(&cancel_hook),
+                before_git_worktree_remove: None,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "CANCELLED");
+        assert_eq!(err.exit_code(), 130);
+        assert!(ws.path.exists());
+
+        // 记录保持 Removing 状态可供 recover 检查与安全收尾
+        let info = info_in_root(&fx.root, &fx.volume, Some(&fx.project_key), &ws_id).unwrap();
+        assert_eq!(info.record_state, Some(RecordState::Removing));
+        assert_eq!(info.status, WorkspaceStatus::Incomplete);
+        assert_eq!(info.usage_state, UsageState::Removing);
+        assert!(info.recoverable);
+        assert_eq!(
+            info.last_error.as_ref().map(|e| e.code.as_str()),
+            Some("CANCELLED")
+        );
+
+        let recovered = recover_in_root(
+            &fx.root,
+            &fx.volume,
+            Some(&fx.project_key),
+            None,
+            &RecoverOptions {
+                repo: fx.repo.clone(),
+                target: Some(ws_id.clone()),
+                all: false,
+                force: false,
+                dry_run: false,
+                cancel: CancelToken::default(),
+            },
+        )
+        .unwrap();
+        assert_eq!(recovered.recovered, 1);
+        assert!(!ws.path.exists());
+        assert!(!fx.records.join(format!("{ws_id}.json")).exists());
+    }
+
+    #[test]
+    fn force_cannot_bypass_reparse_point_or_root_overlap_boundaries() {
+        let fx = Fixture::new();
+        let external = fx._temp.path().join("ext-target");
+        fs::create_dir_all(&external).unwrap();
+        fs::write(external.join("secret.txt"), "must-survive").unwrap();
+
+        // 把工作空间根目录替换成指向外部目录的 Junction -> 即使 --force 也必须硬拒绝
+        let ws_id = uid("junc-root");
+        let ws = fx.add_worktree(&ws_id, "junc-root", None, Some(RecordState::Ready));
+        test_git(
+            &fx.repo,
+            &["worktree", "remove", "--force", ws.path.to_str().unwrap()],
+        );
+        let mk = Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                ws.path.to_str().unwrap(),
+                external.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(mk.status.success(), "mklink /J failed");
+
+        let err = remove_in_root(
+            &fx.root,
+            &fx.volume,
+            Some(&fx.project_key),
+            &RemoveOptions {
+                repo: fx.repo.clone(),
+                target: ws_id,
+                all: false,
+                force: true,
+                delete_branch: false,
+                dry_run: false,
+                cancel: CancelToken::default(),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "PATH_UNSAFE");
+        assert_eq!(
+            fs::read_to_string(external.join("secret.txt")).unwrap(),
+            "must-survive"
+        );
+    }
+
+    #[test]
+    fn git_global_prune_restricted_preserves_external_worktrees_and_explicit_preview() {
+        let fx = Fixture::new();
+
+        // 外部工具创建的 3 个 Worktree：正常外部、暂时不可访问（目录移除、未锁定）、已锁定且目录移除
+        let ext_alive = fx._temp.path().join("ext-alive");
+        let ext_offline = fx._temp.path().join("ext-offline");
+        let ext_locked_offline = fx._temp.path().join("ext-locked-offline");
+        for (p, b) in [
+            (&ext_alive, "ext/alive"),
+            (&ext_offline, "ext/offline"),
+            (&ext_locked_offline, "ext/locked-offline"),
+        ] {
+            test_git(
+                &fx.repo,
+                &[
+                    "worktree",
+                    "add",
+                    "-b",
+                    b,
+                    "--",
+                    p.to_str().unwrap(),
+                    &fx.head,
+                ],
+            );
+        }
+        fs::write(ext_alive.join("ext.txt"), "ext-alive-data").unwrap();
+        test_git(
+            &fx.repo,
+            &[
+                "worktree",
+                "lock",
+                "--reason",
+                "offline-disk",
+                ext_locked_offline.to_str().unwrap(),
+            ],
+        );
+        fs::remove_dir_all(&ext_offline).unwrap();
+        fs::remove_dir_all(&ext_locked_offline).unwrap();
+
+        // YuGFS 工作空间：1) 目录外部缺失（recover）；2) .git 损坏（force remove）；3) 正常干净（safe remove）
+        let missing_id = uid("p1-miss");
+        let missing = fx.add_worktree(&missing_id, "p1-miss", None, Some(RecordState::Ready));
+        fs::remove_dir_all(&missing.path).unwrap();
+
+        let broken_id = uid("p1-broken");
+        let broken = fx.add_worktree(&broken_id, "p1-broken", None, Some(RecordState::Ready));
+        fs::remove_file(broken.path.join(".git")).unwrap();
+
+        let clean_id = uid("p1-clean");
+        let clean = fx.add_worktree(
+            &clean_id,
+            "p1-clean",
+            Some("yug/clean"),
+            Some(RecordState::Ready),
+        );
+
+        // 1) 安全删除干净工作空间 -> 精确注销成功
+        let rm_clean = remove_in_root(
+            &fx.root,
+            &fx.volume,
+            Some(&fx.project_key),
+            &RemoveOptions {
+                repo: fx.repo.clone(),
+                target: clean_id,
+                all: false,
+                force: false,
+                delete_branch: false,
+                dry_run: false,
+                cancel: CancelToken::default(),
+            },
+        )
+        .unwrap();
+        assert!(rm_clean.directory_removed);
+        assert!(rm_clean.git_unregistered);
+        assert!(!clean.path.exists());
+
+        // 2) 强制删除 .git 损坏的工作空间 -> 严禁自动全局 prune，git_unregistered == false
+        let rm_broken = remove_in_root(
+            &fx.root,
+            &fx.volume,
+            Some(&fx.project_key),
+            &RemoveOptions {
+                repo: fx.repo.clone(),
+                target: broken_id,
+                all: false,
+                force: true,
+                delete_branch: false,
+                dry_run: false,
+                cancel: CancelToken::default(),
+            },
+        )
+        .unwrap();
+        assert!(rm_broken.directory_removed);
+        assert!(!rm_broken.git_unregistered);
+        assert!(rm_broken.warnings.iter().any(|w| w.contains("prune-git")));
+
+        // 3) recover 清理缺失工作空间记录 -> 严禁自动全局 prune，git_unregistered == false
+        let rec_missing = recover_in_root(
+            &fx.root,
+            &fx.volume,
+            Some(&fx.project_key),
+            None,
+            &RecoverOptions {
+                repo: fx.repo.clone(),
+                target: Some(missing_id),
+                all: false,
+                force: false,
+                dry_run: false,
+                cancel: CancelToken::default(),
+            },
+        )
+        .unwrap();
+        assert_eq!(rec_missing.recovered, 1);
+        assert!(!rec_missing.items[0].git_unregistered);
+
+        // 核心断言：外部工具创建的 3 个 Worktree（包括未锁定的离线 ext_offline！）全部完好保留在 Git 中
+        let after_ops = git::list_worktrees(&fx.repo).unwrap();
+        assert!(after_ops.iter().any(|w| path_eq(&w.path, &ext_alive)));
+        assert!(after_ops.iter().any(|w| path_eq(&w.path, &ext_offline)));
+        assert!(
+            after_ops
+                .iter()
+                .any(|w| path_eq(&w.path, &ext_locked_offline))
+        );
+        assert!(!after_ops.iter().any(|w| path_eq(&w.path, &clean.path)));
+
+        // 4) 未授权（dry_run=false, yes=false）必须拒绝执行全局 prune
+        let refused = git_worktree_prune(&PruneGitOptions {
+            repo: fx.repo.clone(),
+            dry_run: false,
+            yes: false,
+        })
+        .unwrap_err();
+        assert_eq!(refused.code, "INVALID_ARGUMENT");
+
+        // 5) 独立预览准确列出受影响工作树，不修改 Git 状态
+        let preview = git_worktree_prune_preview(&fx.repo).unwrap();
+        assert!(preview.dry_run);
+        assert!(!preview.pruned);
+        assert!(
+            preview
+                .candidates
+                .iter()
+                .any(|c| path_eq(&c.path, &ext_offline) && !c.managed_by_yugfs)
+        );
+        assert!(
+            preview
+                .candidates
+                .iter()
+                .any(|c| path_eq(&c.path, &missing.path))
+        );
+        assert!(!preview.git_output.is_empty());
+        assert!(preview.warnings.iter().any(|w| w.contains("外部工作树")));
+        assert!(
+            git::list_worktrees(&fx.repo)
+                .unwrap()
+                .iter()
+                .any(|w| path_eq(&w.path, &ext_offline))
+        );
+
+        // 6) 显式授权执行后清理可修剪条目，但外部存活与已锁定 Worktree 仍完好无损
+        let pruned = git_worktree_prune(&PruneGitOptions {
+            repo: fx.repo.clone(),
+            dry_run: false,
+            yes: true,
+        })
+        .unwrap();
+        assert!(pruned.pruned);
+        let final_wts = git::list_worktrees(&fx.repo).unwrap();
+        assert!(final_wts.iter().any(|w| path_eq(&w.path, &ext_alive)));
+        assert!(
+            final_wts
+                .iter()
+                .any(|w| path_eq(&w.path, &ext_locked_offline))
+        );
+        assert!(!final_wts.iter().any(|w| path_eq(&w.path, &ext_offline)));
+        assert_eq!(
+            fs::read_to_string(ext_alive.join("ext.txt")).unwrap(),
+            "ext-alive-data"
+        );
+        assert_eq!(
+            fs::read_to_string(fx.repo.join("README.md")).unwrap(),
+            "hello\n"
+        );
     }
 }

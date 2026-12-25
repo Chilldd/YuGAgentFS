@@ -108,7 +108,149 @@ fn ntfs_refused() {
             cli(t.path(), &["workspace", "recover", "--all"], false)["error"]["code"],
             "CLONE_UNSUPPORTED"
         );
+        // prune-git 与 lease 子命令参数契约
+        assert_eq!(
+            cli(t.path(), &["workspace", "prune-git"], false)["error"]["code"],
+            "INVALID_ARGUMENT"
+        );
+        assert_eq!(
+            cli(t.path(), &["workspace", "lease", "unknown"], false)["error"]["code"],
+            "INVALID_ARGUMENT"
+        );
+        assert_eq!(
+            cli(t.path(), &["workspace", "lease", "acquire", "ws-1"], false)["error"]["code"],
+            "INVALID_ARGUMENT"
+        );
+        assert_eq!(
+            cli(
+                t.path(),
+                &["workspace", "lease", "list", "ws-1", "--all"],
+                false
+            )["error"]["code"],
+            "CLONE_UNSUPPORTED"
+        );
     }
+}
+
+#[test]
+fn workspace_prune_git_cli_preview_and_explicit_execution() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    fs::write(repo.join("README.md"), "main-content\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "init"]);
+
+    let ext_alive = temp.path().join("ext-alive");
+    let ext_offline = temp.path().join("ext-offline");
+    let ext_locked = temp.path().join("ext-locked");
+    for (p, b) in [
+        (&ext_alive, "ext/alive"),
+        (&ext_offline, "ext/offline"),
+        (&ext_locked, "ext/locked"),
+    ] {
+        git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                b,
+                "--",
+                p.to_str().unwrap(),
+                "HEAD",
+            ],
+        );
+    }
+    fs::write(ext_alive.join("keep.txt"), "alive-ok").unwrap();
+    git(
+        &repo,
+        &[
+            "worktree",
+            "lock",
+            "--reason",
+            "offline-volume",
+            ext_locked.to_str().unwrap(),
+        ],
+    );
+    fs::remove_dir_all(&ext_offline).unwrap();
+    fs::remove_dir_all(&ext_locked).unwrap();
+
+    // 不传 --dry-run 或 --yes 必须拒绝执行
+    let denied = cli(
+        &repo,
+        &["workspace", "prune-git", "--repo", repo.to_str().unwrap()],
+        false,
+    );
+    assert_eq!(denied["error"]["code"], "INVALID_ARGUMENT");
+
+    // --dry-run 准确预览受影响工作树，不修改 Git 状态
+    let preview = cli(
+        &repo,
+        &[
+            "workspace",
+            "prune-git",
+            "--repo",
+            repo.to_str().unwrap(),
+            "--dry-run",
+        ],
+        true,
+    );
+    assert_eq!(preview["command"], "workspace prune-git");
+    assert_eq!(preview["data"]["dryRun"], true);
+    assert_eq!(preview["data"]["pruned"], false);
+    let candidates = preview["data"]["candidates"].as_array().unwrap();
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0]["managedByYugfs"], false);
+    assert!(!preview["data"]["gitOutput"].as_array().unwrap().is_empty());
+    assert!(
+        preview["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().unwrap_or("").contains("外部工作树"))
+    );
+    // 预览后 ext_offline 仍在 Git worktree 列表中
+    assert!(git(&repo, &["worktree", "list", "--porcelain"]).contains("ext-offline"));
+
+    // 人类可读输出模式也可正常运行
+    let human = Command::new(env!("CARGO_BIN_EXE_yugfs"))
+        .current_dir(&repo)
+        .args(["workspace", "prune-git", "--dry-run"])
+        .output()
+        .unwrap();
+    assert!(human.status.success());
+    let stdout = String::from_utf8_lossy(&human.stdout);
+    assert!(stdout.contains("Git Worktree 修剪预览"));
+
+    // 显式传 --yes 执行清理：仅清理未锁定的失效条目，保留存活与已锁定外部工作树
+    let executed = cli(
+        &repo,
+        &[
+            "workspace",
+            "prune-git",
+            "--repo",
+            repo.to_str().unwrap(),
+            "--yes",
+        ],
+        true,
+    );
+    assert_eq!(executed["data"]["dryRun"], false);
+    assert_eq!(executed["data"]["pruned"], true);
+
+    let after = git(&repo, &["worktree", "list", "--porcelain"]);
+    assert!(after.contains("ext-alive"));
+    assert!(after.contains("ext-locked"));
+    assert!(!after.contains("ext-offline"));
+    assert_eq!(
+        fs::read_to_string(ext_alive.join("keep.txt")).unwrap(),
+        "alive-ok"
+    );
+    assert_eq!(
+        fs::read_to_string(repo.join("README.md")).unwrap(),
+        "main-content\n"
+    );
 }
 
 #[test]
