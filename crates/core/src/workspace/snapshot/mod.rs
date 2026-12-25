@@ -29,6 +29,8 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 pub use create::create_snapshot;
+#[cfg(test)]
+pub(in crate::workspace) use create::create_snapshot_with_layout;
 pub use inspect::{list_snapshots, snapshot_info};
 pub use recovery::recover_snapshots;
 pub use remove::{prune_snapshots, remove_snapshot};

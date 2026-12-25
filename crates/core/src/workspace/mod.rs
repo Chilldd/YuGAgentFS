@@ -141,13 +141,10 @@ fn relative(s: &str) -> Result<()> {
     Ok(())
 }
 fn inside_directory(path: &Path, root: &Path) -> bool {
-    Path::new(&path.to_string_lossy().replace('/', "\\").to_lowercase())
-        .starts_with(root.to_string_lossy().replace('/', "\\").to_lowercase())
+    path_is_within(path, root)
 }
 fn overlaps(a: &Path, b: &Path) -> bool {
-    let a = a.to_string_lossy().replace('/', "\\").to_lowercase();
-    let b = b.to_string_lossy().replace('/', "\\").to_lowercase();
-    Path::new(&a).starts_with(&b) || Path::new(&b).starts_with(&a)
+    paths_overlap(a, b)
 }
 fn preflight_volume_capacity(
     path: &Path,
@@ -306,7 +303,7 @@ fn inspect_layout(repo: &Path, custom: Option<&Path>, volume: String) -> Result<
     }
     outside_worktree(&pin, &root)?;
     if let Some(r) = &existing {
-        if r.root != root {
+        if !paths_equal(&r.root, &root) {
             return Err(unsafe_path("已有管理根，不支持迁移").at(&r.root));
         }
         outside_worktree(&same(&root, &volume)?, &root)?;
@@ -325,7 +322,7 @@ fn initialize(info: &mut Initialization) -> Result<Chain> {
         let parent_pin = same(parent(&info.root)?, &info.volume)?;
         outside_worktree(&parent_pin, &info.root)?;
         let expected = match registration(&info.volume)? {
-            Some(r) if r.root == info.root => r.id,
+            Some(r) if paths_equal(&r.root, &info.root) => r.id,
             Some(_) => return Err(unsafe_path("已有其他管理根，不支持迁移")),
             None if !info.needs_init => return Err(unsafe_path("管理根登记已丢失")),
             None => {
@@ -402,6 +399,10 @@ pub struct Workspace {
     pub management: Initialization,
     pub requested_mode: Mode,
     pub actual_mode: Mode,
+    pub clone_supported: bool,
+    pub clone_verified: Option<bool>,
+    pub cloned_bytes: u64,
+    pub copied_bytes: u64,
     pub baseline_id: Option<String>,
     pub projects: Vec<Project>,
     pub tasks: Vec<String>,
@@ -422,7 +423,7 @@ fn check_destination(path: &Path, repo: &Repo, info: &Initialization) -> Result<
     }
     let managed = info.root.join("workspaces").join(&repo.key);
     if [&repo.path, &repo.main].iter().any(|p| overlaps(path, p))
-        || overlaps(path, &info.root) && parent(path)? != managed
+        || overlaps(path, &info.root) && !paths_equal(parent(path)?, &managed)
     {
         return Err(unsafe_path("显式路径与主仓、工作树或管理根重叠"));
     }
@@ -573,9 +574,10 @@ impl Engine {
     fn workspace(&self, o: &Options, run: bool) -> Result<Workspace> {
         o.cancel.check()?;
         let repo = Repo::load(o)?;
+        let repo_cap = capabilities(Chain::open(&repo.main)?.last())?;
+        let clone_supported = repo_cap.can_clone();
         let info = if o.mode == Mode::Standard {
-            let volume = capabilities(Chain::open(&repo.main)?.last())?.volume;
-            inspect_layout(&repo.main, None, volume)?
+            inspect_layout(&repo.main, None, repo_cap.volume)?
         } else {
             layout(&repo.main, None)?
         };
@@ -623,6 +625,10 @@ impl Engine {
             management: info,
             requested_mode: o.mode,
             actual_mode: Mode::Standard,
+            clone_supported,
+            clone_verified: None,
+            cloned_bytes: 0,
+            copied_bytes: 0,
             baseline_id: None,
             projects: vec![],
             tasks: vec![],
@@ -647,6 +653,17 @@ impl Engine {
         o.cancel.check()?;
         preflight_volume_capacity(&repo.main, &ws.transfers, !run, &mut ws.warnings)?;
         if !run {
+            ws.cloned_bytes = ws
+                .transfers
+                .iter()
+                .map(|t| t.plan.planned.cloned_bytes)
+                .fold(0u64, u64::saturating_add);
+            ws.copied_bytes = ws
+                .transfers
+                .iter()
+                .map(|t| t.plan.planned.written_bytes)
+                .fold(0u64, u64::saturating_add);
+            ws.clone_verified = None;
             return Ok(ws);
         }
         let _ws_lock = WorkspaceLock::try_acquire(&ws.workspace_id)?.ok_or_else(|| {
@@ -680,6 +697,10 @@ impl Engine {
                 branch_created: false,
                 requested_mode: Some(ws.requested_mode),
                 actual_mode: Some(ws.actual_mode),
+                clone_supported: Some(ws.clone_supported),
+                clone_verified: None,
+                cloned_bytes: None,
+                copied_bytes: None,
                 baseline_id: ws.baseline_id.clone(),
                 state: Some(RecordState::Creating),
                 directory_created: false,
@@ -719,8 +740,34 @@ impl Engine {
             o.cancel.check()?;
             profiles::execute(self, &repo, o, &mut ws, cache_source.as_ref())?;
             let (cache_paths, cache_ids) = collect_managed_caches(&ws);
+            let total_cloned: u64 = ws
+                .transfers
+                .iter()
+                .filter_map(|t| t.actual.as_ref())
+                .map(|c| c.cloned_bytes)
+                .fold(0u64, u64::saturating_add);
+            let total_copied: u64 = ws
+                .transfers
+                .iter()
+                .filter_map(|t| t.actual.as_ref())
+                .map(|c| c.written_bytes)
+                .fold(0u64, u64::saturating_add);
+            ws.cloned_bytes = total_cloned;
+            ws.copied_bytes = total_copied;
+            ws.clone_verified = Some(total_cloned > 0);
+            if ws.actual_mode == Mode::Lightweight && total_cloned == 0 {
+                ws.actual_mode = if total_copied > 0 {
+                    Mode::CachedCopy
+                } else {
+                    Mode::Standard
+                };
+            }
             ws.cache_complete = !ws.transfers.is_empty();
             rec.actual_mode = Some(ws.actual_mode);
+            rec.clone_supported = Some(ws.clone_supported);
+            rec.clone_verified = ws.clone_verified;
+            rec.cloned_bytes = Some(ws.cloned_bytes);
+            rec.copied_bytes = Some(ws.copied_bytes);
             rec.cache_complete = ws.cache_complete;
             rec.managed_cache_paths = cache_paths;
             rec.managed_cache_ids = cache_ids;
@@ -739,6 +786,10 @@ impl Engine {
                 rec.source_ready = ws.source_ready;
                 rec.cache_complete = ws.cache_complete;
                 rec.actual_mode = Some(ws.actual_mode);
+                rec.clone_supported = Some(ws.clone_supported);
+                rec.clone_verified = ws.clone_verified;
+                rec.cloned_bytes = Some(ws.cloned_bytes);
+                rec.copied_bytes = Some(ws.copied_bytes);
                 rec.managed_cache_paths = cache_paths;
                 rec.managed_cache_ids = cache_ids;
                 rec.state = Some(if e.code == "CANCELLED" {

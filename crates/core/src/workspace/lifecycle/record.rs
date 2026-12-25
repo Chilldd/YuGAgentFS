@@ -84,6 +84,14 @@ pub(in crate::workspace) struct WorkspaceRecord {
     #[serde(default)]
     pub actual_mode: Option<Mode>,
     #[serde(default)]
+    pub clone_supported: Option<bool>,
+    #[serde(default)]
+    pub clone_verified: Option<bool>,
+    #[serde(default)]
+    pub cloned_bytes: Option<u64>,
+    #[serde(default)]
+    pub copied_bytes: Option<u64>,
+    #[serde(default)]
     pub baseline_id: Option<String>,
     #[serde(default)]
     pub state: Option<RecordState>,
@@ -180,13 +188,7 @@ pub(super) fn delete_record_file(records_dir: &File, workspace_id: &str) -> Resu
 }
 
 pub(in crate::workspace) fn path_eq(a: &Path, b: &Path) -> bool {
-    let norm = |p: &Path| {
-        p.to_string_lossy()
-            .replace('/', "\\")
-            .trim_end_matches('\\')
-            .to_lowercase()
-    };
-    norm(a) == norm(b)
+    crate::storage::platform::paths_equal(a, b)
 }
 
 pub(in crate::workspace) struct Scope {

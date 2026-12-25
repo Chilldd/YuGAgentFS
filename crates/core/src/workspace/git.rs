@@ -286,21 +286,40 @@ pub(crate) fn list_tree_entries(repo: &Path, oid: &str) -> Result<Vec<TreeFileEn
 }
 
 /// 探测路径是否位于 Git 仓库中。若不在 Git 仓库中返回 Ok(None)。
+/// 使用单次 `git rev-parse` 同时获取 `--is-inside-work-tree`、`--show-toplevel` 与 `--git-common-dir`，
+/// 避免在 Windows 上连续启动 3 次 Git 子进程。
 pub(crate) fn try_load_repo_ref(path: &Path) -> Result<Option<RepoRef>> {
     let norm = local(path)?;
     let _guard = Chain::open(&norm)?;
     let out = command(&norm)
-        .args(["rev-parse", "--is-inside-work-tree"])
+        .args([
+            "rev-parse",
+            "--path-format=absolute",
+            "--is-inside-work-tree",
+            "--show-toplevel",
+            "--git-common-dir",
+        ])
         .output()
         .map_err(|e| Error::from(e).stage("git"))?;
     if !out.status.success() {
         return Ok(None);
     }
-    let val = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-    if val != "true" {
+    let text = String::from_utf8(out.stdout).map_err(|_| failure("Git 路径编码无效"))?;
+    let mut lines = text.lines().map(|l| l.trim_end_matches('\r'));
+    let inside = lines.next().unwrap_or("");
+    if inside != "true" {
         return Ok(None);
     }
-    Ok(Some(RepoRef::load(&norm)?))
+    let Some(top_raw) = lines.next() else {
+        return Ok(None);
+    };
+    let Some(common_raw) = lines.next() else {
+        return Ok(None);
+    };
+    Ok(Some(RepoRef::from_parsed(
+        local(Path::new(top_raw))?,
+        local(Path::new(common_raw))?,
+    )?))
 }
 
 pub(crate) fn worktree_add_no_checkout(
@@ -405,6 +424,22 @@ pub(crate) fn preflight_dirty(repo: &Path) -> Result<bool> {
     Ok(!st.tracked_modified.is_empty() || !st.untracked.is_empty())
 }
 
+/// 专用于刚执行完 `git worktree add` 后的干净检出校验：不枚举 ignored 目录，仅检查跟踪修改与未跟踪文件。
+pub(crate) fn preflight_clean_checkout_dirty(repo: &Path) -> Result<bool> {
+    let raw = run_raw(
+        command(repo),
+        repo,
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=normal",
+            "--ignore-submodules=dirty",
+        ],
+    )?;
+    Ok(!raw.is_empty())
+}
+
 /// 检查指定提交是否被至少一个持久 Git 引用（分支、标签、远程跟踪引用）可达。
 /// 严禁把 reflog 视为持久保护。
 pub(crate) fn commit_saved_by_persistent_ref(repo: &Path, oid: &str) -> Result<bool> {
@@ -446,12 +481,7 @@ pub(crate) struct RepoRef {
     pub _pins: Vec<Chain>,
 }
 impl RepoRef {
-    pub fn load(repo: &Path) -> Result<Self> {
-        let path = top(repo)?;
-        let common = local(Path::new(&git(
-            &path,
-            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-        )?))?;
+    fn from_parsed(path: PathBuf, common: PathBuf) -> Result<Self> {
         let main = common
             .parent()
             .ok_or_else(|| unsafe_path("找不到主仓"))?
@@ -477,6 +507,28 @@ impl RepoRef {
             key,
             _pins: pins,
         })
+    }
+
+    pub fn load(repo: &Path) -> Result<Self> {
+        let norm = local(repo)?;
+        let _guard = Chain::open(&norm)?;
+        let raw = git(
+            &norm,
+            &[
+                "rev-parse",
+                "--path-format=absolute",
+                "--show-toplevel",
+                "--git-common-dir",
+            ],
+        )?;
+        let mut lines = raw.lines().map(|l| l.trim_end_matches('\r'));
+        let top_raw = lines
+            .next()
+            .ok_or_else(|| failure("无法解析工作树根目录"))?;
+        let common_raw = lines
+            .next()
+            .ok_or_else(|| failure("无法解析公共 Git 目录"))?;
+        Self::from_parsed(local(Path::new(top_raw))?, local(Path::new(common_raw))?)
     }
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

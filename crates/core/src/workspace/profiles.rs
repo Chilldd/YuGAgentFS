@@ -1905,6 +1905,7 @@ inherit = ["node_modules", "apps/site/node_modules"]
 
     fn dummy_workspace(repo: &Repo) -> Workspace {
         let cap = capabilities(Chain::plain(&repo.path).unwrap().last()).unwrap();
+        let clone_supported = cap.can_clone();
         Workspace {
             workspace_id: "test-ws-0001".into(),
             name: "test-ws".into(),
@@ -1921,6 +1922,10 @@ inherit = ["node_modules", "apps/site/node_modules"]
             },
             requested_mode: Mode::CachedCopy,
             actual_mode: Mode::Standard,
+            clone_supported,
+            clone_verified: None,
+            cloned_bytes: 0,
+            copied_bytes: 0,
             baseline_id: None,
             projects: vec![],
             tasks: vec![],

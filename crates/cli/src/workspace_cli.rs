@@ -233,13 +233,7 @@ fn derive_impl(
     } else {
         engine.derive_workspace(&o)?
     };
-    let mut data = json!(rep);
-    data["requestedMode"] = json!("lightweight");
-    data["actualMode"] = json!(rep.actual_mode());
-    // 通用派生入口已通过 volume_of 检查同卷 ReFS 能力。
-    data["cloneSupported"] = json!(true);
-    data["cloneVerified"] = json!(rep.clone_verified());
-    Ok(data)
+    Ok(json!(rep))
 }
 
 pub fn apply(engine: &Engine, args: &[String]) -> Result<Value> {
@@ -338,6 +332,12 @@ pub fn stats(engine: &Engine, args: &[String]) -> Result<Value> {
         "name": info.name,
         "path": info.path,
         "status": info.status,
+        "requestedMode": info.requested_mode,
+        "actualMode": info.actual_mode,
+        "cloneSupported": info.clone_supported,
+        "cloneVerified": info.clone_verified,
+        "clonedBytes": info.cloned_bytes,
+        "copiedBytes": info.copied_bytes,
         "operationStats": info.stats_summary,
         "deep": deep_stats,
     }))

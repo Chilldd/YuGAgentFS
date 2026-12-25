@@ -132,6 +132,12 @@ pub struct DeriveReport {
     pub directory_created: bool,
     pub workspace_created: bool,
     pub source_ready: bool,
+    pub requested_mode: Mode,
+    pub actual_mode: &'static str,
+    pub clone_supported: bool,
+    pub clone_verified: Option<bool>,
+    pub cloned_bytes: u64,
+    pub copied_bytes: u64,
     pub git_cow_files: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inherited_entries: Vec<String>,
@@ -139,21 +145,41 @@ pub struct DeriveReport {
     pub warnings: Vec<String>,
 }
 
+fn derive_actual_mode_str(dry_run: bool, stats: &OperationStats) -> &'static str {
+    if dry_run {
+        "planned"
+    } else if stats.counts.cloned_bytes > 0 {
+        "lightweight"
+    } else if stats.actual_strategy == "git-worktree" && stats.counts.written_bytes == 0 {
+        "standard"
+    } else if stats.counts.written_bytes > 0 {
+        "cached-copy"
+    } else {
+        "no-block-clone"
+    }
+}
+
+fn derive_record_actual_mode(stats: &OperationStats) -> Mode {
+    if stats.counts.cloned_bytes > 0 {
+        Mode::Lightweight
+    } else if stats.counts.written_bytes > 0 {
+        Mode::CachedCopy
+    } else {
+        Mode::Standard
+    }
+}
+
 impl DeriveReport {
     /// 通过实际完成的块克隆确认能力，计划字节和纯 Git 检出不构成验证。
     pub fn clone_verified(&self) -> Option<bool> {
-        (!self.dry_run && self.stats.counts.cloned_bytes > 0).then_some(true)
+        if self.dry_run {
+            None
+        } else {
+            Some(self.stats.counts.cloned_bytes > 0)
+        }
     }
     pub fn actual_mode(&self) -> &'static str {
-        if self.dry_run {
-            "planned"
-        } else if self.stats.counts.cloned_bytes > 0 {
-            "lightweight"
-        } else if self.stats.actual_strategy == "git-worktree" {
-            "standard"
-        } else {
-            "no-block-clone"
-        }
+        derive_actual_mode_str(self.dry_run, &self.stats)
     }
 }
 /// 向外部工具（如 T3 Code）已创建的同卷 Git Worktree 安全应用状态。
@@ -198,6 +224,10 @@ pub struct ExternalApplyReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot_id: Option<String>,
     pub dry_run: bool,
+    pub clone_supported: bool,
+    pub clone_verified: Option<bool>,
+    pub cloned_bytes: u64,
+    pub copied_bytes: u64,
     pub applied_entries: Vec<String>,
     pub stats: OperationStats,
     pub warnings: Vec<String>,
@@ -430,7 +460,7 @@ pub fn derive_workspace(engine: &Engine, opts: &DeriveOptions) -> Result<DeriveR
         if [&repo_ref.path, &repo_ref.main]
             .iter()
             .any(|p| overlaps(&dst_path, p))
-            || overlaps(&dst_path, &mgmt.root) && parent(&dst_path)? != project_dir
+            || overlaps(&dst_path, &mgmt.root) && !paths_equal(parent(&dst_path)?, &project_dir)
         {
             return Err(unsafe_path("显式路径与主仓、工作树或管理根重叠"));
         }
@@ -443,6 +473,10 @@ pub fn derive_workspace(engine: &Engine, opts: &DeriveOptions) -> Result<DeriveR
     let scan_start = Instant::now();
     let current = matches!(opts.source, DeriveSource::Current { .. });
     let inherit = !matches!(opts.inherit_ignored, InheritIgnoredPolicy::None);
+    // 仅当 --current 或 --inherit-ignored safe 时才需要完整 git status --ignored=matching；
+    // 显式 --inherit <paths> 模式不依赖 status.ignored，可跳过昂贵的全量 ignored 枚举（保留完整 HEAD 与路径指纹校验）。
+    let need_git_status =
+        current || matches!(opts.inherit_ignored, InheritIgnoredPolicy::SafeDefault);
     let _lease = source_lease(&repo_ref.path, opts.dry_run || !(current || inherit))?;
     let git_state = || -> Result<_> {
         Ok((
@@ -451,69 +485,65 @@ pub fn derive_workspace(engine: &Engine, opts: &DeriveOptions) -> Result<DeriveR
             git::preflight_detailed_status(&repo_ref.path)?,
         ))
     };
-    let before = (current || inherit).then(git_state).transpose()?;
-    let (target_oid, derive_kind_str, overlay_files, deleted_files, pre_sig_paths) = match &opts
-        .source
-    {
-        DeriveSource::Ref { rev } => {
-            let oid = if let Some(b) = &opts.branch {
-                let b_oid = git::resolve(&repo_ref.path, &format!("refs/heads/{b}"))?;
-                if rev != "HEAD" && git::resolve(&repo_ref.path, rev)? != b_oid {
-                    return Err(invalid("分支与 --ref 指定的版本冲突"));
-                }
-                b_oid
-            } else {
-                git::resolve(&repo_ref.path, rev)?
-            };
-            // 检查目标树中是否有 Windows 大小写冲突
-            let target_entries = git::list_tree_entries(&repo_ref.path, &oid)?;
-            let tracked_lower: HashSet<String> = target_entries
-                .iter()
-                .map(|e| e.path.to_ascii_lowercase())
-                .collect();
+    let before = need_git_status.then(git_state).transpose()?;
+    let (target_oid, derive_kind_str, overlay_files, deleted_files, pre_sig_paths, head_oid_hint) =
+        match &opts.source {
+            DeriveSource::Ref { rev } => {
+                let (oid, resolved_head) = if let Some(b) = &opts.branch {
+                    let b_oid = git::resolve(&repo_ref.path, &format!("refs/heads/{b}"))?;
+                    if rev != "HEAD" && git::resolve(&repo_ref.path, rev)? != b_oid {
+                        return Err(invalid("分支与 --ref 指定的版本冲突"));
+                    }
+                    (b_oid, None)
+                } else {
+                    let oid = git::resolve(&repo_ref.path, rev)?;
+                    let h = (rev == "HEAD").then(|| oid.clone());
+                    (oid, h)
+                };
+                // 检查目标树中是否有 Windows 大小写冲突
+                let target_entries = git::list_tree_entries(&repo_ref.path, &oid)?;
+                let tracked_lower: HashSet<String> = target_entries
+                    .iter()
+                    .map(|e| e.path.to_ascii_lowercase())
+                    .collect();
 
-            let mut extra_inherit = vec![];
-            if let Some((_, _, status)) = &before {
-                collect_ignored_candidates(
-                    &opts.inherit_ignored,
-                    &status.ignored,
-                    &tracked_lower,
-                    &mut extra_inherit,
-                    &mut skip_reasons,
-                )?;
-            }
-            (oid, "ref", extra_inherit.clone(), vec![], extra_inherit)
-        }
-        DeriveSource::Current {
-            include_untracked,
-            inherit_ignored,
-            allow_staged_flatten,
-        } => {
-            let head_oid = before.as_ref().unwrap().0.clone();
-            let st = before.as_ref().unwrap().2.clone();
-            if st.has_conflicts() {
-                return Err(Error::new(
-                    "CONFLICTED_INDEX",
-                    "plan",
-                    format!(
-                        "来源工作树存在未解决的合并冲突（{}），拒绝派生当前状态",
-                        st.conflicted
-                            .iter()
-                            .take(5)
-                            .cloned()
-                            .collect::<Vec<_>>()
-                            .join("、")
-                    ),
+                let mut extra_inherit = vec![];
+                if inherit {
+                    let ignored_list: &[String] = before
+                        .as_ref()
+                        .map(|(_, _, st)| st.ignored.as_slice())
+                        .unwrap_or(&[]);
+                    collect_ignored_candidates(
+                        &opts.inherit_ignored,
+                        ignored_list,
+                        &tracked_lower,
+                        &mut extra_inherit,
+                        &mut skip_reasons,
+                    )?;
+                }
+                (
+                    oid,
+                    "ref",
+                    extra_inherit.clone(),
+                    vec![],
+                    extra_inherit,
+                    resolved_head,
                 )
-                .at(&repo_ref.path));
             }
-            if st.has_staged() && !allow_staged_flatten {
-                return Err(Error::new(
-                        "STAGED_CHANGES_UNSUPPORTED",
+            DeriveSource::Current {
+                include_untracked,
+                inherit_ignored,
+                allow_staged_flatten,
+            } => {
+                let head_oid = before.as_ref().unwrap().0.clone();
+                let st = before.as_ref().unwrap().2.clone();
+                if st.has_conflicts() {
+                    return Err(Error::new(
+                        "CONFLICTED_INDEX",
                         "plan",
                         format!(
-                            "来源工作树存在已暂存变更（{}），当前状态派生无法自动保留 Index 暂存分层；请先提交或取消暂存，或显式确认展平为工作树修改",
-                            st.staged
+                            "来源工作树存在未解决的合并冲突（{}），拒绝派生当前状态",
+                            st.conflicted
                                 .iter()
                                 .take(5)
                                 .cloned()
@@ -522,70 +552,87 @@ pub fn derive_workspace(engine: &Engine, opts: &DeriveOptions) -> Result<DeriveR
                         ),
                     )
                     .at(&repo_ref.path));
-            }
-            let head_entries = git::list_tree_entries(&repo_ref.path, &head_oid)?;
-            let tracked_lower: HashSet<String> = head_entries
-                .iter()
-                .map(|e| e.path.to_ascii_lowercase())
-                .collect();
+                }
+                if st.has_staged() && !allow_staged_flatten {
+                    return Err(Error::new(
+                            "STAGED_CHANGES_UNSUPPORTED",
+                            "plan",
+                            format!(
+                                "来源工作树存在已暂存变更（{}），当前状态派生无法自动保留 Index 暂存分层；请先提交或取消暂存，或显式确认展平为工作树修改",
+                                st.staged
+                                    .iter()
+                                    .take(5)
+                                    .cloned()
+                                    .collect::<Vec<_>>()
+                                    .join("、")
+                            ),
+                        )
+                        .at(&repo_ref.path));
+                }
+                let head_entries = git::list_tree_entries(&repo_ref.path, &head_oid)?;
+                let tracked_lower: HashSet<String> = head_entries
+                    .iter()
+                    .map(|e| e.path.to_ascii_lowercase())
+                    .collect();
 
-            let mut overlays = BTreeSet::new();
-            for f in &st.unstaged_modified {
-                overlays.insert(normalize_rel_path(f));
-            }
-            if *allow_staged_flatten {
-                for f in &st.staged {
-                    let norm = normalize_rel_path(f);
-                    if repo_ref.path.join(&norm).exists() {
-                        overlays.insert(norm);
+                let mut overlays = BTreeSet::new();
+                for f in &st.unstaged_modified {
+                    overlays.insert(normalize_rel_path(f));
+                }
+                if *allow_staged_flatten {
+                    for f in &st.staged {
+                        let norm = normalize_rel_path(f);
+                        if repo_ref.path.join(&norm).exists() {
+                            overlays.insert(norm);
+                        }
                     }
                 }
-            }
-            if *include_untracked {
-                for f in &st.untracked {
-                    let norm = normalize_rel_path(f);
-                    if excluded_extra(Path::new(&norm)) {
-                        record_skip_reason(&mut skip_reasons, "sensitive-file", &norm);
-                    } else {
-                        overlays.insert(norm);
+                if *include_untracked {
+                    for f in &st.untracked {
+                        let norm = normalize_rel_path(f);
+                        if excluded_extra(Path::new(&norm)) {
+                            record_skip_reason(&mut skip_reasons, "sensitive-file", &norm);
+                        } else {
+                            overlays.insert(norm);
+                        }
                     }
                 }
-            }
-            let mut ignored_selected = vec![];
-            collect_ignored_candidates(
-                inherit_ignored,
-                &st.ignored,
-                &tracked_lower,
-                &mut ignored_selected,
-                &mut skip_reasons,
-            )?;
-            for f in ignored_selected {
-                overlays.insert(f);
-            }
-            let mut deleted: BTreeSet<String> = st
-                .unstaged_deleted
-                .into_iter()
-                .map(|p| normalize_rel_path(&p))
-                .collect();
-            if *allow_staged_flatten {
-                for f in &st.staged_deleted {
-                    let norm = normalize_rel_path(f);
-                    if !repo_ref.path.join(&norm).exists() {
-                        deleted.insert(norm);
+                let mut ignored_selected = vec![];
+                collect_ignored_candidates(
+                    inherit_ignored,
+                    &st.ignored,
+                    &tracked_lower,
+                    &mut ignored_selected,
+                    &mut skip_reasons,
+                )?;
+                for f in ignored_selected {
+                    overlays.insert(f);
+                }
+                let mut deleted: BTreeSet<String> = st
+                    .unstaged_deleted
+                    .into_iter()
+                    .map(|p| normalize_rel_path(&p))
+                    .collect();
+                if *allow_staged_flatten {
+                    for f in &st.staged_deleted {
+                        let norm = normalize_rel_path(f);
+                        if !repo_ref.path.join(&norm).exists() {
+                            deleted.insert(norm);
+                        }
                     }
                 }
+                let overlay_vec: Vec<String> = overlays.into_iter().collect();
+                (
+                    head_oid.clone(),
+                    "current",
+                    overlay_vec.clone(),
+                    deleted.into_iter().collect(),
+                    overlay_vec,
+                    Some(head_oid),
+                )
             }
-            let overlay_vec: Vec<String> = overlays.into_iter().collect();
-            (
-                head_oid,
-                "current",
-                overlay_vec.clone(),
-                deleted.into_iter().collect(),
-                overlay_vec,
-            )
-        }
-        DeriveSource::Snapshot { .. } => unreachable!(),
-    };
+            DeriveSource::Snapshot { .. } => unreachable!(),
+        };
 
     let mut sig_paths = pre_sig_paths;
     sig_paths.extend(deleted_files.iter().cloned());
@@ -595,8 +642,20 @@ pub fn derive_workspace(engine: &Engine, opts: &DeriveOptions) -> Result<DeriveR
         ));
     }
 
-    let pre_signature = fingerprint_rel_paths(&repo_ref.path, &sig_paths, &opts.cancel)?;
-    let pre_head_oid = git::resolve(&repo_ref.path, "HEAD")?;
+    let need_source_consistency_verify = current || !sig_paths.is_empty();
+    let pre_signature = if need_source_consistency_verify {
+        fingerprint_rel_paths(&repo_ref.path, &sig_paths, &opts.cancel)?
+    } else {
+        String::new()
+    };
+    let pre_head_oid = if need_source_consistency_verify {
+        match head_oid_hint {
+            Some(h) => h,
+            None => git::resolve(&repo_ref.path, "HEAD")?,
+        }
+    } else {
+        String::new()
+    };
     timings.scan_ms = scan_start.elapsed().as_millis();
 
     let requested_strategy = format!("generic-cow-{derive_kind_str}");
@@ -634,6 +693,12 @@ pub fn derive_workspace(engine: &Engine, opts: &DeriveOptions) -> Result<DeriveR
             skip_reasons,
             fallback_reasons,
         };
+        let clone_supported = describe(&mgmt.volume)
+            .map(|c| c.can_clone())
+            .unwrap_or(false);
+        let actual_mode = derive_actual_mode_str(true, &stats);
+        let cloned_bytes = stats.counts.cloned_bytes;
+        let copied_bytes = stats.counts.written_bytes;
         return Ok(DeriveReport {
             workspace_id: uid,
             name: opts.name.clone().unwrap_or(dir_name),
@@ -650,6 +715,12 @@ pub fn derive_workspace(engine: &Engine, opts: &DeriveOptions) -> Result<DeriveR
             directory_created: false,
             workspace_created: false,
             source_ready: false,
+            requested_mode: Mode::Lightweight,
+            actual_mode,
+            clone_supported,
+            clone_verified: None,
+            cloned_bytes,
+            copied_bytes,
             git_cow_files: 0,
             inherited_entries: planned_entries,
             stats,
@@ -690,7 +761,15 @@ pub fn derive_workspace(engine: &Engine, opts: &DeriveOptions) -> Result<DeriveR
             branch: opts.branch.clone().or_else(|| opts.new_branch.clone()),
             branch_created: false,
             requested_mode: Some(Mode::Lightweight),
-            actual_mode: Some(Mode::Lightweight),
+            actual_mode: None,
+            clone_supported: Some(
+                describe(&mgmt.volume)
+                    .map(|c| c.can_clone())
+                    .unwrap_or(false),
+            ),
+            clone_verified: None,
+            cloned_bytes: None,
+            copied_bytes: None,
             baseline_id: None,
             state: Some(RecordState::Creating),
             directory_created: false,
@@ -739,7 +818,7 @@ pub fn derive_workspace(engine: &Engine, opts: &DeriveOptions) -> Result<DeriveR
                     .at(&dst_path),
             );
         }
-        if git::preflight_dirty(&dst_path)? {
+        if git::preflight_clean_checkout_dirty(&dst_path)? {
             return Err(Error::new(
                 "GIT_ERROR",
                 "git",
@@ -796,20 +875,24 @@ pub fn derive_workspace(engine: &Engine, opts: &DeriveOptions) -> Result<DeriveR
         }
         timings.storage_ms += storage_start.elapsed().as_millis();
 
-        // Step 3: 源稳定性复核（防止采集过程中来源并发写入导致混合时间点状态）
+        // Step 3: 源稳定性复核（防止采集过程中来源并发写入导致混合时间点状态；
+        // 纯不可变提交检出且无额外继承路径时跳过多余的来源工作树复扫）
         let verify_start = Instant::now();
         crate::maybe_fail("derive.before_verify", Some(&repo_ref.path))?;
-        let post_head_oid = git::resolve(&repo_ref.path, "HEAD")?;
-        let post_signature = fingerprint_rel_paths(&repo_ref.path, &sig_paths, &opts.cancel)?;
-        timings.verify_ms = verify_start.elapsed().as_millis();
-        if post_head_oid != pre_head_oid
-            || post_signature != pre_signature
-            || before != (current || inherit).then(git_state).transpose()?
-        {
-            return Err(
-                Error::new("SOURCE_CHANGED", "verify", "派生期间来源发生变化").at(&repo_ref.path),
-            );
+        if need_source_consistency_verify {
+            let post_head_oid = git::resolve(&repo_ref.path, "HEAD")?;
+            let post_signature = fingerprint_rel_paths(&repo_ref.path, &sig_paths, &opts.cancel)?;
+            if post_head_oid != pre_head_oid
+                || post_signature != pre_signature
+                || before != need_git_status.then(git_state).transpose()?
+            {
+                return Err(
+                    Error::new("SOURCE_CHANGED", "verify", "派生期间来源发生变化")
+                        .at(&repo_ref.path),
+                );
+            }
         }
+        timings.verify_ms = verify_start.elapsed().as_millis();
         timings.total_ms = total_start.elapsed().as_millis();
         let stats_summary = OperationStats {
             source_path: Some(repo_ref.path.clone()),
@@ -828,9 +911,14 @@ pub fn derive_workspace(engine: &Engine, opts: &DeriveOptions) -> Result<DeriveR
             fallback_reasons: fallback_reasons.clone(),
         };
 
-        if stats_summary.actual_strategy == "git-worktree" {
-            rec.actual_mode = Some(Mode::Standard);
-        }
+        let clone_supported = describe(&mgmt.volume)
+            .map(|c| c.can_clone())
+            .unwrap_or(false);
+        rec.actual_mode = Some(derive_record_actual_mode(&stats_summary));
+        rec.clone_supported = Some(clone_supported);
+        rec.clone_verified = Some(stats_summary.counts.cloned_bytes > 0);
+        rec.cloned_bytes = Some(stats_summary.counts.cloned_bytes);
+        rec.copied_bytes = Some(stats_summary.counts.written_bytes);
         rec.state = Some(RecordState::Ready);
         rec.cache_complete = !inherited_entries.is_empty() || git_cow_files > 0;
         rec.stats_summary = Some(stats_summary);
@@ -881,6 +969,12 @@ pub fn derive_workspace(engine: &Engine, opts: &DeriveOptions) -> Result<DeriveR
         fallback_reasons,
     };
 
+    let clone_supported = describe(&mgmt.volume)
+        .map(|c| c.can_clone())
+        .unwrap_or(false);
+    let actual_mode = derive_actual_mode_str(false, &stats);
+    let cloned_bytes = stats.counts.cloned_bytes;
+    let copied_bytes = stats.counts.written_bytes;
     Ok(DeriveReport {
         workspace_id: uid,
         name: opts.name.clone().unwrap_or(dir_name),
@@ -897,6 +991,12 @@ pub fn derive_workspace(engine: &Engine, opts: &DeriveOptions) -> Result<DeriveR
         directory_created,
         workspace_created,
         source_ready,
+        requested_mode: Mode::Lightweight,
+        actual_mode,
+        clone_supported,
+        clone_verified: Some(cloned_bytes > 0),
+        cloned_bytes,
+        copied_bytes,
         git_cow_files,
         inherited_entries,
         stats,
@@ -1021,6 +1121,12 @@ fn derive_plain_directory(
             skip_reasons,
             fallback_reasons: vec![],
         };
+        let clone_supported = describe(&mgmt.volume)
+            .map(|c| c.can_clone())
+            .unwrap_or(false);
+        let actual_mode = derive_actual_mode_str(true, &stats);
+        let cloned_bytes = stats.counts.cloned_bytes;
+        let copied_bytes = stats.counts.written_bytes;
         return Ok(DeriveReport {
             workspace_id: uid,
             name: opts.name.clone().unwrap_or(dir_name),
@@ -1037,6 +1143,12 @@ fn derive_plain_directory(
             directory_created: false,
             workspace_created: false,
             source_ready: false,
+            requested_mode: Mode::Lightweight,
+            actual_mode,
+            clone_supported,
+            clone_verified: None,
+            cloned_bytes,
+            copied_bytes,
             git_cow_files: 0,
             inherited_entries: planned,
             stats,
@@ -1066,7 +1178,15 @@ fn derive_plain_directory(
         branch: None,
         branch_created: false,
         requested_mode: Some(Mode::Lightweight),
-        actual_mode: Some(Mode::Lightweight),
+        actual_mode: None,
+        clone_supported: Some(
+            describe(&mgmt.volume)
+                .map(|c| c.can_clone())
+                .unwrap_or(false),
+        ),
+        clone_verified: None,
+        cloned_bytes: None,
+        copied_bytes: None,
         baseline_id: None,
         state: Some(RecordState::Creating),
         directory_created: false,
@@ -1148,6 +1268,17 @@ fn derive_plain_directory(
         skip_reasons,
         fallback_reasons: vec![],
     };
+    let clone_supported = describe(&mgmt.volume)
+        .map(|c| c.can_clone())
+        .unwrap_or(false);
+    let actual_mode = derive_actual_mode_str(false, &stats);
+    let cloned_bytes = stats.counts.cloned_bytes;
+    let copied_bytes = stats.counts.written_bytes;
+    rec.actual_mode = Some(derive_record_actual_mode(&stats));
+    rec.clone_supported = Some(clone_supported);
+    rec.clone_verified = Some(cloned_bytes > 0);
+    rec.cloned_bytes = Some(cloned_bytes);
+    rec.copied_bytes = Some(copied_bytes);
     rec.branch_created = opts.new_branch.is_some();
     rec.workspace_created = true;
     rec.source_ready = true;
@@ -1173,6 +1304,12 @@ fn derive_plain_directory(
         directory_created: true,
         workspace_created: true,
         source_ready: true,
+        requested_mode: Mode::Lightweight,
+        actual_mode,
+        clone_supported,
+        clone_verified: Some(cloned_bytes > 0),
+        cloned_bytes,
+        copied_bytes,
         git_cow_files: 0,
         inherited_entries: transferred,
         stats,
@@ -1258,6 +1395,12 @@ fn derive_from_snapshot(
             skip_reasons: vec![],
             fallback_reasons: vec![],
         };
+        let clone_supported = describe(&mgmt.volume)
+            .map(|c| c.can_clone())
+            .unwrap_or(false);
+        let actual_mode = derive_actual_mode_str(true, &stats);
+        let cloned_bytes = stats.counts.cloned_bytes;
+        let copied_bytes = stats.counts.written_bytes;
         return Ok(DeriveReport {
             workspace_id: uid,
             name: opts.name.clone().unwrap_or(dir_name),
@@ -1274,6 +1417,12 @@ fn derive_from_snapshot(
             directory_created: false,
             workspace_created: false,
             source_ready: false,
+            requested_mode: Mode::Lightweight,
+            actual_mode,
+            clone_supported,
+            clone_verified: None,
+            cloned_bytes,
+            copied_bytes,
             git_cow_files: 0,
             inherited_entries: vec![],
             stats,
@@ -1303,7 +1452,15 @@ fn derive_from_snapshot(
         branch: opts.branch.clone().or_else(|| opts.new_branch.clone()),
         branch_created: false,
         requested_mode: Some(Mode::Lightweight),
-        actual_mode: Some(Mode::Lightweight),
+        actual_mode: None,
+        clone_supported: Some(
+            describe(&mgmt.volume)
+                .map(|c| c.can_clone())
+                .unwrap_or(false),
+        ),
+        clone_verified: None,
+        cloned_bytes: None,
+        copied_bytes: None,
         baseline_id: None,
         state: Some(RecordState::Creating),
         directory_created: false,
@@ -1395,6 +1552,17 @@ fn derive_from_snapshot(
         skip_reasons: vec![],
         fallback_reasons: vec![],
     };
+    let clone_supported = describe(&mgmt.volume)
+        .map(|c| c.can_clone())
+        .unwrap_or(false);
+    let actual_mode = derive_actual_mode_str(false, &stats);
+    let cloned_bytes = stats.counts.cloned_bytes;
+    let copied_bytes = stats.counts.written_bytes;
+    rec.actual_mode = Some(derive_record_actual_mode(&stats));
+    rec.clone_supported = Some(clone_supported);
+    rec.clone_verified = Some(cloned_bytes > 0);
+    rec.cloned_bytes = Some(cloned_bytes);
+    rec.copied_bytes = Some(copied_bytes);
     rec.branch_created = opts.new_branch.is_some();
     rec.workspace_created = true;
     rec.source_ready = true;
@@ -1420,6 +1588,12 @@ fn derive_from_snapshot(
         directory_created: true,
         workspace_created: true,
         source_ready: true,
+        requested_mode: Mode::Lightweight,
+        actual_mode,
+        clone_supported,
+        clone_verified: Some(cloned_bytes > 0),
+        cloned_bytes,
+        copied_bytes,
         git_cow_files: 0,
         inherited_entries: vec![],
         stats,
@@ -1429,6 +1603,7 @@ fn derive_from_snapshot(
 
 mod apply;
 pub use apply::apply_state_to_worktree;
+pub(in crate::workspace) use apply::recover_apply_intents;
 
 #[cfg(test)]
 mod tests {
@@ -1692,5 +1867,29 @@ mod tests {
         assert_eq!(skips.len(), 1);
         assert_eq!(skips[0].reason, "sensitive-file");
         assert_eq!(skips[0].count, 2);
+    }
+
+    #[test]
+    fn mode_contract_never_reports_lightweight_without_real_block_cloning() {
+        // 1) 纯 Git Worktree（零克隆、零复制）
+        let mut st = OperationStats {
+            actual_strategy: "git-worktree".into(),
+            ..Default::default()
+        };
+        assert_eq!(derive_actual_mode_str(true, &st), "planned");
+        assert_eq!(derive_actual_mode_str(false, &st), "standard");
+        assert_eq!(derive_record_actual_mode(&st), Mode::Standard);
+
+        // 2) 全量物理复制（例如小文件或 --allow-copy，cloned_bytes == 0, written_bytes > 0）
+        st.actual_strategy = "generic-cow-directory".into();
+        st.counts.written_bytes = 4096;
+        st.counts.cloned_bytes = 0;
+        assert_eq!(derive_actual_mode_str(false, &st), "cached-copy");
+        assert_eq!(derive_record_actual_mode(&st), Mode::CachedCopy);
+
+        // 3) 仅真实发生块克隆（cloned_bytes > 0）才报告 lightweight
+        st.counts.cloned_bytes = 65536;
+        assert_eq!(derive_actual_mode_str(false, &st), "lightweight");
+        assert_eq!(derive_record_actual_mode(&st), Mode::Lightweight);
     }
 }

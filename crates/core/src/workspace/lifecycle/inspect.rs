@@ -57,6 +57,10 @@ pub struct WorkspaceInfo {
     pub branch_created: bool,
     pub requested_mode: Option<Mode>,
     pub actual_mode: Option<Mode>,
+    pub clone_supported: Option<bool>,
+    pub clone_verified: Option<bool>,
+    pub cloned_bytes: u64,
+    pub copied_bytes: u64,
     pub baseline_id: Option<String>,
     pub is_git_repo: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -255,6 +259,16 @@ pub(super) fn inspect_record(
     lock_held: bool,
     worktrees_cache: &mut HashMap<PathBuf, std::result::Result<Vec<WorktreeEntry>, String>>,
 ) -> WorkspaceInfo {
+    inspect_record_detailed(rec, volume, lock_held, false, worktrees_cache).0
+}
+
+pub(super) fn inspect_record_detailed(
+    rec: &WorkspaceRecord,
+    volume: &str,
+    lock_held: bool,
+    skip_expensive_git_status: bool,
+    worktrees_cache: &mut HashMap<PathBuf, std::result::Result<Vec<WorktreeEntry>, String>>,
+) -> (WorkspaceInfo, Option<ClassifiedStatus>) {
     let mut warnings = vec![];
     let (main_repo, project, repo_warn) = resolve_main_and_project(rec);
     if let Some(w) = repo_warn {
@@ -336,7 +350,9 @@ pub(super) fn inspect_record(
                     if wt.branch.is_some() && !wt.detached {
                         head_preservation = HeadPreservation::OnBranch;
                     } else if wt.detached {
-                        if let Some(oid) = wt.head.as_deref() {
+                        if skip_expensive_git_status {
+                            head_preservation = HeadPreservation::Unknown;
+                        } else if let Some(oid) = wt.head.as_deref() {
                             match git::commit_saved_by_persistent_ref(main, oid) {
                                 Ok(true) => {
                                     detached_commit_saved = Some(true);
@@ -368,15 +384,23 @@ pub(super) fn inspect_record(
     let mut untracked_count = 0usize;
     let mut unknown_ignored_count = 0usize;
     let mut unknown_ignored_sample = vec![];
+    let mut classified_out: Option<ClassifiedStatus> = None;
 
-    let dirty = if directory_exists && identity_matched && git_registered && !git_prunable {
+    let dirty = if !skip_expensive_git_status
+        && directory_exists
+        && identity_matched
+        && git_registered
+        && !git_prunable
+    {
         match git::preflight_status(&rec.path) {
             Ok(raw) => {
                 let classified = classify_worktree_status(raw, &rec.managed_cache_paths);
                 tracked_modified_count = classified.tracked_modified.len();
                 untracked_count = classified.untracked.len();
                 unknown_ignored_count = classified.unknown_ignored.len();
-                unknown_ignored_sample = classified.unknown_ignored.into_iter().take(5).collect();
+                unknown_ignored_sample =
+                    classified.unknown_ignored.iter().take(5).cloned().collect();
+                classified_out = Some(classified);
                 Some(tracked_modified_count > 0 || untracked_count > 0)
             }
             Err(e) => {
@@ -388,17 +412,20 @@ pub(super) fn inspect_record(
         None
     };
 
-    let active_build_detected = if directory_exists && identity_matched {
-        match has_active_build_lock_once(&rec.path, &rec.managed_cache_paths) {
-            Ok(b) => Some(b),
-            Err(e) => {
-                warnings.push(format!("无法检测构建活跃锁状态：{}", e.message));
-                None
+    let active_build_detected =
+        if !skip_expensive_git_status && directory_exists && identity_matched {
+            match has_active_build_lock_once(&rec.path, &rec.managed_cache_paths) {
+                Ok(b) => Some(b),
+                Err(e) => {
+                    warnings.push(format!("无法检测构建活跃锁状态：{}", e.message));
+                    None
+                }
             }
-        }
-    } else {
-        Some(false)
-    };
+        } else if directory_exists && identity_matched {
+            None
+        } else {
+            Some(false)
+        };
 
     let status = if active {
         WorkspaceStatus::InProgress
@@ -462,7 +489,36 @@ pub(super) fn inspect_record(
             .to_owned()
     });
 
-    WorkspaceInfo {
+    let cloned_bytes = rec
+        .cloned_bytes
+        .or_else(|| rec.stats_summary.as_ref().map(|s| s.counts.cloned_bytes))
+        .unwrap_or(0);
+    let copied_bytes = rec
+        .copied_bytes
+        .or_else(|| rec.stats_summary.as_ref().map(|s| s.counts.written_bytes))
+        .unwrap_or(0);
+    let clone_supported = rec
+        .clone_supported
+        .or_else(|| describe(volume).ok().map(|c| c.can_clone()));
+    let clone_verified = rec.clone_verified.or_else(|| {
+        if rec.cloned_bytes.is_some() || rec.stats_summary.is_some() {
+            Some(cloned_bytes > 0)
+        } else {
+            None
+        }
+    });
+    let actual_mode = match rec.actual_mode {
+        Some(Mode::Lightweight) if clone_verified == Some(false) => {
+            if copied_bytes > 0 {
+                Some(Mode::CachedCopy)
+            } else {
+                Some(Mode::Standard)
+            }
+        }
+        other => other,
+    };
+
+    let info = WorkspaceInfo {
         workspace_id: rec.workspace_id.clone(),
         name,
         path: rec.path.clone(),
@@ -473,7 +529,11 @@ pub(super) fn inspect_record(
         branch: rec.branch.clone(),
         branch_created: rec.branch_created,
         requested_mode: rec.requested_mode,
-        actual_mode: rec.actual_mode,
+        actual_mode,
+        clone_supported,
+        clone_verified,
+        cloned_bytes,
+        copied_bytes,
         baseline_id: rec.baseline_id.clone(),
         is_git_repo: rec.is_git_repo,
         derive_source: rec.derive_source.clone(),
@@ -511,6 +571,128 @@ pub(super) fn inspect_record(
         updated_at_ms: rec.updated_at_ms,
         last_error: rec.last_error.clone(),
         warnings,
+    };
+    (info, classified_out)
+}
+
+/// 仅读取并校验 `<root>/records/*.json` 元数据记录，不触发任何兄弟工作空间的 Git 或构建锁扫描。
+/// 供 `remove` / `info` 等单目标定位场景使用，将多工作空间规模下的目标查找复杂度从 O(N) 昂贵子进程降至 O(1)。
+pub(super) fn load_raw_records_with_errors(
+    root: &Path,
+    volume: &str,
+    cancel: &CancelToken,
+) -> Result<(Vec<WorkspaceRecord>, Vec<Error>)> {
+    let records_path = root.join("records");
+    let records_dir = match Chain::open(&records_path) {
+        Ok(c) => {
+            if capabilities(c.last())?.volume != volume {
+                return Err(
+                    Error::new("VOLUME_MISMATCH", "probe", "记录目录跨卷").at(&records_path)
+                );
+            }
+            c
+        }
+        Err(e) if is_not_found(&e) => return Ok((vec![], vec![])),
+        Err(e) => return Err(e),
+    };
+
+    let mut files = names(records_dir.last(), cancel)?;
+    files.sort();
+    let mut records = vec![];
+    let mut errors = vec![];
+    for filename in files {
+        cancel.check()?;
+        if !filename.ends_with(".json") {
+            continue;
+        }
+        let rec_path = records_path.join(&filename);
+        match read_record(records_dir.last(), &filename) {
+            Ok(r) => records.push(r),
+            Err(e) => errors.push(e.stage("inspect").at(&rec_path)),
+        }
+    }
+    Ok((records, errors))
+}
+
+fn record_display_name(rec: &WorkspaceRecord) -> &str {
+    rec.name.as_deref().unwrap_or_else(|| {
+        rec.path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&rec.workspace_id)
+    })
+}
+
+fn record_matches_project(rec: &WorkspaceRecord, project_filter: Option<&str>) -> bool {
+    let Some(filter) = project_filter else {
+        return true;
+    };
+    if let Some(proj) = rec.project.as_deref() {
+        return proj == filter;
+    }
+    let (_, resolved_proj, _) = resolve_main_and_project(rec);
+    resolved_proj.as_deref() == Some(filter)
+}
+
+pub(super) fn select_raw_target<'a>(
+    records: &'a [WorkspaceRecord],
+    errors: &[Error],
+    project_filter: Option<&str>,
+    target: &str,
+) -> Result<&'a WorkspaceRecord> {
+    if target.is_empty() {
+        return Err(invalid("目标工作空间标识不能为空"));
+    }
+    let filtered: Vec<&WorkspaceRecord> = records
+        .iter()
+        .filter(|r| record_matches_project(r, project_filter))
+        .collect();
+    if let Some(&found) = filtered.iter().find(|r| r.workspace_id == target) {
+        return Ok(found);
+    }
+    if let Ok(abs) = local(Path::new(target))
+        && let Some(&found) = filtered.iter().find(|r| path_eq(&r.path, &abs))
+    {
+        return Ok(found);
+    }
+    let mut matches: Vec<&WorkspaceRecord> = filtered
+        .into_iter()
+        .filter(|r| {
+            record_display_name(r).eq_ignore_ascii_case(target)
+                || r.path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case(target))
+        })
+        .collect();
+    match matches.len() {
+        0 => {
+            if let Ok(expected) = record_file_name(target)
+                && let Some(corrupt) = errors.iter().find(|e| {
+                    e.path
+                        .as_deref()
+                        .and_then(|p| Path::new(p).file_name())
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.eq_ignore_ascii_case(&expected))
+                })
+            {
+                return Err(corrupt.clone());
+            }
+            Err(Error::new("WORKSPACE_NOT_FOUND", "locate", "未找到匹配的工作空间").at(target))
+        }
+        1 => Ok(matches.remove(0)),
+        _ => {
+            let ids: Vec<_> = matches.iter().map(|m| m.workspace_id.as_str()).collect();
+            Err(Error::new(
+                "AMBIGUOUS_TARGET",
+                "locate",
+                format!(
+                    "匹配到多个同名工作空间，请改用 workspaceId：{}",
+                    ids.join(", ")
+                ),
+            )
+            .at(target))
+        }
     }
 }
 
@@ -694,6 +876,8 @@ pub(super) fn info_in_root(
     project_filter: Option<&str>,
     target: &str,
 ) -> Result<WorkspaceInfo> {
-    let (loaded, errors) = load_all_records(root, volume, project_filter, &CancelToken::default())?;
-    Ok(select_target(&loaded, &errors, target)?.info.clone())
+    let (all_raw, errors) = load_raw_records_with_errors(root, volume, &CancelToken::default())?;
+    let rec = select_raw_target(&all_raw, &errors, project_filter, target)?;
+    let mut cache = HashMap::new();
+    Ok(inspect_record(rec, volume, false, &mut cache))
 }

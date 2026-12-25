@@ -25,6 +25,8 @@ pub use prune_git::{
     git_worktree_prune_preview,
 };
 pub use record::{RecordError, RecordState};
+#[cfg(test)]
+pub(in crate::workspace) use recovery::recover_in_root;
 pub use recovery::{RecoverItem, RecoverOptions, RecoverReport, recover};
 pub use remove::{RemoveOptions, RemoveResult, remove};
 

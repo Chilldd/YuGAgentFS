@@ -5,7 +5,7 @@ use super::{
     },
     inspect::{
         HeadPreservation, WorkspaceInfo, WorkspaceStatus, classify_worktree_status, format_sample,
-        inspect_record, load_all_records, match_worktree, select_target,
+        inspect_record_detailed, load_raw_records_with_errors, match_worktree, select_raw_target,
     },
     lease::{LeaseInfo, cleanup_stale_leases, format_leases_summary, inspect_leases},
     lock::{
@@ -14,7 +14,7 @@ use super::{
     },
     record::{
         RecordError, RecordState, WorkspaceRecord, check_nested_workspaces, delete_record_file,
-        load_all_raw_records, normalize_rel_path, now_ms, path_eq, resolve_scope, save_record,
+        normalize_rel_path, now_ms, path_eq, resolve_scope, save_record,
     },
 };
 use std::collections::{HashMap, HashSet};
@@ -365,9 +365,9 @@ pub(super) fn remove_in_root_inner(
     #[cfg(test)] hooks: &RemoveTestHooks<'_>,
 ) -> Result<RemoveResult> {
     opts.cancel.check()?;
-    let (loaded, errors) = load_all_records(root, volume, project_filter, &opts.cancel)?;
-    let found = select_target(&loaded, &errors, &opts.target)?;
-    let mut rec = found.raw.clone();
+    // 仅读取轻量 JSON 记录定位唯一目标，避免为无关兄弟工作空间触发 O(N) 次 git status 与目录锁扫描。
+    let (all_raw, errors) = load_raw_records_with_errors(root, volume, &opts.cancel)?;
+    let mut rec = select_raw_target(&all_raw, &errors, project_filter, &opts.target)?.clone();
 
     let _lock = WorkspaceLock::try_acquire(&rec.workspace_id)?.ok_or_else(|| {
         Error::new(
@@ -378,9 +378,11 @@ pub(super) fn remove_in_root_inner(
         .at(&rec.path)
     })?;
 
-    // 持锁后重新核对一次现场，避免竞态。
+    // 持锁后对目标工作空间执行一次权威现场核查（--force 模式跳过耗时的全量 ignored git status，
+    // 保留全部身份、嵌套、租约、构建锁与 Git 登记安全检查）。
     let mut cache = HashMap::new();
-    let info = inspect_record(&rec, volume, true, &mut cache);
+    let (info, preflight_classified) =
+        inspect_record_detailed(&rec, volume, true, opts.force, &mut cache);
     if info.status == WorkspaceStatus::IdentityMismatch {
         return Err(unsafe_path("目标路径身份不符或含不安全链接，拒绝自动删除").at(&info.path));
     }
@@ -390,7 +392,6 @@ pub(super) fn remove_in_root_inner(
         info.main_repo.as_deref(),
         info.project.as_deref(),
     )?;
-    let all_raw = load_all_raw_records(root, volume, &opts.cancel)?;
     let target_dir_id = (info.directory_exists && info.identity_matched).then_some(&rec.id);
     check_nested_workspaces(&all_raw, &rec.workspace_id, &info.path, target_dir_id)?;
 
@@ -486,18 +487,23 @@ pub(super) fn remove_in_root_inner(
                 )
                 .at(&info.path));
             }
-            let raw_status = git::preflight_status(&info.path).map_err(|e| {
-                Error::new(
-                    "DIRTY_WORKSPACE",
-                    "preflight",
-                    format!(
-                        "无法确认工作空间是否干净（{}），请核实后使用 --force",
-                        e.message
-                    ),
-                )
-                .at(&info.path)
-            })?;
-            let classified = classify_worktree_status(raw_status, &rec.managed_cache_paths);
+            let classified = match preflight_classified {
+                Some(c) => c,
+                None => {
+                    let raw_status = git::preflight_status(&info.path).map_err(|e| {
+                        Error::new(
+                            "DIRTY_WORKSPACE",
+                            "preflight",
+                            format!(
+                                "无法确认工作空间是否干净（{}），请核实后使用 --force",
+                                e.message
+                            ),
+                        )
+                        .at(&info.path)
+                    })?;
+                    classify_worktree_status(raw_status, &rec.managed_cache_paths)
+                }
+            };
             if !classified.tracked_modified.is_empty() {
                 return Err(Error::new(
                     "DIRTY_WORKSPACE",
@@ -551,7 +557,10 @@ pub(super) fn remove_in_root_inner(
             .main_repo
             .as_deref()
             .ok_or_else(|| Error::new("GIT_ERROR", "preflight", "找不到主仓，无法删除分支"))?;
-        let entries = git::list_worktrees(main)?;
+        let entries = match cache.get(main) {
+            Some(Ok(cached)) => cached.clone(),
+            _ => git::list_worktrees(main)?,
+        };
         let used_elsewhere = entries.iter().any(|e| {
             !path_eq(&e.path, &info.path)
                 && e.branch

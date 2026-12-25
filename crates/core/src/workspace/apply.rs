@@ -1458,6 +1458,12 @@ fn run_apply(engine: &Engine, o: &BaselineApplyOptions, run: bool) -> Result<Bas
         path: wt_path.clone(),
         requested_mode: o.mode,
         actual_mode,
+        clone_supported: describe(&mgmt.volume)
+            .map(|c| c.can_clone())
+            .unwrap_or(false),
+        clone_verified: None,
+        cloned_bytes: 0,
+        copied_bytes: 0,
         management: mgmt.clone(),
         directory_created: true,
         workspace_created: true,

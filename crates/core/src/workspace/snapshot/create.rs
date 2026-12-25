@@ -217,7 +217,7 @@ pub fn create_snapshot(engine: &Engine, opts: &SnapshotCreateOptions) -> Result<
     create_snapshot_with_layout(engine, opts, info, true)
 }
 
-pub(super) fn create_snapshot_with_layout(
+pub(in crate::workspace) fn create_snapshot_with_layout(
     engine: &Engine,
     opts: &SnapshotCreateOptions,
     mut mgmt: crate::workspace::Initialization,

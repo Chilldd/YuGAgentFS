@@ -109,7 +109,7 @@ pub fn recover(opts: &RecoverOptions) -> Result<RecoverReport> {
     )
 }
 
-pub(super) fn recover_in_root(
+pub(in crate::workspace) fn recover_in_root(
     root: &Path,
     volume: &str,
     project_filter: Option<&str>,
@@ -620,6 +620,15 @@ pub(super) fn recover_in_root(
     }
 
     if opts.target.is_none() {
+        crate::workspace::derive::recover_apply_intents(
+            root,
+            volume,
+            project_filter,
+            opts.dry_run,
+            &opts.cancel,
+            &mut report,
+            &mut errors,
+        )?;
         if !errors.is_empty() {
             report
                 .warnings
