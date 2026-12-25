@@ -7,9 +7,12 @@ use super::{
         DeepSample, OperationEvent, OperationStatus, STATS_SCHEMA_VERSION, VolumeSample,
         project_identity_from_key,
     },
-    store::{StatsConfig, StatsStore, i64_to_u64, retry_sqlite, sqlite_err, u64_to_i64},
+    store::{
+        StatsConfig, StatsStore, i64_to_u64, read_schema_version, retry_sqlite, sqlite_err,
+        u64_to_i64,
+    },
 };
-use crate::{Error, Result, workspace};
+use crate::{Error, Result, volume, workspace};
 use rusqlite::{params, types::Value as SqlValue};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -204,6 +207,8 @@ pub struct SummaryFilter {
     pub range: TimeRange,
     pub repo: Option<PathBuf>,
     pub project_id: Option<String>,
+    pub workspace_id: Option<String>,
+    pub volume_id: Option<String>,
     pub app_version: Option<String>,
     pub operation_kind: Option<String>,
     pub group_by: Option<SummaryGroupBy>,
@@ -268,6 +273,14 @@ pub struct SummaryReport {
     pub range: TimeRange,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capacity_scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shared_volume_ids: Vec<String>,
     pub has_records: bool,
     pub operations_total: u64,
     pub operations_succeeded: u64,
@@ -312,7 +325,13 @@ pub fn query_summary(cfg: &StatsConfig, filter: &SummaryFilter) -> Result<Summar
 
     let Some(store) = StatsStore::open_read(cfg)? else {
         notes.push("本地统计库尚未产生记录".into());
-        return Ok(empty_summary(filter.range.clone(), project_id, notes));
+        return Ok(empty_summary(
+            filter.range.clone(),
+            project_id,
+            filter.workspace_id.clone(),
+            filter.volume_id.clone(),
+            notes,
+        ));
     };
 
     let mut sql = String::from(
@@ -330,6 +349,8 @@ pub fn query_summary(cfg: &StatsConfig, filter: &SummaryFilter) -> Result<Summar
         &mut params_vec,
         &filter.range,
         project_id.as_deref(),
+        filter.workspace_id.as_deref(),
+        filter.volume_id.as_deref(),
         filter.app_version.as_deref(),
         filter.operation_kind.as_deref(),
     );
@@ -529,9 +550,26 @@ pub fn query_summary(cfg: &StatsConfig, filter: &SummaryFilter) -> Result<Summar
         })
         .collect();
 
-    let latest_volume_sample = load_latest_volume_sample(&store)?;
-    let volume_capacity_period = load_capacity_period_summary(&store, &filter.range)?;
-    let latest_deep_sample = load_latest_deep_sample(&store)?;
+    let db_schema_ver = read_schema_version(store.conn()).unwrap_or(1);
+    let (latest_volume_sample, volume_capacity_period, capacity_scope, shared_volume_ids) =
+        load_scoped_volume_capacity(
+            &store,
+            db_schema_ver,
+            &filter.range,
+            project_id.as_deref(),
+            filter.repo.as_deref(),
+            filter.volume_id.as_deref(),
+            &mut notes,
+        )?;
+    let latest_deep_sample = load_latest_deep_sample(
+        &store,
+        db_schema_ver,
+        &filter.range,
+        project_id.as_deref(),
+        filter.workspace_id.as_deref(),
+        filter.volume_id.as_deref(),
+        &mut notes,
+    )?;
 
     if total == 0 {
         notes.push("所选时间与过滤条件下暂无操作记录".into());
@@ -541,6 +579,10 @@ pub fn query_summary(cfg: &StatsConfig, filter: &SummaryFilter) -> Result<Summar
         stats_schema_version: STATS_SCHEMA_VERSION,
         range: filter.range.clone(),
         project_id,
+        workspace_id: filter.workspace_id.clone(),
+        volume_id: filter.volume_id.clone(),
+        capacity_scope,
+        shared_volume_ids,
         has_records: total > 0,
         operations_total: total,
         operations_succeeded: succeeded,
@@ -571,12 +613,18 @@ pub fn query_summary(cfg: &StatsConfig, filter: &SummaryFilter) -> Result<Summar
 fn empty_summary(
     range: TimeRange,
     project_id: Option<String>,
+    workspace_id: Option<String>,
+    volume_id: Option<String>,
     notes: Vec<String>,
 ) -> SummaryReport {
     SummaryReport {
         stats_schema_version: STATS_SCHEMA_VERSION,
         range,
         project_id,
+        workspace_id,
+        volume_id,
+        capacity_scope: None,
+        shared_volume_ids: vec![],
         has_records: false,
         operations_total: 0,
         operations_succeeded: 0,
@@ -609,6 +657,8 @@ pub struct HistoryFilter {
     pub range: TimeRange,
     pub repo: Option<PathBuf>,
     pub project_id: Option<String>,
+    pub workspace_id: Option<String>,
+    pub volume_id: Option<String>,
     pub app_version: Option<String>,
     pub operation_kind: Option<String>,
     pub limit: u64,
@@ -621,6 +671,8 @@ impl Default for HistoryFilter {
             range: TimeRange::default(),
             repo: None,
             project_id: None,
+            workspace_id: None,
+            volume_id: None,
             app_version: None,
             operation_kind: None,
             limit: DEFAULT_HISTORY_LIMIT,
@@ -661,6 +713,8 @@ pub fn query_history(cfg: &StatsConfig, filter: &HistoryFilter) -> Result<Histor
         &mut params_vec,
         &filter.range,
         project_id.as_deref(),
+        filter.workspace_id.as_deref(),
+        filter.volume_id.as_deref(),
         filter.app_version.as_deref(),
         filter.operation_kind.as_deref(),
     );
@@ -837,6 +891,10 @@ pub struct VolumeGenerationDelta {
     pub observed_host_allocated_delta_bytes: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observed_volume_used_delta_bytes: Option<i64>,
+    #[serde(default)]
+    pub shared_by_projects: bool,
+    #[serde(default)]
+    pub associated_project_count: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -856,7 +914,7 @@ pub fn query_capacity(
     cfg: &StatsConfig,
     filter: &CapacityQueryFilter,
 ) -> Result<CapacityHistoryReport> {
-    let notes = vec![
+    let mut notes = vec![
         "容量采样为离散时间点记录，不补零、不插值；宿主占用变化为观测值，不自动归因于单次工作空间删除"
             .into(),
     ];
@@ -914,7 +972,9 @@ pub fn query_capacity(
             .or_default()
             .push(s);
     }
+    let db_schema_ver = read_schema_version(store.conn()).unwrap_or(1);
     let mut generation_summaries = Vec::new();
+    let mut shared_vol_noted = std::collections::BTreeSet::new();
     for ((vid, img_gen), group) in by_gen {
         let first = group.first().unwrap();
         let last = group.last().unwrap();
@@ -926,6 +986,13 @@ pub fn query_capacity(
             (Some(a), Some(b)) => i64::try_from(i128::from(b) - i128::from(a)).ok(),
             _ => None,
         };
+        let project_count = count_distinct_projects_on_volume(&store, db_schema_ver, &vid)?;
+        let shared = project_count > 1;
+        if shared && shared_vol_noted.insert(vid.clone()) {
+            notes.push(format!(
+                "工作卷 {vid} 由 {project_count} 个项目共享，其容量变化属于整卷观测值，不得归属于其中单个项目"
+            ));
+        }
         generation_summaries.push(VolumeGenerationDelta {
             volume_id: vid,
             image_generation: img_gen,
@@ -934,6 +1001,8 @@ pub fn query_capacity(
             last_sampled_at_utc_ms: last.sampled_at_utc_ms,
             observed_host_allocated_delta_bytes: host_delta,
             observed_volume_used_delta_bytes: used_delta,
+            shared_by_projects: shared,
+            associated_project_count: project_count,
         });
     }
 
@@ -981,7 +1050,16 @@ pub fn export_events_stream(
          WHERE 1=1",
     );
     let mut params_vec: Vec<SqlValue> = Vec::new();
-    append_event_filters(&mut sql, &mut params_vec, range, None, None, None);
+    append_event_filters(
+        &mut sql,
+        &mut params_vec,
+        range,
+        None,
+        None,
+        None,
+        None,
+        None,
+    );
     sql.push_str(" ORDER BY e.started_at_utc_ms ASC, e.operation_id ASC");
 
     let mut stmt = store.conn().prepare(&sql).map_err(sqlite_err)?;
@@ -1121,11 +1199,14 @@ fn count_before(conn: &rusqlite::Connection, sql: &str, cutoff: i64) -> Result<u
     Ok(i64_to_u64(n).unwrap_or(0))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn append_event_filters(
     sql: &mut String,
     params_vec: &mut Vec<SqlValue>,
     range: &TimeRange,
     project_id: Option<&str>,
+    workspace_id: Option<&str>,
+    volume_id: Option<&str>,
     app_version: Option<&str>,
     operation_kind: Option<&str>,
 ) {
@@ -1140,6 +1221,14 @@ fn append_event_filters(
     if let Some(pid) = project_id {
         sql.push_str(" AND e.project_id = ?");
         params_vec.push(SqlValue::from(pid.to_owned()));
+    }
+    if let Some(ws) = workspace_id {
+        sql.push_str(" AND e.workspace_id = ?");
+        params_vec.push(SqlValue::from(ws.to_owned()));
+    }
+    if let Some(vid) = volume_id {
+        sql.push_str(" AND e.volume_id = ?");
+        params_vec.push(SqlValue::from(vid.to_owned()));
     }
     if let Some(ver) = app_version {
         sql.push_str(" AND b.version = ?");
@@ -1210,15 +1299,193 @@ fn map_volume_sample_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<VolumeSamp
     })
 }
 
+/// 统计同一工作卷上关联的不同项目数量（同时考虑操作事件与 v2 深度采样）。
+fn count_distinct_projects_on_volume(
+    store: &StatsStore,
+    db_schema_ver: u32,
+    volume_id: &str,
+) -> Result<u64> {
+    let sql = if db_schema_ver >= 2 {
+        "SELECT COUNT(*) FROM (
+            SELECT project_id FROM operation_events WHERE volume_id = ?1 AND project_id IS NOT NULL
+            UNION
+            SELECT project_id FROM deep_samples WHERE volume_id = ?1 AND project_id IS NOT NULL
+        )"
+    } else {
+        "SELECT COUNT(DISTINCT project_id) FROM operation_events WHERE volume_id = ?1 AND project_id IS NOT NULL"
+    };
+    let n: i64 = store
+        .conn()
+        .query_row(sql, params![volume_id], |r| r.get(0))
+        .map_err(sqlite_err)?;
+    Ok(i64_to_u64(n).unwrap_or(0))
+}
+
+/// 查出指定项目关联的全部工作卷 ID。
+fn discover_project_volumes(
+    store: &StatsStore,
+    db_schema_ver: u32,
+    project_id: &str,
+    repo: Option<&Path>,
+) -> Result<Vec<String>> {
+    let sql = if db_schema_ver >= 2 {
+        "SELECT DISTINCT volume_id FROM (
+            SELECT volume_id FROM operation_events WHERE project_id = ?1 AND volume_id IS NOT NULL
+            UNION
+            SELECT volume_id FROM deep_samples WHERE project_id = ?1 AND volume_id IS NOT NULL
+        ) ORDER BY volume_id ASC"
+    } else {
+        "SELECT DISTINCT volume_id FROM operation_events WHERE project_id = ?1 AND volume_id IS NOT NULL ORDER BY volume_id ASC"
+    };
+    let mut stmt = store.conn().prepare(sql).map_err(sqlite_err)?;
+    let rows = stmt
+        .query_map(params![project_id], |r| r.get::<_, String>(0))
+        .map_err(sqlite_err)?;
+    let mut vols = Vec::new();
+    for r in rows {
+        let v = r.map_err(sqlite_err)?;
+        if !v.is_empty() {
+            vols.push(v);
+        }
+    }
+    if vols.is_empty()
+        && let Some(repo_path) = repo
+        && let Some(vid) = volume::resolve_canonical_volume_id(repo_path)
+    {
+        vols.push(vid);
+    }
+    Ok(vols)
+}
+
+fn count_distinct_volumes_in_range(store: &StatsStore, range: &TimeRange) -> Result<u64> {
+    let mut sql = String::from("SELECT COUNT(DISTINCT volume_id) FROM volume_samples WHERE 1=1");
+    let mut params_vec: Vec<SqlValue> = Vec::new();
+    if let Some(from) = range.from_utc_ms {
+        sql.push_str(" AND sampled_at_utc_ms >= ?");
+        params_vec.push(SqlValue::from(u64_to_i64(from).unwrap_or(i64::MAX)));
+    }
+    if let Some(to) = range.to_utc_ms {
+        sql.push_str(" AND sampled_at_utc_ms < ?");
+        params_vec.push(SqlValue::from(u64_to_i64(to).unwrap_or(i64::MAX)));
+    }
+    let n: i64 = store
+        .conn()
+        .query_row(&sql, rusqlite::params_from_iter(params_vec.iter()), |r| {
+            r.get(0)
+        })
+        .map_err(sqlite_err)?;
+    Ok(i64_to_u64(n).unwrap_or(0))
+}
+
+#[allow(clippy::type_complexity)]
+fn load_scoped_volume_capacity(
+    store: &StatsStore,
+    db_schema_ver: u32,
+    range: &TimeRange,
+    project_id: Option<&str>,
+    repo: Option<&Path>,
+    explicit_volume_id: Option<&str>,
+    notes: &mut Vec<String>,
+) -> Result<(
+    Option<VolumeSample>,
+    Option<CapacityPeriodSummary>,
+    Option<String>,
+    Vec<String>,
+)> {
+    // 1. 显式指定了 --volume
+    if let Some(vid) = explicit_volume_id {
+        if project_id.is_some() {
+            let proj_cnt = count_distinct_projects_on_volume(store, db_schema_ver, vid)?;
+            if proj_cnt > 1 {
+                notes.push(format!(
+                    "工作卷 {vid} 由 {proj_cnt} 个项目共享，为避免误归属，不将整卷容量及变化归属于单个项目；请去掉项目过滤后使用 stats capacity --volume {vid} 查看卷级容量"
+                ));
+                return Ok((
+                    None,
+                    None,
+                    Some("shared-volume-unattributed".into()),
+                    vec![vid.to_owned()],
+                ));
+            }
+        }
+        let latest = load_latest_volume_sample(store, range, Some(vid))?;
+        let period = load_capacity_period_summary(store, range, Some(vid))?;
+        return Ok((latest, period, Some("volume".into()), vec![]));
+    }
+
+    // 2. 按项目过滤（绝不泄露其他卷或共享卷的全局容量变化）
+    if let Some(pid) = project_id {
+        let vols = discover_project_volumes(store, db_schema_ver, pid, repo)?;
+        if vols.is_empty() {
+            notes.push("当前项目尚未关联到具体工作卷，不返回全局卷容量采样".into());
+            return Ok((None, None, Some("no-associated-volume".into()), vec![]));
+        }
+        if vols.len() > 1 {
+            notes.push(format!(
+                "当前项目跨越 {} 个工作卷（{}），不混算整卷容量；请使用 --volume 或 stats capacity 分卷查看",
+                vols.len(),
+                vols.join(", ")
+            ));
+            return Ok((None, None, Some("multi-volume-unattributed".into()), vec![]));
+        }
+        let vid = &vols[0];
+        let proj_cnt = count_distinct_projects_on_volume(store, db_schema_ver, vid)?;
+        if proj_cnt > 1 {
+            notes.push(format!(
+                "工作卷 {vid} 由 {proj_cnt} 个项目共享，为避免误归属，不将整卷容量及变化归属于单个项目；请使用 yugfs stats capacity --volume {vid} 查看卷级容量"
+            ));
+            return Ok((
+                None,
+                None,
+                Some("shared-volume-unattributed".into()),
+                vec![vid.clone()],
+            ));
+        }
+        let latest = load_latest_volume_sample(store, range, Some(vid))?;
+        let period = load_capacity_period_summary(store, range, Some(vid))?;
+        notes.push(format!(
+            "容量采样已限定为该项目所在工作卷 {vid} 与所选时间范围（仍反映整卷空间，含 YuGFS 之外文件）"
+        ));
+        return Ok((
+            latest,
+            period,
+            Some("project-exclusive-volume".into()),
+            vec![],
+        ));
+    }
+
+    // 3. 全局视图：严格按所选时间范围过滤；若时间范围内包含多个不同卷，不混算单一峰值/变化
+    let distinct_vols = count_distinct_volumes_in_range(store, range)?;
+    let latest = load_latest_volume_sample(store, range, None)?;
+    if distinct_vols > 1 {
+        notes.push(format!(
+            "所选时间范围内包含 {distinct_vols} 个不同工作卷的容量样本，未汇总跨卷周期峰值；请指定 --volume 或使用 stats capacity 分卷查看"
+        ));
+        return Ok((
+            latest,
+            None,
+            Some("multi-volume-unattributed".into()),
+            vec![],
+        ));
+    }
+    let period = load_capacity_period_summary(store, range, None)?;
+    Ok((latest, period, Some("global".into()), vec![]))
+}
+
 fn load_capacity_period_summary(
     store: &StatsStore,
     range: &TimeRange,
+    volume_id: Option<&str>,
 ) -> Result<Option<CapacityPeriodSummary>> {
     let mut sql = String::from(
         "SELECT COUNT(*), MAX(volume_used_bytes), MAX(host_allocated_bytes), MIN(host_allocated_bytes)
          FROM volume_samples WHERE 1=1",
     );
     let mut params_vec: Vec<SqlValue> = Vec::new();
+    if let Some(vid) = volume_id {
+        sql.push_str(" AND volume_id = ?");
+        params_vec.push(SqlValue::from(vid.to_owned()));
+    }
     if let Some(from) = range.from_utc_ms {
         sql.push_str(" AND sampled_at_utc_ms >= ?");
         params_vec.push(SqlValue::from(u64_to_i64(from).unwrap_or(i64::MAX)));
@@ -1242,6 +1509,9 @@ fn load_capacity_period_summary(
     let mut latest_sql = String::from(
         "SELECT volume_used_bytes, host_allocated_bytes FROM volume_samples WHERE 1=1",
     );
+    if volume_id.is_some() {
+        latest_sql.push_str(" AND volume_id = ?");
+    }
     if range.from_utc_ms.is_some() {
         latest_sql.push_str(" AND sampled_at_utc_ms >= ?");
     }
@@ -1268,22 +1538,40 @@ fn load_capacity_period_summary(
     }))
 }
 
-fn load_latest_volume_sample(store: &StatsStore) -> Result<Option<VolumeSample>> {
-    let mut stmt = store
-        .conn()
-        .prepare(
-            "SELECT sample_id, volume_id, image_generation, build_id, operation_id,
-                    sampled_at_utc_ms, managed, is_physical_dev_drive,
-                    virtual_bytes, volume_used_bytes, volume_free_bytes,
-                    image_length, host_allocated_bytes, host_free_bytes,
-                    image_sparse, sample_status, trigger
-             FROM volume_samples
-             ORDER BY sampled_at_utc_ms DESC, sample_id DESC
-             LIMIT 1",
-        )
-        .map_err(sqlite_err)?;
+fn load_latest_volume_sample(
+    store: &StatsStore,
+    range: &TimeRange,
+    volume_id: Option<&str>,
+) -> Result<Option<VolumeSample>> {
+    let mut sql = String::from(
+        "SELECT sample_id, volume_id, image_generation, build_id, operation_id,
+                sampled_at_utc_ms, managed, is_physical_dev_drive,
+                virtual_bytes, volume_used_bytes, volume_free_bytes,
+                image_length, host_allocated_bytes, host_free_bytes,
+                image_sparse, sample_status, trigger
+         FROM volume_samples
+         WHERE 1=1",
+    );
+    let mut params_vec: Vec<SqlValue> = Vec::new();
+    if let Some(vid) = volume_id {
+        sql.push_str(" AND volume_id = ?");
+        params_vec.push(SqlValue::from(vid.to_owned()));
+    }
+    if let Some(from) = range.from_utc_ms {
+        sql.push_str(" AND sampled_at_utc_ms >= ?");
+        params_vec.push(SqlValue::from(u64_to_i64(from).unwrap_or(i64::MAX)));
+    }
+    if let Some(to) = range.to_utc_ms {
+        sql.push_str(" AND sampled_at_utc_ms < ?");
+        params_vec.push(SqlValue::from(u64_to_i64(to).unwrap_or(i64::MAX)));
+    }
+    sql.push_str(" ORDER BY sampled_at_utc_ms DESC, sample_id DESC LIMIT 1");
+    let mut stmt = store.conn().prepare(&sql).map_err(sqlite_err)?;
     let mut rows = stmt
-        .query_map([], map_volume_sample_row)
+        .query_map(
+            rusqlite::params_from_iter(params_vec.iter()),
+            map_volume_sample_row,
+        )
         .map_err(sqlite_err)?;
     match rows.next() {
         Some(r) => Ok(Some(r.map_err(sqlite_err)?)),
@@ -1291,40 +1579,92 @@ fn load_latest_volume_sample(store: &StatsStore) -> Result<Option<VolumeSample>>
     }
 }
 
-fn load_latest_deep_sample(store: &StatsStore) -> Result<Option<DeepSample>> {
-    let mut stmt = store
-        .conn()
-        .prepare(
-            "SELECT sample_id, scope_kind, scope_id, scope_definition, sampled_at_utc_ms,
+fn load_latest_deep_sample(
+    store: &StatsStore,
+    db_schema_ver: u32,
+    range: &TimeRange,
+    project_id: Option<&str>,
+    workspace_id: Option<&str>,
+    volume_id: Option<&str>,
+    notes: &mut Vec<String>,
+) -> Result<Option<DeepSample>> {
+    let has_scope_filter = project_id.is_some() || workspace_id.is_some() || volume_id.is_some();
+    if db_schema_ver < 2 && has_scope_filter {
+        notes.push("历史统计库为 schema v1，深度物理簇快照缺少项目/工作空间/卷关联字段，过滤视图不返回全局深度快照".into());
+        return Ok(None);
+    }
+
+    let mut sql = if db_schema_ver >= 2 {
+        String::from(
+            "SELECT sample_id, scope_kind, scope_id, project_id, workspace_id, volume_id,
+                    scope_definition, sampled_at_utc_ms,
                     build_id, logical_bytes, deduped_physical_bytes, shared_physical_bytes,
                     unique_physical_bytes, unallocated_bytes, file_count, failed_count,
                     skipped_links, measurement_complete, probe_ms, caveats_json
              FROM deep_samples
-             ORDER BY sampled_at_utc_ms DESC, sample_id DESC
-             LIMIT 1",
+             WHERE 1=1",
         )
-        .map_err(sqlite_err)?;
+    } else {
+        String::from(
+            "SELECT sample_id, scope_kind, scope_id, NULL, NULL, NULL,
+                    scope_definition, sampled_at_utc_ms,
+                    build_id, logical_bytes, deduped_physical_bytes, shared_physical_bytes,
+                    unique_physical_bytes, unallocated_bytes, file_count, failed_count,
+                    skipped_links, measurement_complete, probe_ms, caveats_json
+             FROM deep_samples
+             WHERE 1=1",
+        )
+    };
+    let mut params_vec: Vec<SqlValue> = Vec::new();
+    if let Some(from) = range.from_utc_ms {
+        sql.push_str(" AND sampled_at_utc_ms >= ?");
+        params_vec.push(SqlValue::from(u64_to_i64(from).unwrap_or(i64::MAX)));
+    }
+    if let Some(to) = range.to_utc_ms {
+        sql.push_str(" AND sampled_at_utc_ms < ?");
+        params_vec.push(SqlValue::from(u64_to_i64(to).unwrap_or(i64::MAX)));
+    }
+    if db_schema_ver >= 2 {
+        if let Some(pid) = project_id {
+            sql.push_str(" AND project_id = ?");
+            params_vec.push(SqlValue::from(pid.to_owned()));
+        }
+        if let Some(ws) = workspace_id {
+            sql.push_str(" AND workspace_id = ?");
+            params_vec.push(SqlValue::from(ws.to_owned()));
+        }
+        if let Some(vid) = volume_id {
+            sql.push_str(" AND volume_id = ?");
+            params_vec.push(SqlValue::from(vid.to_owned()));
+        }
+    }
+    sql.push_str(" ORDER BY sampled_at_utc_ms DESC, sample_id DESC LIMIT 1");
+
+    let mut stmt = store.conn().prepare(&sql).map_err(sqlite_err)?;
     let mut rows = stmt
-        .query_map([], |row| {
-            let caveats_raw: String = row.get(16)?;
+        .query_map(rusqlite::params_from_iter(params_vec.iter()), |row| {
+            let caveats_raw: String = row.get(19)?;
             let caveats: Vec<String> = serde_json::from_str(&caveats_raw).unwrap_or_default();
             Ok(DeepSample {
                 sample_id: row.get(0)?,
                 scope_kind: row.get(1)?,
                 scope_id: row.get(2)?,
-                scope_definition: row.get(3)?,
-                sampled_at_utc_ms: i64_to_u64(row.get::<_, i64>(4)?).unwrap_or(0),
-                build_id: row.get(5)?,
-                logical_bytes: i64_to_u64(row.get::<_, i64>(6)?).unwrap_or(0),
-                deduped_physical_bytes: i64_to_u64(row.get::<_, i64>(7)?).unwrap_or(0),
-                shared_physical_bytes: i64_to_u64(row.get::<_, i64>(8)?).unwrap_or(0),
-                unique_physical_bytes: i64_to_u64(row.get::<_, i64>(9)?).unwrap_or(0),
-                unallocated_bytes: i64_to_u64(row.get::<_, i64>(10)?).unwrap_or(0),
-                file_count: i64_to_u64(row.get::<_, i64>(11)?).unwrap_or(0),
-                failed_count: i64_to_u64(row.get::<_, i64>(12)?).unwrap_or(0),
-                skipped_links: i64_to_u64(row.get::<_, i64>(13)?).unwrap_or(0),
-                measurement_complete: row.get::<_, i64>(14)? != 0,
-                probe_ms: i64_to_u64(row.get::<_, i64>(15)?).unwrap_or(0),
+                project_id: row.get(3)?,
+                workspace_id: row.get(4)?,
+                volume_id: row.get(5)?,
+                scope_definition: row.get(6)?,
+                sampled_at_utc_ms: i64_to_u64(row.get::<_, i64>(7)?).unwrap_or(0),
+                build_id: row.get(8)?,
+                logical_bytes: i64_to_u64(row.get::<_, i64>(9)?).unwrap_or(0),
+                deduped_physical_bytes: i64_to_u64(row.get::<_, i64>(10)?).unwrap_or(0),
+                shared_physical_bytes: i64_to_u64(row.get::<_, i64>(11)?).unwrap_or(0),
+                unique_physical_bytes: i64_to_u64(row.get::<_, i64>(12)?).unwrap_or(0),
+                unallocated_bytes: i64_to_u64(row.get::<_, i64>(13)?).unwrap_or(0),
+                file_count: i64_to_u64(row.get::<_, i64>(14)?).unwrap_or(0),
+                failed_count: i64_to_u64(row.get::<_, i64>(15)?).unwrap_or(0),
+                skipped_links: i64_to_u64(row.get::<_, i64>(16)?).unwrap_or(0),
+                measurement_complete: row.get::<_, i64>(17)? != 0,
+                probe_ms: i64_to_u64(row.get::<_, i64>(18)?).unwrap_or(0),
                 caveats,
             })
         })

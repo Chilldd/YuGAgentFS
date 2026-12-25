@@ -186,6 +186,21 @@ pub fn collect_and_record_sample_with_config(
                         },
                     ) {
                         Ok(deep) => {
+                            let scoped_project_id = if opts.all {
+                                None
+                            } else {
+                                workspace::resolve_project_key(&opts.repo)
+                                    .ok()
+                                    .map(|k| super::event::project_identity_from_key(&k, true).0)
+                            };
+                            let scoped_volume_id = if opts.all {
+                                None
+                            } else {
+                                volume_samples
+                                    .first()
+                                    .map(|v| v.volume_id.clone())
+                                    .or_else(|| volume::resolve_canonical_volume_id(&opts.repo))
+                            };
                             deep_sample = Some(DeepSample {
                                 sample_id: crate::operation_id(),
                                 scope_kind: if opts.all {
@@ -193,7 +208,10 @@ pub fn collect_and_record_sample_with_config(
                                 } else {
                                     "project-workspaces".into()
                                 },
-                                scope_id: None,
+                                scope_id: scoped_project_id.clone(),
+                                project_id: scoped_project_id,
+                                workspace_id: None,
+                                volume_id: scoped_volume_id,
                                 scope_definition: format!(
                                     "{} active workspace(s); excludes source repo and global tool caches",
                                     active_paths.len()

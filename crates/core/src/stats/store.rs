@@ -675,20 +675,25 @@ impl StatsStore {
             upsert_build_sql(&tx, build, sample.sampled_at_utc_ms)?;
             tx.execute(
                 "INSERT OR IGNORE INTO deep_samples (
-                    sample_id, scope_kind, scope_id, scope_definition, sampled_at_utc_ms,
+                    sample_id, scope_kind, scope_id, project_id, workspace_id, volume_id,
+                    scope_definition, sampled_at_utc_ms,
                     build_id, logical_bytes, deduped_physical_bytes, shared_physical_bytes,
                     unique_physical_bytes, unallocated_bytes, file_count, failed_count,
                     skipped_links, measurement_complete, probe_ms, caveats_json
                 ) VALUES (
-                    ?1, ?2, ?3, ?4, ?5,
-                    ?6, ?7, ?8, ?9,
-                    ?10, ?11, ?12, ?13,
-                    ?14, ?15, ?16, ?17
+                    ?1, ?2, ?3, ?4, ?5, ?6,
+                    ?7, ?8,
+                    ?9, ?10, ?11, ?12,
+                    ?13, ?14, ?15, ?16,
+                    ?17, ?18, ?19, ?20
                 )",
                 params![
                     sample.sample_id,
                     sample.scope_kind,
                     sample.scope_id,
+                    sample.project_id,
+                    sample.workspace_id,
+                    sample.volume_id,
                     sample.scope_definition,
                     u64_to_i64(sample.sampled_at_utc_ms).unwrap_or(i64::MAX),
                     sample.build_id,
@@ -851,6 +856,18 @@ pub(crate) fn read_schema_version(conn: &Connection) -> Result<u32> {
     u32::try_from(ver).map_err(|_| Error::new("STATS_DB_CORRUPT", "stats", "统计数据库版本号无效"))
 }
 
+fn table_has_column(conn: &Connection, table: &str, col: &str) -> rusqlite::Result<bool> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let name: String = row.get(1)?;
+        if name.eq_ignore_ascii_case(col) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn migrate_if_needed(conn: &Connection) -> Result<()> {
     let ver = read_schema_version(conn)?;
     if ver == STATS_SCHEMA_VERSION {
@@ -859,17 +876,29 @@ fn migrate_if_needed(conn: &Connection) -> Result<()> {
     if ver > STATS_SCHEMA_VERSION {
         return Err(unsupported_schema_err(ver, "已禁用写入"));
     }
-    if ver == 0 {
-        retry_sqlite(|| {
-            let tx = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
-            let current_ver: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-            if current_ver == 0 {
-                tx.execute_batch(SCHEMA_V1_SQL)?;
-                tx.pragma_update(None, "user_version", STATS_SCHEMA_VERSION)?;
+    retry_sqlite(|| {
+        let tx = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+        let mut current_ver: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if current_ver == 0 {
+            tx.execute_batch(SCHEMA_V2_SQL)?;
+            tx.pragma_update(None, "user_version", STATS_SCHEMA_VERSION)?;
+            current_ver = i64::from(STATS_SCHEMA_VERSION);
+        }
+        if current_ver == 1 {
+            if !table_has_column(&tx, "deep_samples", "project_id")? {
+                tx.execute("ALTER TABLE deep_samples ADD COLUMN project_id TEXT", [])?;
             }
-            tx.commit()
-        })?;
-    }
+            if !table_has_column(&tx, "deep_samples", "workspace_id")? {
+                tx.execute("ALTER TABLE deep_samples ADD COLUMN workspace_id TEXT", [])?;
+            }
+            if !table_has_column(&tx, "deep_samples", "volume_id")? {
+                tx.execute("ALTER TABLE deep_samples ADD COLUMN volume_id TEXT", [])?;
+            }
+            tx.execute_batch(MIGRATE_V1_TO_V2_INDEXES_SQL)?;
+            tx.pragma_update(None, "user_version", STATS_SCHEMA_VERSION)?;
+        }
+        tx.commit()
+    })?;
     Ok(())
 }
 
@@ -926,7 +955,16 @@ pub(crate) fn sqlite_err(e: rusqlite::Error) -> Error {
     )
 }
 
-const SCHEMA_V1_SQL: &str = r#"
+const MIGRATE_V1_TO_V2_INDEXES_SQL: &str = r#"
+CREATE INDEX IF NOT EXISTS idx_op_events_volume_project
+    ON operation_events(volume_id, project_id);
+CREATE INDEX IF NOT EXISTS idx_deep_samples_project_time
+    ON deep_samples(project_id, sampled_at_utc_ms);
+CREATE INDEX IF NOT EXISTS idx_deep_samples_volume_time
+    ON deep_samples(volume_id, sampled_at_utc_ms);
+"#;
+
+const SCHEMA_V2_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS builds (
     build_id TEXT PRIMARY KEY,
     version TEXT NOT NULL,
@@ -982,6 +1020,8 @@ CREATE INDEX IF NOT EXISTS idx_op_events_build_kind_started
     ON operation_events(build_id, kind, started_at_utc_ms);
 CREATE INDEX IF NOT EXISTS idx_op_events_kind_started
     ON operation_events(kind, started_at_utc_ms);
+CREATE INDEX IF NOT EXISTS idx_op_events_volume_project
+    ON operation_events(volume_id, project_id);
 
 CREATE TABLE IF NOT EXISTS volume_samples (
     sample_id TEXT PRIMARY KEY,
@@ -1012,6 +1052,9 @@ CREATE TABLE IF NOT EXISTS deep_samples (
     sample_id TEXT PRIMARY KEY,
     scope_kind TEXT NOT NULL,
     scope_id TEXT,
+    project_id TEXT,
+    workspace_id TEXT,
+    volume_id TEXT,
     scope_definition TEXT NOT NULL,
     sampled_at_utc_ms INTEGER NOT NULL,
     build_id TEXT NOT NULL REFERENCES builds(build_id),
@@ -1030,4 +1073,8 @@ CREATE TABLE IF NOT EXISTS deep_samples (
 
 CREATE INDEX IF NOT EXISTS idx_deep_samples_time
     ON deep_samples(sampled_at_utc_ms);
+CREATE INDEX IF NOT EXISTS idx_deep_samples_project_time
+    ON deep_samples(project_id, sampled_at_utc_ms);
+CREATE INDEX IF NOT EXISTS idx_deep_samples_volume_time
+    ON deep_samples(volume_id, sampled_at_utc_ms);
 "#;

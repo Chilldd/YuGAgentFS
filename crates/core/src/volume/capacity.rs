@@ -381,6 +381,37 @@ pub fn evaluate_managed_volume_capacity(v: &Volume, required_bytes: u64) -> Capa
     evaluate_capacity(&snapshot, required_bytes)
 }
 
+/// 轻量解析路径所属规范工作卷 ID（优先返回受管卷 `volume_id`，否则回退为 `volume_guid`）。
+/// 仅读取本地目录句柄能力与登记 JSON，绝不调用任务计划或 VHDX 宿主空间探测，适合高频统计采集路径。
+pub fn resolve_canonical_volume_id(path: &Path) -> Option<String> {
+    let normalized = local(path).ok()?;
+    let chain = Chain::open(&normalized).ok()?;
+    let caps = capabilities(chain.last()).ok()?;
+    if let Ok(reg_dir) = registry()
+        && reg_dir.is_dir()
+        && let Ok(entries) = std::fs::read_dir(&reg_dir)
+    {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            if let Ok(bytes) = std::fs::read(&p)
+                && let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes)
+                && val
+                    .get("volumeGuid")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|g| g.eq_ignore_ascii_case(&caps.volume))
+                && let Some(vid) = val.get("volumeId").and_then(|v| v.as_str())
+                && !vid.is_empty()
+            {
+                return Some(vid.to_owned());
+            }
+        }
+    }
+    Some(caps.volume)
+}
+
 /// 检查任意路径所在卷（及其底层受管 VHDX 宿主 NTFS，若为受管卷）的容量状况。
 pub fn check_volume_capacity(path: &Path, required_bytes: u64) -> Result<CapacityReport> {
     let reg = registry()?;

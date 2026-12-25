@@ -147,6 +147,24 @@ pub(super) fn remove_baseline_in_root(
 }
 
 pub fn prune_baselines(opts: &BaselinePruneOptions) -> Result<BaselinePruneReport> {
+    if opts.dry_run {
+        return prune_baselines_inner(opts);
+    }
+    let collector = crate::stats::OperationCollector::start("baseline.prune");
+    let res = prune_baselines_inner(opts);
+    collector.finish_result(&res, |c, rep| {
+        if let Some(proj) = &rep.project {
+            c.set_project_key(proj);
+        }
+        c.set_recovered_items(rep.removed as u64);
+        if rep.removed > 0 {
+            c.set_sample_volume_path(&opts.repo, true);
+        }
+    });
+    res
+}
+
+fn prune_baselines_inner(opts: &BaselinePruneOptions) -> Result<BaselinePruneReport> {
     opts.cancel.check()?;
     let scope = resolve_scope(&opts.repo, opts.all)?;
     let Some(mgmt) = scope.management else {

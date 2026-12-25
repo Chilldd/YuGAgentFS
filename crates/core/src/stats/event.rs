@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 /// 统计数据库与事件契约的 schema 版本（独立于软件版本号）。
-pub const STATS_SCHEMA_VERSION: u32 = 1;
+pub const STATS_SCHEMA_VERSION: u32 = 2;
 
 /// 编译期注入的二进制构建身份。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -222,6 +222,12 @@ pub struct DeepSample {
     pub scope_kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_id: Option<String>,
     pub scope_definition: String,
     pub sampled_at_utc_ms: u64,
     pub build_id: String,

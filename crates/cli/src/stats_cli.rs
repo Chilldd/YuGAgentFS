@@ -10,8 +10,8 @@ use yugfs_core::{
     *,
 };
 
-const USAGE_SUMMARY: &str = "用法：yugfs stats summary [--days N | --today] [--from 时间] [--to 时间] [--repo 路径] [--app-version 版本] [--operation 类型] [--group-by project|version]";
-const USAGE_HISTORY: &str = "用法：yugfs stats history [--limit N] [--offset N] [--days N | --today] [--from 时间] [--to 时间] [--repo 路径] [--app-version 版本] [--operation 类型]";
+const USAGE_SUMMARY: &str = "用法：yugfs stats summary [--days N | --today] [--from 时间] [--to 时间] [--repo 路径] [--workspace ID] [--volume 卷ID] [--app-version 版本] [--operation 类型] [--group-by project|version]";
+const USAGE_HISTORY: &str = "用法：yugfs stats history [--limit N] [--offset N] [--days N | --today] [--from 时间] [--to 时间] [--repo 路径] [--workspace ID] [--volume 卷ID] [--app-version 版本] [--operation 类型]";
 const USAGE_VERSIONS: &str =
     "用法：yugfs stats versions [--days N | --today] [--from 时间] [--to 时间]";
 const USAGE_COMPARE: &str = "用法：yugfs stats compare <旧版本> <新版本> [--operation 类型] [--repo 路径] [--mode 模式] [--profile 构建模式] [--from-commit SHA] [--to-commit SHA] [--days N | --today] [--from 时间] [--to 时间]";
@@ -95,6 +95,8 @@ pub fn summary(args: &[String]) -> Result<Value> {
     let mut from: Option<u64> = None;
     let mut to: Option<u64> = None;
     let mut repo: Option<PathBuf> = None;
+    let mut workspace_id: Option<String> = None;
+    let mut volume_id: Option<String> = None;
     let mut app_version: Option<String> = None;
     let mut operation_kind: Option<String> = None;
     let mut group_by: Option<SummaryGroupBy> = None;
@@ -126,6 +128,8 @@ pub fn summary(args: &[String]) -> Result<Value> {
                 )?)?)
             }
             "--repo" => repo = Some(PathBuf::from(next_value(&mut it, USAGE_SUMMARY)?)),
+            "--workspace" => workspace_id = Some(next_value(&mut it, USAGE_SUMMARY)?.to_owned()),
+            "--volume" => volume_id = Some(next_value(&mut it, USAGE_SUMMARY)?.to_owned()),
             "--app-version" => app_version = Some(next_value(&mut it, USAGE_SUMMARY)?.to_owned()),
             "--operation" => operation_kind = Some(next_value(&mut it, USAGE_SUMMARY)?.to_owned()),
             "--group-by" => {
@@ -146,6 +150,8 @@ pub fn summary(args: &[String]) -> Result<Value> {
             range,
             repo,
             project_id: None,
+            workspace_id,
+            volume_id,
             app_version,
             operation_kind,
             group_by,
@@ -160,6 +166,8 @@ pub fn history(args: &[String]) -> Result<Value> {
     let mut from: Option<u64> = None;
     let mut to: Option<u64> = None;
     let mut repo: Option<PathBuf> = None;
+    let mut workspace_id: Option<String> = None;
+    let mut volume_id: Option<String> = None;
     let mut app_version: Option<String> = None;
     let mut operation_kind: Option<String> = None;
     let mut limit = DEFAULT_HISTORY_LIMIT;
@@ -192,6 +200,8 @@ pub fn history(args: &[String]) -> Result<Value> {
                 )?)?)
             }
             "--repo" => repo = Some(PathBuf::from(next_value(&mut it, USAGE_HISTORY)?)),
+            "--workspace" => workspace_id = Some(next_value(&mut it, USAGE_HISTORY)?.to_owned()),
+            "--volume" => volume_id = Some(next_value(&mut it, USAGE_HISTORY)?.to_owned()),
             "--app-version" => app_version = Some(next_value(&mut it, USAGE_HISTORY)?.to_owned()),
             "--operation" => operation_kind = Some(next_value(&mut it, USAGE_HISTORY)?.to_owned()),
             "--limit" => {
@@ -223,6 +233,8 @@ pub fn history(args: &[String]) -> Result<Value> {
             range,
             repo,
             project_id: None,
+            workspace_id,
+            volume_id,
             app_version,
             operation_kind,
             limit,

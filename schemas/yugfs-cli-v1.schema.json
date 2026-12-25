@@ -2106,6 +2106,11 @@
       "properties": {
         "statsSchemaVersion": { "type": "integer", "minimum": 1 },
         "range": { "type": "object" },
+        "projectId": { "$ref": "#/$defs/NullableString" },
+        "workspaceId": { "$ref": "#/$defs/NullableString" },
+        "volumeId": { "$ref": "#/$defs/NullableString" },
+        "capacityScope": { "$ref": "#/$defs/NullableString" },
+        "sharedVolumeIds": { "type": "array", "items": { "type": "string" } },
         "hasRecords": { "type": "boolean" },
         "operationsTotal": { "type": "integer", "minimum": 0 },
         "operationsSucceeded": { "type": "integer", "minimum": 0 },

@@ -403,6 +403,12 @@ impl OperationCollector {
             (None, None, partial)
         };
 
+        let resolved_volume_id = self.volume_id.clone().or_else(|| {
+            self.sample_volume_path
+                .as_deref()
+                .and_then(volume::resolve_canonical_volume_id)
+        });
+
         let event = OperationEvent {
             operation_id: self.operation_id.clone(),
             build_id: build.build_id.clone(),
@@ -412,7 +418,7 @@ impl OperationCollector {
             project_id,
             project_display_name,
             workspace_id: self.workspace_id.clone(),
-            volume_id: self.volume_id.clone(),
+            volume_id: resolved_volume_id.clone(),
             kind: self.kind.to_owned(),
             started_at_utc_ms: self.started_at_utc_ms,
             finished_at_utc_ms,
@@ -505,6 +511,7 @@ impl OperationCollector {
                     &mut store,
                     &build,
                     vol_path,
+                    resolved_volume_id.as_deref(),
                     &self.operation_id,
                     self.kind,
                     finished_at_utc_ms,
@@ -630,11 +637,20 @@ fn try_record_auto_volume_sample(
     store: &mut StatsStore,
     build: &super::event::BuildIdentity,
     path: &std::path::Path,
+    known_volume_id: Option<&str>,
     operation_id: &str,
     operation_kind: &str,
     now_ms: u64,
     force: bool,
 ) -> (bool, bool, Option<String>) {
+    // 非强制采样先基于轻量 volume_id 检查 60 秒节流，命中节流时完全跳过昂贵的 check_volume_capacity！
+    if !force
+        && let Some(vid) = known_volume_id
+        && let Some(prev) = store.latest_volume_sample_time(vid)
+        && now_ms.saturating_sub(prev) < AUTO_VOLUME_SAMPLE_MIN_INTERVAL_MS
+    {
+        return (false, false, None);
+    }
     let Ok(cap) = volume::check_volume_capacity(path, 0) else {
         return (false, false, None);
     };

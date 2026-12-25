@@ -390,10 +390,18 @@ fn settle_external_worktree_prepare(
 
     let deep_sample = deep_stats.as_ref().map(|d| {
         let build = current_build_identity();
+        let (pid, _) = crate::stats::project_identity_from_key(&project, true);
+        let vol_id = cap
+            .as_ref()
+            .and_then(|c| c.volume_id.clone().or_else(|| c.volume_guid.clone()))
+            .or_else(|| volume::resolve_canonical_volume_id(&real_target));
         DeepSample {
             sample_id: crate::operation_id(),
             scope_kind: "workspace-settle".into(),
             scope_id: Some(ws_id.clone()),
+            project_id: Some(pid),
+            workspace_id: Some(ws_id.clone()),
+            volume_id: vol_id,
             scope_definition: format!("external worktree vs {} same-volume peer(s)", peers.len()),
             sampled_at_utc_ms: settled_at,
             build_id: build.build_id,

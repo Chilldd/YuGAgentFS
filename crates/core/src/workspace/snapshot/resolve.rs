@@ -275,9 +275,13 @@ pub fn restore_snapshot(
     let collector = crate::stats::OperationCollector::start("snapshot.restore");
     let res = restore_snapshot_inner(engine, opts);
     collector.finish_result(&res, |c, rep| {
+        if let Ok(key) = super::super::resolve_project_key(&opts.repo) {
+            c.set_project_key(key);
+        }
         if let Some(ws_id) = &rep.workspace_id {
             c.set_workspace_id(ws_id);
         }
+        c.set_sample_volume_path(&rep.target_path, false);
         c.set_counts(&rep.counts, None);
     });
     res

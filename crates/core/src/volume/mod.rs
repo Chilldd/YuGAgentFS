@@ -17,7 +17,7 @@ pub use capacity::{
     CapacitySnapshot, HOST_FREE_BLOCK_BYTES, HOST_FREE_WARN_BYTES, VOLUME_FREE_BLOCK_BYTES,
     VOLUME_FREE_WARN_BYTES, check_volume_capacity, check_volume_capacity_in,
     enforce_volume_capacity, enforce_volume_capacity_in, evaluate_capacity,
-    evaluate_host_for_create, evaluate_managed_volume_capacity,
+    evaluate_host_for_create, evaluate_managed_volume_capacity, resolve_canonical_volume_id,
 };
 pub use compact::{CompactPreflightReport, preflight_compact};
 pub use journal::{
