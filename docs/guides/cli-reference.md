@@ -34,7 +34,8 @@ yugfs init [--repo 路径] [--root 同卷目录] [--dry-run] [--json]
 无需 `.yug-workspace.toml`、Project Profiles、BuildFacts 或预先创建的 Baseline，同时支持 Git 仓库与普通非 Git 目录：
 
 ```powershell
-# 默认轻量化工作空间（基于 HEAD，严格等价大文件走 COW，其余原生 Git 检出）
+# 默认轻量化工作空间（基于 HEAD；所有跟踪源码均交由原生 Git 检出，默认不继承 ignored 文件）
+# 注：未发生实际块克隆时，JSON 报告如实输出 actualMode: "standard" 与 cloneVerified: null
 yugfs workspace create [--repo 路径] [--name 名称] [--path 同卷路径] [--dry-run] [--json]
 
 # 指定 Git 版本（--ref 与 --from 等价）
@@ -57,7 +58,7 @@ yugfs workspace create --name plain-wt --mode standard [--from 版本] [--new-br
 > - 旧版显式参数组合（`--mode cached-copy|auto`、`--task`、`--baseline`、`--source --source-stable`、`--trust-config`）继续保持向后兼容。
 
 ### `yugfs workspace apply`（外部同卷 Worktree 状态继承）
-面向外部工具（如 T3 Code）已创建的同卷 Git Worktree，仅安全应用非跟踪状态，绝不覆盖已有跟踪源码或敏感文件：
+面向外部工具（如 T3 Code）已创建的同卷 Git Worktree，默认采用 `SkipExisting` 冲突策略并结合目标 HEAD、Index、已有磁盘文件/目录及祖先路径检查，绝不覆盖、删除或修改已有用户文件与跟踪源码，且统一递归过滤敏感文件与临时锁文件：
 ```powershell
 yugfs workspace apply --worktree <工作树路径> (--source <来源目录> | --snapshot <快照ID或名称>) `
   [--inherit-ignored none|safe|paths] [--inherit <相对路径>]... [--allow-copy] [--dry-run] [--json]

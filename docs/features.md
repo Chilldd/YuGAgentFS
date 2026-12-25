@@ -23,9 +23,9 @@
 | 功能项 | 状态 | 说明 |
 |---|---|---|
 | **默认通用轻量化工作空间 (`workspace create`)** | 已实现 | 默认 `Mode::Lightweight`，无需 `.yug-workspace.toml`、Project Profiles、BuildFacts 或 Baseline；同时支持 **Git 仓库** 与 **普通非 Git 目录** |
-| **三种互斥派生语义** | 已实现 | `--ref <rev>`（默认 `HEAD`，严格等价大文件走 COW，其余原生 Git 检出保证 CRLF/attributes/filter/LFS/submodule/大小写正确）、`--current`（停写校验下捕获工作树修改/删除及允许继承的未跟踪/ignored 文件，拒绝冲突 Index 与中途变更）、`--snapshot <target>`（共享读锁下从快照派生） |
+| **三种互斥派生语义** | 已实现 | `--ref <rev>`（默认 `HEAD`，所有跟踪源码交由原生 Git 检出保证 CRLF/attributes/filter/LFS/submodule/大小写正确；未继承额外文件时如实报告 `actualMode: "standard"`、`cloneVerified: null`）、`--current`（协作 Lease 与递归元数据指纹复核下捕获工作树修改/删除及允许继承的未跟踪/ignored 文件，拒绝冲突 Index 与中途变更）、`--snapshot <target>`（共享读锁下从快照派生，发布前对暂存树二次校验 SHA-256） |
 | **显式兼容模式 (`--mode standard`)** | 已实现 | 降为显式兼容选项，用于不支持 COW、跨卷或显式要求普通 Git Worktree 的场景；`workspace derive` 保留为兼容别名 |
-| **外部 Worktree 安全应用 (`workspace apply`)** | 已实现 | 复用单跳受限 Junction 解析，向外部工具（如 T3 Code）已建同卷 Git Worktree 安全应用非跟踪状态，严格过滤所有跟踪路径与敏感文件 |
+| **外部 Worktree 安全应用 (`workspace apply`)** | 已实现 | 复用单跳受限 Junction 解析，默认采用 `SkipExisting` 冲突策略并同时检查目标 HEAD、Index、磁盘已有文件/目录及祖先路径，绝不覆盖、删除或修改已有用户文件，且统一应用递归敏感文件过滤与来源一致性校验 |
 | **全生命周期、Lease 与安全删除** | 已实现 | 完整复用 `list`、`info`、`remove`、`recover`、`lease` 与受限 `prune-git`；兼容 Git 与非 Git 普通目录工作空间 |
 
 ### 1.3 Snapshot Engine & Shared Immutable Store
@@ -62,7 +62,7 @@
 | **`huacnlee/cargo`（0.103.0-6）** | **PASS** | 透明共存，未触碰全局 `$CARGO_HOME/targets/`，原生 Worktree 108.4 ms vs COW 172.5 ms |
 | **`sccache`（0.21.0）** | **PASS** | 局部 `RUSTC_WRAPPER=sccache` 共存，COW 运行 334.9 ms |
 | **NSH 受控副本（`af51d36`）** | **PASS** | 冷构建 75.06 s → 派生 1.35 s（克隆 1.27 GiB）→ 构建 **7.46 s**，4 个产物 SHA-256 一致 |
-| **.NET 7 / .NET 8** | **PASS** | 本机 SDK `11.0.100` + Runtime `7.0.20`/`8.0.29`；继承 `project.assets.json` 含源路径，经原生 `dotnet restore` 后并行 `build`/`test` 通过 |
+| **.NET 7 / .NET 8** | **部分验证** | 本机无原生 .NET 7/8 SDK（仅安装 9/10/11 SDK + 7/8 Runtime）；经原生 `dotnet restore` 后并行 `build`/`test` 通过；原生 .NET 7/8 SDK 兼容待对应环境补充 |
 | **npm（11.16.0）** | **PASS** | 派生 648.9 ms 后直接 `npm run build` 通过 |
 | **pnpm（10.11.0）** | **PASS** | 正确拒绝指向外部 store 的硬链接（`UNSUPPORTED_FILE`）；默认 `--ref` 派生后原生 `pnpm install --offline` 558.6 ms 透明共存 |
 | **未知技术栈 / 普通非 Git 目录** | **PASS** | 无配置无 Baseline，派生 84.1 ms（克隆 4 MiB），敏感文件自动过滤，`stats --deep` 43.9 ms |

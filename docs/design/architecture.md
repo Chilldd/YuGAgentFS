@@ -38,8 +38,8 @@ flowchart TD
 | 模块 | 职责 | 禁止事项 |
 |---|---|---|
 | **CLI (`crates/cli`)** | 参数解析、控制台取消信号（`Ctrl+C`/`Ctrl+Break`）、统一 `--json` 信封（`schemaVersion: 1`）、退出码映射 | 不复制核心策略，不直接操作磁盘状态 |
-| **Workspace Engine (`workspace/{mod,derive,apply}.rs`)** | 默认通用 Lightweight COW 派生（`--ref`/`--current`/`--snapshot`，支持 Git 仓与非 Git 普通目录）、敏感文件过滤、来源一致性校验、外部 Worktree 安全应用（`workspace apply`）与显式 `--mode standard` 兼容 | 不强绑定 Project Profiles / BuildFacts / `.yug-workspace.toml`；不在编排层硬编码构建工具细节 |
-| **Git Adapter (`workspace/git.rs`)** | 原生 `git worktree add/remove/list`、无外部过滤器详细状态预检（冲突/暂存/未暂存/删除/未跟踪/忽略）、单进程 `git check-attr --stdin -z` 批量属性检查、严格等价大文件 COW 判定与 `read-tree`/`checkout-index` | 不仅凭 blob hash 判定等价；不复制 `.git` 元数据；不静默执行全局 `git worktree prune` |
+| **Workspace Engine (`workspace/{mod,derive.rs,derive/,apply.rs}`)** | 默认通用 Lightweight COW 派生（`--ref`/`--current`/`--snapshot`，支持 Git 仓与非 Git 普通目录）、统一递归敏感文件与临时文件过滤（`derive/policy.rs`）、目标冲突策略与传输（`derive/transfer.rs`）、来源协作 Lease 与递归元数据一致性校验（`derive/consistency.rs`）、外部 Worktree 安全应用（`derive/apply.rs`）与显式 `--mode standard` 兼容 | 不强绑定 Project Profiles / BuildFacts / `.yug-workspace.toml`；不在编排层硬编码构建工具细节；外部 Apply 默认 `SkipExisting` 绝不覆盖已有文件 |
+| **Git Adapter (`workspace/git.rs`)** | 原生 `git worktree add/remove/list`、无外部过滤器详细状态预检（冲突/暂存/未暂存/删除/未跟踪/忽略）、单进程 `git check-attr --stdin -z` 批量属性检查与 `read-tree`/`checkout-index`；所有跟踪源码均交由原生 Git 检出以保证 `.gitattributes`/CRLF/filter/LFS/submodule 等语义绝对正确 | 不对跟踪源码走直接 COW 绕过 Git 检出；不复制 `.git` 元数据；不静默执行全局 `git worktree prune` |
 | **Immutable Store & Snapshot (`workspace/{immutable,snapshot,baseline}/`)** | 抽取共享不可变锁（`ImmutableLock`）、原子记录 I/O、防篡改完整性校验与恢复基础设施；提供通用工作空间 Snapshot（含 Git `refs/yugfs/snapshots/<id>` 引用保活与原始只读属性分离恢复）及历史 Baseline 只读兼容 | 不维护两套重复底层设施；不将旧 Baseline 自动解释为完整 Snapshot；不静默消费被篡改快照 |
 | **Lifecycle (`workspace/lifecycle/`)** | 持久化工作空间记录（兼容 Git 与非 Git 目录）、协作式 Lease、安全删除保护（脏树/未保存 detached HEAD/未知忽略/活跃租约与构建锁）、异常恢复与受限 `prune-git` | 不以路径前缀作为删除授权；不静默删除用户成果 |
 | **Storage Engine (`storage/{mod,execute,batch,platform}.rs`)** | 卷能力探测、文件级 COW/小文件高效复制、稀疏文件、通用闭合硬链接策略（`Reject`/`SplitInternal`/`PreserveInternal`）、进程内并发批量执行（`plan_batch`/`execute_batch`）、句柄锚定安全校验、流式 SHA-256 与只读属性收集/恢复 | 不感知 Git、编程语言或构建工具；不放行树外硬链接或未知重解析点 |
@@ -74,7 +74,8 @@ yug-agents-fs/
         compact.rs                    # 纯只读安全 Compact 预检（扫描真实注册表 leases/locks）
       workspace/
         mod.rs                        # 统一 Workspace 编排与 Engine 转发入口
-        derive.rs                     # 通用零配置 COW 派生（--ref/--current/--snapshot/apply）
+        derive.rs                     # 通用零配置 COW 派生编排（--ref/--current/--snapshot/目录派生/dry-run 规划）
+        derive/                       # 派生子模块：policy.rs（路径与敏感过滤）、consistency.rs（Lease与递归指纹）、transfer.rs（冲突策略与批量传输）、apply.rs（外部 Worktree Apply）
         git.rs                        # 原生 Git Worktree、DetailedStatus 与批量属性检测
         apply.rs                      # 外部同卷 Worktree 路径安全解析与兼容 Baseline 应用
         immutable/                    # Baseline 与 Snapshot 共享底层（lock/record_io/integrity/recovery）

@@ -53,21 +53,23 @@ Snapshot 与历史 Baseline 在物理目录与记录层面完全隔离，确保�
 ## 4. 关键正确性机制
 
 ### 4.1 Git 对象可达性保活
-当来源为 Git 工作空间时，仅保存工作目录文件无法在 `git gc` 后可靠恢复 Git 状态。Snapshot 创建时会在主仓创建受管隐藏引用：
+当来源为 Git 工作空间时，仅保存工作目录文件无法在 `git gc` 后可靠恢复 Git 状态。Snapshot 创建时会在主仓通过 CAS（`git update-ref --no-deref <ref> <commit> ""`）创建受管隐藏引用：
 ```text
 refs/yugfs/snapshots/<snapshot-id>  ->  <source_commit>
 ```
-确保快照存续期间目标提交及相关对象始终可达；在 `snapshot remove`、`prune` 或 `recover` 清理该快照时同步幂等删除对应引用。
+确保快照存续期间目标提交及相关对象始终可达；在 `snapshot remove`、`prune` 或 `recover` 清理该快照时，先核验引用名与当前指向提交未被外部篡改，再执行 CAS 删除（`git update-ref --no-deref -d <ref> <expected>`），避免误删被外部修改的引用。
 
 ### 4.2 原始只读属性与保护只读属性分离
 1. **发布前**：调用 `storage::platform::collect_readonly_paths` 记录来源目录中原本带有 `FILE_ATTRIBUTE_READONLY` 的相对路径列表，写入 `fileSemantics.originalReadonlyPaths`。
 2. **发布后**：对快照内容目录递归设置保护性只读属性，防普通误写。
-3. **派生/恢复时**：`materialize_to_dir` 将整棵 `tree/` 单次克隆至同卷暂存兄弟目录（保留跨顶层目录闭合硬链接语义），通过 `reopen_owned` + `publish` 原子移入目标目录（跳过 `.git`），随后清除保护只读属性，并调用 `restore_readonly_flags` 精确恢复原始只读文件。
+3. **派生/恢复时**：`materialize_to_dir` 将整棵 `tree/` 单次克隆至同卷暂存兄弟目录（保留跨顶层目录闭合硬链接语义），**发布前在暂存区复核整棵暂存树的 SHA-256 摘要与文件数**（防校验完成到实际派生之间的并发篡改）并清除保护只读、按清单精确恢复原始只读属性，随后通过 `reopen_owned` + `publish` 原子移入目标目录（跳过 `.git`）；任何只读属性恢复失败均作为硬错误返回，绝不静默忽略。
 
 ### 4.3 完整性校验与可信边界
-- **默认强校验（`FullSha256`）**：发布时通过 `hash_tree_contents_with_hardlinks` 计算流式 SHA-256 树摘要与清单防篡改投影摘要 `manifestDigest`；读取、派生、恢复或 `snapshot info --verify` 时在共享读锁下复核，任何内容改动（含同大小同时间戳改写）或清单篡改均立即阻断并返回 `SNAPSHOT_TAMPERED`。
+- **默认强校验（`FullSha256`）**：发布时通过 `hash_tree_contents_with_hardlinks` 计算流式 SHA-256 树摘要与清单防篡改投影摘要 `manifestDigest`；读取、派生、恢复或 `snapshot info --verify` 时在共享读锁下复核，任何内容改动（含同大小同时间戳改写）或清单篡改均立即阻断并返回 `SNAPSHOT_TAMPERED` / `SOURCE_CHANGED`。
+- **安全边界声明**：只读属性与 SHA-256 校验用于防止常规误写、静默损坏和校验-物化竞态，**不构成针对同权限恶意进程的安全隔离机制**。
 - **绝不以 size/mtime/readonly 替代内容校验**：`VerifyMode::FastTrusted` 预留给未来结合可信隔离存储与可靠变更日志的快速路径；当前未满足可信边界时自动回退至 `FullSha256`。
 
 ### 4.4 故障回滚与并发隔离
 - 读取/派生期间持有 `ImmutableLock::try_shared`，并发删除请求（`try_exclusive`）被安全拒绝。
-- `snapshot restore` 默认派生到新工作空间（绝不覆盖现有目录）；若为 Git 快照，执行 `git worktree add --no-checkout --detach` → `git read-tree HEAD` → `materialize_to_dir` → `git update-index -q --refresh`；若物化阶段失败，自动尽力回滚注销主仓 Git Worktree 并安全清理半成品目录。
+- 创建与恢复前先持久化操作意图记录，并在注册 Git Worktree 之前完成目标卷克隆能力预检（避免失败后遗留半注册 Worktree）。
+- `snapshot restore` 默认派生到新工作空间（绝不覆盖现有目录）；若为 Git 快照，执行 `git worktree add --no-checkout --detach` → `git read-tree HEAD` → `materialize_to_dir` → `git update-index -q --refresh`；物化失败时保留现场并记录错误状态交由受控恢复处理，避免误删并发新增数据。

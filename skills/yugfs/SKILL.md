@@ -54,9 +54,9 @@ yugfs doctor --json
 
 | 意图 | 命令 | 说明 |
 |---|---|---|
-| **指定 Git 版本（默认）** | `yugfs workspace create --name agent-a [--ref HEAD\|develop]` | 原生 Git 检出保证 CRLF/attributes/filter/LFS/submodule/大小写正确性；对严格等价的大型资源文件直接 COW；不带入来源未提交修改 |
-| **派生当前工作空间状态** | `yugfs workspace create --name agent-b --current [--inherit-ignored safe]` | 捕获当前源码、未提交修改及允许继承的未跟踪/ignored 文件（自动跳过 `.git`/`.env*`/密钥等敏感文件，拒绝冲突 Index 与中途变更） |
-| **从不可变 Snapshot 派生** | `yugfs workspace create --name agent-c --snapshot v1` | 适用于需要稳定状态、多次重复派生或来源无法停写的场景（按需使用，非前置条件） |
+| **指定 Git 版本（默认）** | `yugfs workspace create --name agent-a [--ref HEAD\|develop]` | 所有跟踪源码均交由原生 Git 检出保证 CRLF/attributes/filter/LFS/submodule/大小写正确；默认不继承 ignored 文件（未发生块克隆时如实报告 `actualMode: "standard"` 与 `cloneVerified: null`） |
+| **派生当前工作空间状态** | `yugfs workspace create --name agent-b --current [--inherit-ignored safe]` | 在协作式来源 Lease 与递归元数据指纹复核下捕获当前源码、未提交修改及允许继承的未跟踪/ignored 文件（全树递归过滤 `.git`/`.env*`/密钥及临时锁文件，拒绝冲突 Index 与中途变更） |
+| **从不可变 Snapshot 派生** | `yugfs workspace create --name agent-c --snapshot v1` | 适用于需要稳定状态、多次重复派生或来源无法停写的场景（发布前对暂存树二次校验 SHA-256；按需使用，非前置条件） |
 | **显式兼容模式（Standard）** | `yugfs workspace create --name agent-d --mode standard` | 仅在不支持 COW、跨卷或显式要求普通 Git Worktree 时使用 |
 
 先预览再执行：
@@ -66,7 +66,7 @@ yugfs workspace create --name agent-a --ref HEAD --new-branch feat/a --dry-run -
 yugfs workspace create --name agent-a --ref HEAD --new-branch feat/a --json
 ```
 
-- 为外部工具（如 T3 Code）已建好的同卷 Git Worktree 安全继承非跟踪状态（绝不覆盖跟踪源码）：
+- 为外部工具（如 T3 Code）已建好的同卷 Git Worktree 安全继承非跟踪状态（默认 `SkipExisting`，检查目标 HEAD/Index/磁盘文件与祖先路径，绝不覆盖已有用户文件与跟踪源码）：
   ```powershell
   yugfs workspace apply --worktree <路径> --source <来源> --dry-run --json
   yugfs workspace apply --worktree <路径> --snapshot <快照ID或名称> --dry-run --json

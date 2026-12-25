@@ -1,0 +1,128 @@
+[
+  "04f8996da763b7a969b1028ee3007569eaf3a635486ddab211d512c85b9df8fb",
+  "04f8996da763b7a969b1028ee3007569eaf3a635486ddab211d512c85b9df8fb",
+  {
+    "appliedEntries": [
+      "fresh",
+      "cache/a/b/plain"
+    ],
+    "dryRun": true,
+    "operationId": "e2f0-18f46ed36adf90a8-1",
+    "requestedWorktree": "D:\\YuG-Workspaces\\yugfs.volume\\verify-kdh1wyj_\\outside",
+    "sourceKind": "source",
+    "stats": {
+      "actualStrategy": "external-worktree-inherit",
+      "counts": {
+        "cloned": 0,
+        "clonedBytes": 0,
+        "copied": 2,
+        "empty": 0,
+        "failed": 0,
+        "logicalBytes": 12,
+        "mixed": 0,
+        "partialBytes": 0,
+        "skipped": 0,
+        "unfinished": 0,
+        "writtenBytes": 12
+      },
+      "requestedStrategy": "external-worktree-inherit",
+      "scannedFiles": 3,
+      "skipReasons": [
+        {
+          "count": 1,
+          "reason": "sensitive-file",
+          "samplePaths": [
+            "cache/a/b/.env.local"
+          ]
+        },
+        {
+          "count": 1,
+          "reason": "tracked-path-conflict",
+          "samplePaths": [
+            "staged"
+          ]
+        },
+        {
+          "count": 1,
+          "reason": "target-already-exists",
+          "samplePaths": [
+            "existing"
+          ]
+        }
+      ],
+      "sourcePath": "D:\\YuG-Workspaces\\yugfs.volume\\verify-kdh1wyj_\\repo",
+      "targetPath": "D:\\YuG-Workspaces\\yugfs.volume\\verify-kdh1wyj_\\outside",
+      "timings": {
+        "gitMs": 0,
+        "scanMs": 138,
+        "storageMs": 18,
+        "totalMs": 229,
+        "verifyMs": 0
+      }
+    },
+    "warnings": [],
+    "worktree": "D:\\YuG-Workspaces\\yugfs.volume\\verify-kdh1wyj_\\outside"
+  },
+  {
+    "appliedEntries": [
+      "fresh",
+      "cache/a/b/plain"
+    ],
+    "dryRun": false,
+    "operationId": "bd74-18f46ed3798d3164-1",
+    "requestedWorktree": "D:\\YuG-Workspaces\\yugfs.volume\\verify-kdh1wyj_\\outside",
+    "sourceKind": "source",
+    "stats": {
+      "actualStrategy": "external-worktree-inherit",
+      "counts": {
+        "cloned": 0,
+        "clonedBytes": 0,
+        "copied": 2,
+        "empty": 0,
+        "failed": 0,
+        "logicalBytes": 12,
+        "mixed": 0,
+        "partialBytes": 0,
+        "skipped": 0,
+        "unfinished": 0,
+        "writtenBytes": 12
+      },
+      "requestedStrategy": "external-worktree-inherit",
+      "scannedFiles": 3,
+      "skipReasons": [
+        {
+          "count": 1,
+          "reason": "sensitive-file",
+          "samplePaths": [
+            "cache/a/b/.env.local"
+          ]
+        },
+        {
+          "count": 1,
+          "reason": "tracked-path-conflict",
+          "samplePaths": [
+            "staged"
+          ]
+        },
+        {
+          "count": 1,
+          "reason": "target-already-exists",
+          "samplePaths": [
+            "existing"
+          ]
+        }
+      ],
+      "sourcePath": "D:\\YuG-Workspaces\\yugfs.volume\\verify-kdh1wyj_\\repo",
+      "targetPath": "D:\\YuG-Workspaces\\yugfs.volume\\verify-kdh1wyj_\\outside",
+      "timings": {
+        "gitMs": 0,
+        "scanMs": 123,
+        "storageMs": 33,
+        "totalMs": 226,
+        "verifyMs": 0
+      }
+    },
+    "warnings": [],
+    "worktree": "D:\\YuG-Workspaces\\yugfs.volume\\verify-kdh1wyj_\\outside"
+  }
+]

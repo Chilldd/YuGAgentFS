@@ -54,10 +54,10 @@ YuGFS 严禁修改外部工具的命令、环境变量、配置文件、全局�
 ### FR-2：通用 Workspace Engine 与 Git 集成
 - 默认 `lightweight` 通用派生，无需项目配置或 Baseline；`standard` 作为显式兼容选项。
 - 明确区分三种互斥来源：
-  - `--ref <rev>`（默认 `HEAD`）：以原生 Git 检出保证 CRLF/LF、`.gitattributes`、filter、LFS、submodule、sparse-checkout、大小写与 index 标志语义正确，仅对严格证明等价的大型资产文件走直接 COW。
-  - `--current`：在确认来源停写（`--source-stable`）与无冲突 Index 的前提下，派生当前工作树修改、删除及允许继承的未跟踪/ignored 文件（内置敏感文件过滤）。
-  - `--snapshot <target>`：在共享读锁与完整性校验下从不可变 Snapshot 派生。
-- 保留外部 Git Worktree（如 T3 Code）安全应用非跟踪状态的入口（`workspace apply`），绝不覆盖外部 Worktree 已有跟踪源码。
+  - `--ref <rev>`（默认 `HEAD`）：跟踪源码一律交由原生 Git 检出，以保证 CRLF/LF、`.gitattributes`、filter、LFS、submodule、sparse-checkout、大小写与 index 标志语义正确；未继承额外文件时如实报告 `actualMode: "standard"` 与 `cloneVerified: null`。
+  - `--current`：在协作式来源 Lease 与递归元数据稳定性指纹复核、无冲突 Index 的前提下，派生当前工作树修改、删除及允许继承的未跟踪/ignored 文件（计划与递归执行阶段统一过滤敏感文件与临时锁文件）。
+  - `--snapshot <target>`：在共享读锁与完整性校验（含发布前暂存树 SHA-256 复核）下从不可变 Snapshot 派生。
+- 保留外部 Git Worktree（如 T3 Code）安全应用非跟踪状态的入口（`workspace apply`），默认采用 `SkipExisting` 冲突策略并同时检查目标 HEAD、Index、已有磁盘文件/目录及祖先路径，绝不覆盖外部 Worktree 已有用户文件或跟踪源码。
 - 完整复用现有生命周期管理（`list`、`info`、`remove`、`recover`、`lease`、`prune-git`），并支持普通非 Git 目录工作空间。
 
 ### FR-3：Snapshot Engine 与共享不可变基础设施

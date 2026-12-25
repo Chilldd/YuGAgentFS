@@ -12,11 +12,12 @@ YuGFS 基于 Windows ReFS Copy-on-Write（Block Cloning）能力，快速派生�
 
 - **通用 COW 工作空间（默认 Lightweight，无需配置与 Baseline）**：技术栈无关，无需编写 `.yug-workspace.toml` 或提前创建 Baseline，直接 `yugfs workspace create --name agent-a` 即可派生独立可写工作空间。
 - **明确的派生语义与 Git 正确性**：
-  - `--ref <rev>`（默认 `HEAD`）：原生 Git 检出保障 CRLF/LF、`.gitattributes`、clean/smudge filter、LFS、submodule、sparse-checkout 与大小写语义，仅对严格证明等价的大型资产走直接 COW；
-  - `--current`：在采集前后树指纹与 HEAD 稳定性复核下捕获当前源码修改与允许继承的未跟踪/ignored 文件，内置敏感文件过滤；
-  - `--snapshot <name|id>`：从不可变工作空间快照重复派生；
+  - `--ref <rev>`（默认 `HEAD`）：跟踪源码一律交由原生 Git 检出，保障 CRLF/LF、`.gitattributes`、clean/smudge filter、LFS、submodule、sparse-checkout 与大小写语义正确；默认 `inherit_ignored = None`，未继承额外文件时如实报告 `actualMode: "standard"` 与 `cloneVerified: null`，绝不虚报 COW 收益；
+  - `--current`：在协作式来源 Lease 与递归元数据稳定性指纹复核下捕获当前源码修改与允许继承的未跟踪/ignored 文件，上层计划与底层递归遍历统一应用敏感文件与临时锁文件过滤；
+  - `--snapshot <name|id>`：从不可变工作空间快照重复派生，物化发布前对暂存树二次校验 SHA-256；
   - `--mode standard`：保留作为显式兼容选项（不支持 COW 或跨卷时明确报错，不静默大规模复制）。
-- **外部工具透明共存**：不修改外部工具命令、环境变量、配置或全局缓存；已验证官方 Cargo、`huacnlee/cargo`、`sccache`、NSH、.NET 7/8、npm、pnpm 与未知技术栈/普通目录。
+- **外部 Worktree 安全应用（`workspace apply`）**：默认采用 `SkipExisting` 冲突策略，结合目标 HEAD、Index、磁盘已有文件/目录及祖先路径检查，绝不覆盖、删除或修改外部 Worktree 中的已有用户文件。
+- **外部工具透明共存**：不修改外部工具命令、环境变量、配置或全局缓存；已验证官方 Cargo、`huacnlee/cargo`、`sccache`、NSH、npm、pnpm 与未知技术栈/普通目录（本机未安装原生 .NET 7/8 SDK，仅验证了 .NET 11 SDK + 7/8 Runtime，原生 .NET 7/8 SDK 兼容待对应环境补充）。
 - **不可变工作空间 Snapshot**：按需保存完整允许继承的工作空间状态（`snapshot create/list/info/restore/remove/prune/recover`），支持 Git 提交引用保活（`refs/yugfs/snapshots/<id>`）、原始只读属性与保护只读属性分离、流式 SHA-256 防篡改校验（`SNAPSHOT_TAMPERED`）。
 - **真实物理存储收益统计（`stats` / `stats --deep`）**：默认轻量统计零额外扫描开销；`--deep` 基于 `FSCTL_GET_RETRIEVAL_POINTERS` 只读物理簇探针，按文件 ID 去重硬链接，严禁将 `clonedBytes` 等同于净物理节省。实测 10 工作空间逻辑 320.9 MiB，去重物理簇恒定 **32.4 MiB（节省 ~90%）**。
 - **Windows 原生受管工作卷与 VHDX 膨胀诊断**：纯 Rust 调用 Win32 + WMI 管理动态 ReFS VHDX、开机自动挂载、`volume recover` 与纯只读 `volume compact-preflight` 安全预检。
@@ -91,7 +92,7 @@ yugfs workspace recover --dry-run
 ## 能力边界与性能说明
 
 - **ReFS 使用条件**：块克隆要求来源与目标位于同一支持 `FILE_SUPPORTS_BLOCK_REFCOUNTING` 的 ReFS 卷（物理 Dev Drive 或受管动态 VHDX）；不支持 COW 时明确报告原因，可使用 `--mode standard` 兼容。
-- **文件语义与安全边界**：ReFS 块克隆是文件级操作，不提供 OS 级原子目录快照；来源目录内闭合硬链接默认采用 `preserve-internal`（源目标写隔离且目标内重建硬链接）；指向外部的硬链接（如 pnpm 指向外部 `.pnpm-store`）与外部 Junction/Symlink 会被安全拒绝，绝不递归克隆外部缓存。
+- **文件语义与安全边界**：ReFS 块克隆是文件级操作，不提供 OS 级原子目录快照；来源目录内闭合硬链接默认采用 `preserve-internal`（源目标写隔离且目标内重建硬链接）；指向外部的硬链接（如 pnpm 指向外部 `.pnpm-store`）与外部 Junction/Symlink 会被安全拒绝，绝不递归克隆外部缓存。敏感文件过滤覆盖 `.git`、`.env*`、`.ssh`/`.aws` 及常见私钥/凭据文件名与扩展名，不宣称能识别所有秘密信息。递归元数据指纹不替代全量内容校验，协作 Lease 无法阻止未遵守协议的外部进程；Snapshot 的只读属性与 SHA-256 校验用于防误写与篡改检测，不构成同权限恶意进程隔离机制。
 - **性能特征**：ReFS COW 文件在顺序读等路径存在轻度固有开销（32 MiB 交错实测顺序读 19.8 vs 24.4 ms，随机读与整体覆盖区间重叠）；大目录全量 SHA-256 校验耗时显著高于 COW 派生本身，详见 [Statistics 与性能实测](docs/design/statistics-and-performance.md)。
 
 ---
