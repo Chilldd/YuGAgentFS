@@ -491,3 +491,148 @@ fn refs_cow_deep_stats_and_hardlinks() {
         "完整覆盖目标后源与目标不再共享物理簇: {probe_after:?}"
     );
 }
+
+#[test]
+#[ignore = "需要明确授权的 ReFS 隔离镜像"]
+fn refs_peer_cluster_completeness_and_external_apply_cow_regression() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::process::Command;
+
+    fn run_git(dir: &Path, args: &[&str]) {
+        let out = Command::new("git")
+            .current_dir(dir)
+            .env_clear()
+            .envs(
+                std::env::vars_os()
+                    .filter(|(k, _)| !k.to_string_lossy().to_ascii_uppercase().starts_with("GIT_")),
+            )
+            .env("GIT_CONFIG_GLOBAL", "NUL")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args([
+                "-c",
+                "user.name=ReFSFixture",
+                "-c",
+                "user.email=refs@localhost",
+                "-c",
+                "core.hooksPath=NUL",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    let t = tempfile::tempdir_in(root()).unwrap();
+    let main = t.path().join("main");
+    let ext_wt = t.path().join("ext-wt");
+    fs::create_dir_all(main.join("out")).unwrap();
+    run_git(&main, &["init", "-b", "main"]);
+    fs::write(main.join(".gitignore"), "out/\n").unwrap();
+    fs::write(main.join("README.md"), "refs-test\n").unwrap();
+    run_git(&main, &["add", "."]);
+    run_git(&main, &["commit", "-m", "init"]);
+    run_git(
+        &main,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "refs/ext",
+            "--",
+            ext_wt.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+
+    // 1. 在主仓创建 1 MiB 忽略文件，并以严格 ReFS COW（allow_copy = false）执行 External Apply
+    let mut shared_src = File::create_new(main.join("out/shared.bin")).unwrap();
+    shared_src.write_all(&vec![0x5Au8; 1 << 20]).unwrap();
+    shared_src.sync_all().unwrap();
+    drop(shared_src);
+
+    // 目标工作树预置用户独占文件 256 KiB
+    fs::create_dir_all(ext_wt.join("out")).unwrap();
+    let mut excl_f = File::create_new(ext_wt.join("out/exclusive.bin")).unwrap();
+    excl_f.write_all(&vec![0x3Cu8; 256 * 1024]).unwrap();
+    excl_f.sync_all().unwrap();
+    drop(excl_f);
+
+    let engine = Engine::new();
+    let apply_rep = engine
+        .apply_state_to_worktree(&workspace::ExternalApplyOptions {
+            worktree: ext_wt.clone(),
+            source: Some(main.clone()),
+            inherit_ignored: workspace::InheritIgnoredPolicy::SafeDefault,
+            allow_copy: false,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(apply_rep.clone_supported);
+    assert_eq!(apply_rep.clone_verified, Some(true));
+    assert!(apply_rep.cloned_bytes >= (1 << 20));
+    assert_eq!(
+        hash(&main.join("out/shared.bin")),
+        hash(&ext_wt.join("out/shared.bin"))
+    );
+    assert_eq!(
+        fs::metadata(ext_wt.join("out/exclusive.bin"))
+            .unwrap()
+            .len(),
+        256 * 1024
+    );
+
+    // 2. 真实 ReFS 对照物理簇测量：完整测量下 shared >= 1 MiB 且 exclusive >= 256 KiB
+    let stats_ok =
+        workspace::inspect_external_worktree_stats(&ext_wt, true, CancelToken::default()).unwrap();
+    assert!(stats_ok.clone_supported);
+    assert_eq!(stats_ok.peer_count, 1);
+    let deep_ok = stats_ok.deep.expect("expected deep stats");
+    assert!(deep_ok.measurement_complete, "deep_ok={deep_ok:?}");
+    assert_eq!(deep_ok.target_measurement_complete, Some(true));
+    assert_eq!(deep_ok.peer_measurement_complete, Some(true));
+    assert_eq!(deep_ok.failed_count, 0);
+    assert!(
+        deep_ok.shared_with_peers_bytes.unwrap() >= (1 << 20),
+        "ReFS COW 后应实测到至少 1 MiB 共享物理簇: {deep_ok:?}"
+    );
+    assert!(
+        deep_ok.exclusive_physical_cluster_bytes.unwrap() >= (256 * 1024),
+        "目标独占文件应实测到至少 256 KiB 独占物理簇: {deep_ok:?}"
+    );
+    assert!(
+        deep_ok
+            .caveats
+            .iter()
+            .any(|c| c.contains("不得直接视为删除后必然释放的磁盘空间"))
+    );
+
+    // 3. 独占锁住主仓共享文件模拟对照工作树读取失败 -> 必须判定不完整并提示共享可能低估/独占可能高估
+    let _lock_peer = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(0)
+        .open(main.join("out/shared.bin"))
+        .unwrap();
+    let stats_partial =
+        workspace::inspect_external_worktree_stats(&ext_wt, true, CancelToken::default()).unwrap();
+    let deep_partial = stats_partial.deep.expect("expected deep stats");
+    assert!(
+        !deep_partial.measurement_complete,
+        "deep_partial={deep_partial:?}"
+    );
+    assert_eq!(deep_partial.target_measurement_complete, Some(true));
+    assert_eq!(deep_partial.peer_measurement_complete, Some(false));
+    assert!(deep_partial.peer_failed_count.unwrap() >= 1);
+    assert!(deep_partial.failed_count >= 1);
+    assert!(
+        deep_partial
+            .caveats
+            .iter()
+            .any(|c| c.contains("可能被低估") && c.contains("可能被高估"))
+    );
+}
