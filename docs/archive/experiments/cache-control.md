@@ -4,15 +4,15 @@
 
 ## 控制变量与证据
 
-在项目根用 Python 3.14 运行下表命令，均以 `python -B benchmarks/scripts/` 为前缀。固定 af51d362a49303d2afeee24e391f9751043af26d，从 R: 实验副本 git clone --no-local，验证仓库根，原生 worktree add --detach。每批独立 CARGO_HOME，仅按锁文件装入本地镜像索引及 crate，离线 fetch 后计时。编译器固定为 rustup which cargo 同目录的 rustc 1.97.0，清除继承的 Cargo/Rust wrapper 配置，显式空 wrapper，E/F 仅开启独立 sccache。Git 用户和系统配置隔离。[环境](../../benchmarks/results/audit-161257/env.json)记录 PATH、各级配置哈希和环境变量名。采集时无相关变量，用户配置只有 USTC 镜像，仓库配置为 dev 依赖 opt-level 0。启动前未发现 sccache 进程，不启动默认服务读取全局统计。
+在项目根用 Python 3.14 运行下表命令，均以 `python -B benchmarks/scripts/` 为前缀。固定 af51d362a49303d2afeee24e391f9751043af26d，从 R: 实验副本 git clone --no-local，验证仓库根，原生 worktree add --detach。每批独立 CARGO_HOME，仅按锁文件装入本地镜像索引及 crate，离线 fetch 后计时。编译器固定为 rustup which cargo 同目录的 rustc 1.97.0，清除继承的 Cargo/Rust wrapper 配置，显式空 wrapper，E/F 仅开启独立 sccache。Git 用户和系统配置隔离。[环境](../../../benchmarks/results/audit-161257/env.json)记录 PATH、各级配置哈希和环境变量名。采集时无相关变量，用户配置只有 USTC 镜像，仓库配置为 dev 依赖 opt-level 0。启动前未发现 sccache 进程，不启动默认服务读取全局统计。
 
 | 命令及原始目录 | 目的 |
 |---|---|
-| [build.py ab](../../benchmarks/results/cache-161219-2c9b16) | 扩展主对照。实跑参数 ab cd ef，在 cd 前触发容量检查。 |
-| [build.py core ab](../../benchmarks/results/cache-162015-75ed13) | 同一 core 目标官方对照 |
-| [build.py core cd](../../benchmarks/results/cache-161542-a4b5f1) | fork 冷、热。实跑 core cd ef，ef 首次启动失败，另批修正。 |
-| [build.py core ef](../../benchmarks/results/cache-161601-035060) | 官方 + sccache 冷、热 |
-| [nsh.py](../../benchmarks/results/nsh-161736-a4b7e2) | 实际 node scripts/nsh.mjs build 三组 |
+| [build.py ab](../../../benchmarks/results/cache-161219-2c9b16) | 扩展主对照。实跑参数 ab cd ef，在 cd 前触发容量检查。 |
+| [build.py core ab](../../../benchmarks/results/cache-162015-75ed13) | 同一 core 目标官方对照 |
+| [build.py core cd](../../../benchmarks/results/cache-161542-a4b5f1) | fork 冷、热。实跑 core cd ef，ef 首次启动失败，另批修正。 |
+| [build.py core ef](../../../benchmarks/results/cache-161601-035060) | 官方 + sccache 冷、热 |
+| [nsh.py](../../../benchmarks/results/nsh-161736-a4b7e2) | 实际 node scripts/nsh.mjs build 三组 |
 
 执行 `cargo build --locked --offline --manifest-path <目标>/Cargo.toml --message-format=json -v`。各组 JSON 有 argv、进程退出、阶段空间、创建耗时及本地指纹摘要，jsonl 保存 Cargo 消息，log 保存实际编译命令。按 compiler-artifact 的 fresh=false 统计单元与去重 package_id，包含构建脚本等，不能直接等同 rustc 进程数。每行一次，全部 exit 0。创建含 Git 检出及必要的继承，省略 .cargo-lock。此处克隆用原 PoC 加 --no-fallback 及数量核对，只用于受控空目标。Copy 使用 Python 3.14 copytree，物理读写结论另见[显式读写实验](performance.md)。
 

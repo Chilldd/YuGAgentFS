@@ -1,6 +1,9 @@
 # M1 存储引擎详细设计
 
-M1 开发基线 v0.14 · 2026-12-24 · [交接清单](../m1-handoff.md) · [工作卷管理](volume-manager.md) · [总体设计](../workspace-engine-design-and-validation.md)
+> [!NOTE]
+> 本文档为 M1 阶段确立的 Storage Engine 核心设计规范（已完成落地）。后续在 M3 阶段补充的**普通稀疏文件支持**与**受控 Cargo / NSH 目录树内闭环多硬链接 CoW 拆分**，请结合 [总体系统架构](architecture.md)、[功能清单](../features.md) 与 [M3 开发日志](../work-logs/m3-baseline-and-hardening.md) 阅读。
+
+M1 开发基线 v0.14 · 2026-12-24 · [总体系统架构](architecture.md) · [工作卷管理](volume-manager.md) · [M1 交接清单（归档）](../archive/milestones/m1-handoff.md) · [M0 基线（归档）](../archive/milestones/m0-design-and-validation-baseline.md)
 
 M1 要解决的核心问题是，从一个稳定来源创建可独立读写的普通文件或目录副本。调用者能在复制前了解限制，在完成后知道哪些数据实际通过块克隆共享，失败时能确定目标和残留物的状态。
 
@@ -16,7 +19,7 @@ M1 要解决的核心问题是，从一个稳定来源创建可独立读写的�
 | 独立目录副本 | 复制所选目录树，保留空目录，检查完整性 | 提供稳定来源，决定是否接受降级 |
 | 已检出工作空间中的一个缓存目录 | 向空的临时目标写入一个发布单元 | 选择可信基线、持有租约、检查 Git 冲突、协调多个目录和 Ready 状态 |
 
-Storage 不识别项目类型、构建命令、Agent 或分支。它不判断缓存是否有效，也不能凭递归复制成功证明来源在同一时刻一致。[持锁实验](../experiments/consistency-recovery.md)中，构建未完成时外部克隆仍能成功。
+Storage 不识别项目类型、构建命令、Agent 或分支。它不判断缓存是否有效，也不能凭递归复制成功证明来源在同一时刻一致。[持锁实验](../archive/experiments/consistency-recovery.md)中，构建未完成时外部克隆仍能成功。
 
 **已确认 · 独立交付**。M1 提供可单独发布和使用的 CLI 与 Rust Library，支持从稳定来源创建单文件或目录副本。成功交付的副本不依赖原目录、常驻服务、外部数据库或工具专用元数据。首版不做合并、覆盖、同步或历史恢复。
 
@@ -28,15 +31,15 @@ Storage 不识别项目类型、构建命令、Agent 或分支。它不判断缓
 
 | 已验证的现象 | 对设计的影响 |
 |---|---|
-| [旧工具](../experiments/clone-correctness.md)可覆盖已有文件，丢失附加数据流和部分属性 | 仅复用实验结论，正式实现重新建立文件创建与清理边界 |
+| [旧工具](../archive/experiments/clone-correctness.md)可覆盖已有文件，丢失附加数据流和部分属性 | 仅复用实验结论，正式实现重新建立文件创建与清理边界 |
 | [整簇探针](../../benchmarks/scripts/probe.rs)在 4 KiB 簇上通过 9 个文件样本，包括超出 1 GiB 的稀疏文件 | 采用精确文件长度、整簇克隆与显式尾部读写。稀疏孔物理布局仍待验证 |
-| [热态性能对照](../experiments/performance.md)中，两万个 256 B 文件没有共享范围，原探针的额外操作使耗时上升 | 小文件直接读写。单独测量快速路径，复核默认并发上限的表现 |
-| [混合目录](../experiments/cross-stack.md)共 370 文件，142 个含整簇，克隆 27,987,968 B，读写 476,130 B | 文件级动作与整树结果分开统计。纯读写的小文件不应导致混合任务失败 |
-| [取消实验](../experiments/consistency-recovery.md)中，2048 文件任务取消后临时目录留下 22 件 | 取消请求、线程退出、清理完成和发布结果分别记录 |
+| [热态性能对照](../archive/experiments/performance.md)中，两万个 256 B 文件没有共享范围，原探针的额外操作使耗时上升 | 小文件直接读写。单独测量快速路径，复核默认并发上限的表现 |
+| [混合目录](../archive/experiments/cross-stack.md)共 370 文件，142 个含整簇，克隆 27,987,968 B，读写 476,130 B | 文件级动作与整树结果分开统计。纯读写的小文件不应导致混合任务失败 |
+| [取消实验](../archive/experiments/consistency-recovery.md)中，2048 文件任务取消后临时目录留下 22 件 | 取消请求、线程退出、清理完成和发布结果分别记录 |
 
 ## 3. 内部分工与接口草案
 
-**已确认 · 代码组织**。按[总体设计的 M1 布局](../workspace-engine-design-and-validation.md#32-m1-仓库结构)，Cargo Workspace 仅设 Core 库和 CLI 两个 crate。Core 内部以 storage 和 volume 分工，volume 可以调用 storage 探测能力，storage 不依赖卷管理。CLI 调用 Core，命令行解析依赖留在 CLI。下表是 storage 的内部职责。
+**已确认 · 代码组织**。按[总体设计的 M1 布局](../archive/milestones/m0-design-and-validation-baseline.md#32-m1-仓库结构)，Cargo Workspace 仅设 Core 库和 CLI 两个 crate。Core 内部以 storage 和 volume 分工，volume 可以调用 storage 探测能力，storage 不依赖卷管理。CLI 调用 Core，命令行解析依赖留在 CLI。下表是 storage 的内部职责。
 
 | 职责 | 输入与输出 |
 |---|---|
@@ -64,9 +67,9 @@ let report = engine.clone_path(source, destination)
 
 首版同步返回结构化结果或错误，内部并发执行，无需异步运行时。进度回调和取消令牌按操作传入。调用方可在其他线程通过同一令牌请求取消，最终结果遵循第 8 节的发布边界。CLI 负责展示或序列化结果。卷查询、创建和挂载也通过库调用，路径和句柄校验保留在各自模块内。Win32 句柄、IOCTL 和簇对齐细节不暴露给调用方。
 
-**已确认**。Storage 和 Volume 均由 Rust 直接调用 Windows 原生接口，平台模块封装句柄及不安全操作。卷管理不依赖外部命令或脚本，详见[原生接口验证路线](../workspace-engine-design-and-validation.md#33-m1-工作卷管理)。
+**已确认**。Storage 和 Volume 均由 Rust 直接调用 Windows 原生接口，平台模块封装句柄及不安全操作。卷管理不依赖外部命令或脚本，详见[原生接口验证路线](../archive/milestones/m0-design-and-validation-baseline.md#33-m1-工作卷管理)。
 
-**实现候选**。先按实际两个后端用枚举分派，出现第二个平台后再评估共享接口。[原生卷实验](../experiments/native-volume.md)已使用 `windows` 0.62.2 跑通虚拟磁盘、COM/WMI 及挂载接口，可优先评估；`windows-sys` 仍是底层绑定候选。序列化候选为 `serde`、`serde_json`，CLI 候选为 `clap`，错误类型可按需评估 `thiserror`。具体依赖、版本和最低 Rust 版本待定。
+**实现候选**。先按实际两个后端用枚举分派，出现第二个平台后再评估共享接口。[原生卷实验](../archive/experiments/native-volume.md)已使用 `windows` 0.62.2 跑通虚拟磁盘、COM/WMI 及挂载接口，可优先评估；`windows-sys` 仍是底层绑定候选。序列化候选为 `serde`、`serde_json`，CLI 候选为 `clap`，错误类型可按需评估 `thiserror`。具体依赖、版本和最低 Rust 版本待定。
 
 ## 4. 存储策略和成功条件
 
@@ -107,7 +110,7 @@ FileAction = CreateEmpty | Copy | Clone(整簇字节, 尾部字节)
 
 ## 6. Windows ReFS 文件执行路径
 
-**已确认的规则**见[总体设计第 4 节](../workspace-engine-design-and-validation.md#4-storage-engine)和[API 审查](../experiments/clone-correctness.md)。以下为建议执行顺序。
+**已确认的规则**见[总体设计第 4 节](../archive/milestones/m0-design-and-validation-baseline.md#4-storage-engine)和[API 审查](../archive/experiments/clone-correctness.md)。以下为建议执行顺序。
 
 1. 按受信父目录打开源，核对对象类型、身份、长度、属性及完整性设置。源句柄在传输期间限制并发写删，已有冲突写者时明确失败。
 2. 在已确认的目标父目录下独占新建，禁止截断任何已有对象。记录本次新建对象的身份。
@@ -120,7 +123,7 @@ FileAction = CreateEmpty | Copy | Clone(整簇字节, 尾部字节)
 
 ## 7. 路径安全与特殊文件
 
-**已确认 · 受管卷默认目录挂载**。由 [Volume Manager](../workspace-engine-design-and-validation.md#33-m1-工作卷管理) 核验挂载入口和预期卷，Storage 依据打开的根目录身份及实际卷操作。已验证的入口只作为根边界，不能据此放行树内其他重解析点。挂载入口可以存在，克隆目标仍须是卷内尚不存在的路径。执行、发布和清理时若身份无法确认，停止相关操作并报告，不回退到宿主目录。
+**已确认 · 受管卷默认目录挂载**。由 [Volume Manager](../archive/milestones/m0-design-and-validation-baseline.md#33-m1-工作卷管理) 核验挂载入口和预期卷，Storage 依据打开的根目录身份及实际卷操作。已验证的入口只作为根边界，不能据此放行树内其他重解析点。挂载入口可以存在，克隆目标仍须是卷内尚不存在的路径。执行、发布和清理时若身份无法确认，停止相关操作并报告，不回退到宿主目录。
 
 **已确认**。不覆盖、不越界、不跟随未知重解析点。仅允许在可信测试根内开展初期实现。正式开放用户目录前必须验证并发替换。
 
@@ -131,7 +134,7 @@ FileAction = CreateEmpty | Copy | Clone(整簇字节, 尾部字节)
 | 执行与发布 | 父目录身份是否稳定，源是否被替换，最终名称是否被抢占，临时对象是否仍由本操作所有 |
 | 失败清理 | 身份不明时停止删除并报告残留，不能仅凭名称或路径前缀递归清理 |
 
-**清理范围**。主项目的目录组织由用户决定。独立 Storage 只清理本次新建且仍能确认归属的临时对象，不提供按路径删除工作空间的入口。已发布工作空间由 [Workspace Manager](../workspace-engine-design-and-validation.md#7-工作空间生命周期与恢复) 按登记身份移除。即使另一个工作空间位于同一受管父目录，也不得访问其内容进行清理。
+**清理范围**。主项目的目录组织由用户决定。独立 Storage 只清理本次新建且仍能确认归属的临时对象，不提供按路径删除工作空间的入口。已发布工作空间由 [Workspace Manager](../archive/milestones/m0-design-and-validation-baseline.md#7-工作空间生命周期与恢复) 按登记身份移除。即使另一个工作空间位于同一受管父目录，也不得访问其内容进行清理。
 
 **待验证**。具体的 Windows 目录句柄锚定方式尚未确定。测试需在扫描后、打开前、发布前和清理前分别换入 Junction，放置边界外哨兵文件，验证没有读取、写入或删除越界对象。单次规范化和独占新建不能单独证明祖先安全。
 
@@ -144,7 +147,7 @@ FileAction = CreateEmpty | Copy | Clone(整簇字节, 尾部字节)
 | 符号链接、Junction | 默认拒绝 | 内部重映射必须证明目标在复制集合内，处理循环、逃逸和缺失目标 |
 | 完整性设置不兼容 | 拒绝克隆 | 不自行修改源或通过普通复制绕开限制 |
 
-[链接重建实验](../experiments/pnpm-restore.md)仅验证了固定夹具中的外部硬链接拆分与内部 Junction 重建，未验证真正的符号链接。MVP 不要求通用链接重建。应用专用路径修正留在 [Project Profiles](../project-profiles.md)，不进入存储后端。
+[链接重建实验](../archive/experiments/pnpm-restore.md)仅验证了固定夹具中的外部硬链接拆分与内部 Junction 重建，未验证真正的符号链接。MVP 不要求通用链接重建。应用专用路径修正留在 [Project Profiles](project-profiles.md)，不进入存储后端。
 
 ## 8. 临时目录、发布与取消
 
@@ -158,7 +161,7 @@ FileAction = CreateEmpty | Copy | Clone(整簇字节, 尾部字节)
 | 发布已完成后收到取消 | 承认发布成功并保留完整副本，不执行回滚删除 |
 | 进程被强杀 | 发布前可能留下临时对象，发布后可能尚未返回成功。重新运行不按名称清理历史残留，也不覆盖已有目标 |
 
-**阶段边界**。M1 仅清理本次操作，不做持久日志、重启后扫描回收或断点续传。M3 为受管工作空间增加持久记录、跨进程状态核验、显式恢复及多目录发布协调。首版不做无人值守回收。单项重命名不保证多目录事务或断电耐久性。参见[中断与取消实测](../experiments/consistency-recovery.md)。
+**阶段边界**。M1 仅清理本次操作，不做持久日志、重启后扫描回收或断点续传。M3 为受管工作空间增加持久记录、跨进程状态核验、显式恢复及多目录发布协调。首版不做无人值守回收。单项重命名不保证多目录事务或断电耐久性。参见[中断与取消实测](../archive/experiments/consistency-recovery.md)。
 
 ## 9. 进度、错误与 CLI 草案
 
@@ -171,9 +174,9 @@ FileAction = CreateEmpty | Copy | Clone(整簇字节, 尾部字节)
 | 字节 | 计划逻辑量、成功逻辑量、clonedBytes、writtenBytes、失败或取消前的部分处理量 |
 | 诊断 | 耗时、错误类别、阶段、相对路径、系统码、回退原因、清理错误和残留 |
 
-终态下，各互斥文件分类加未完成数等于已发现文件数。成功普通文件的逻辑量等于 clonedBytes + writtenBytes。失败项已处理量单列，不能算入成功量。显式写入量与[设备写入量](../experiments/device-writes.md)分别报告。
+终态下，各互斥文件分类加未完成数等于已发现文件数。成功普通文件的逻辑量等于 clonedBytes + writtenBytes。失败项已处理量单列，不能算入成功量。显式写入量与[设备写入量](../archive/experiments/device-writes.md)分别报告。
 
-**已确认 · CLI**。M1 的六个操作为 `doctor`、`clone`、`volume create`、`volume list`、`volume info`、`volume mount`。均支持 `--json`。无参数的 `doctor` 检查环境，也可指定源和目标。卷管理示例见[总体设计](../workspace-engine-design-and-validation.md#8-cli-与集成草案)。
+**已确认 · CLI**。M1 的六个操作为 `doctor`、`clone`、`volume create`、`volume list`、`volume info`、`volume mount`。均支持 `--json`。无参数的 `doctor` 检查环境，也可指定源和目标。卷管理示例见[总体设计](../archive/milestones/m0-design-and-validation-baseline.md#8-cli-与集成草案)。
 
 `clone` 同时接受单文件和目录，支持 `--mode clone|clone-only|copy|auto` 和 `--threads`，默认 Clone。预览加 `--dry-run` 调用库的 `plan()`，不创建目标或临时对象，不提供单独的 plan 命令。执行时重新预检，不提供强制覆盖。以下为设计示例。
 
@@ -207,7 +210,7 @@ yugfs clone R:\Base R:\Agent-A --mode clone --threads 8 --json
 | 5 | 安全检查拒绝 | PATH_UNSAFE |
 | 130 | 用户取消且未发布 | CANCELLED |
 
-[M0 工作空间结果契约](../experiments/result.schema.json)保留为历史实验依据。它使用的 Ready 和 Standard 属于工作空间层，不能直接用来校验 M1 的独立存储结果。
+[M0 工作空间结果契约](../archive/experiments/result.schema.json)保留为历史实验依据。它使用的 Ready 和 Standard 属于工作空间层，不能直接用来校验 M1 的独立存储结果。
 
 ## 10. 验收矩阵
 

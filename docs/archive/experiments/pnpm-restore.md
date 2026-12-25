@@ -19,7 +19,7 @@ Windows 现有 R: ReFS 实验卷，4096 B 簇，Node 24.18.0、pnpm 10.27.0。�
 
 ## 正确性与边界
 
-[初次对照](../../benchmarks/results/linkbench-182124-f799ba/samples.jsonl)重建链接后能运行，但发现 .modules.yaml 的 virtualStoreDir 和 .pnpm-workspace-state-v1.json 的 projects 键含原工作空间绝对路径。初次扫描未识别 JSON 转义路径。保留[初版脚本](../../benchmarks/results/linkbench-182124-f799ba/script.py)，不混入修正批次。更早的[探针准备记录](../../benchmarks/results/linkbench-182115-22c2f9)未生成有效样本，原因是仅含链接的目录没有随普通文件生成。
+[初次对照](../../../benchmarks/results/linkbench-182124-f799ba/samples.jsonl)重建链接后能运行，但发现 .modules.yaml 的 virtualStoreDir 和 .pnpm-workspace-state-v1.json 的 projects 键含原工作空间绝对路径。初次扫描未识别 JSON 转义路径。保留[初版脚本](../../../benchmarks/results/linkbench-182124-f799ba/script.py)，不混入修正批次。更早的[探针准备记录](../../../benchmarks/results/linkbench-182115-22c2f9)未生成有效样本，原因是仅含链接的目录没有随普通文件生成。
 
 修正批次逐轮核对锁文件、除两份元数据外的文件哈希、全部链接目标，改动本地 ui 并由 Node 加载所有直接依赖，检查标记和真实解析路径。恢复与 copy 组原地改写抽检依赖文件，混合组另改写 8193 B 文件的首块。seed、基线和抽检 Store 文件保持不变。每组最后一次恢复后额外执行冻结离线安装，分别耗时 369、360、357 ms，均报告 Already up to date，复查运行和链接通过。这一步未计入恢复耗时。
 
@@ -34,4 +34,4 @@ python -X utf8 -B benchmarks/scripts/pnpm_compare.py
 python -X utf8 -B benchmarks/scripts/check_pnpm_compare.py
 ```
 
-[实验脚本](../../benchmarks/scripts/pnpm_compare.py) · [复核脚本](../../benchmarks/scripts/check_pnpm_compare.py) · [环境与夹具](../../benchmarks/results/linkbench-182222-101f03) · [54 条原始记录](../../benchmarks/results/linkbench-182222-101f03/samples.jsonl) · [分组汇总](../../benchmarks/results/linkbench-182222-101f03/summary.json)
+[实验脚本](../../../benchmarks/scripts/pnpm_compare.py) · [复核脚本](../../../benchmarks/scripts/check_pnpm_compare.py) · [环境与夹具](../../../benchmarks/results/linkbench-182222-101f03) · [54 条原始记录](../../../benchmarks/results/linkbench-182222-101f03/samples.jsonl) · [分组汇总](../../../benchmarks/results/linkbench-182222-101f03/summary.json)

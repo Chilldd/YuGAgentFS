@@ -19,7 +19,7 @@
 3. **整簇与尾部分账。** [文件测试](clone-correctness.md)和[三组同卷数据](performance.md)支持 1 GiB 分段和有界并发。小于簇的文件直接按尾部计，保留严格拒绝任何物理读写的选项。是否支持稀疏洞原样保留、目录时间和特殊 ACL 待定，未验证前拒绝对应语义。
 4. **稳定基线与外部锁。** [锁竞争及故障](consistency-recovery.md)说明单次探测不足。来源须停写或持受控写锁。版本锁放在版本目录之外，防止改名后另建锁。转入退休状态后拒绝新租约。外部写入不受此协议约束。
 5. **先采用可替换文件日志做原型。** 每条包含版本、操作 ID、目标身份、仓库与 Git 管理目录、OID、预期所有权、缓存和 staging 列表、每项状态、失败原因。先写意图，再写实际结果；恢复必须核对文件系统和 Git 注册。日志缺损、卷缺失、身份变化、已有目录或用户内容均保留。只有确认无副作用才允许重试。Ready 保留，取消停止调度并等待在途操作退出。暂不决定正式持久化介质。
-6. **接口分离。** [Rust 库](../../benchmarks/scripts/probe.rs)经 rustc --crate-type=lib 生成 rlib，由[实验 CLI](../../benchmarks/scripts/cli.rs)通过 --extern 调用。探针成功输出文件数和写入量，错误报告系统码，参数错误退出 2，取消退出 130。[正式创建结果草案](result.schema.json)使用单个 stdout JSON、stderr 诊断，退出 0 Ready、1 操作失败、2 输入、3 Busy、4 能力不支持、5 NeedsReview、130 Cancelled。[八个契约样本](../../benchmarks/results/contract.json)由实测字段组装，含失败泄露路径、错误模式和静默降级反例，未经过正式程序。字节守恒、真实权限与路径身份仍需业务校验。
+6. **接口分离。** [Rust 库](../../../benchmarks/scripts/probe.rs)经 rustc --crate-type=lib 生成 rlib，由[实验 CLI](../../../benchmarks/scripts/cli.rs)通过 --extern 调用。探针成功输出文件数和写入量，错误报告系统码，参数错误退出 2，取消退出 130。[正式创建结果草案](result.schema.json)使用单个 stdout JSON、stderr 诊断，退出 0 Ready、1 操作失败、2 输入、3 Busy、4 能力不支持、5 NeedsReview、130 Cancelled。[八个契约样本](../../../benchmarks/results/contract.json)由实测字段组装，含失败泄露路径、错误模式和静默降级反例，未经过正式程序。字节守恒、真实权限与路径身份仍需业务校验。
 
 ## 开发准入
 

@@ -4,12 +4,12 @@
 
 | 优先级与识别证据 | 候选 | 现有证据、默认策略和下一项验收 |
 |---|---|---|
-| P0 Rust · Cargo.toml | 实际 target、build-dir | [M0 官方与 fork 对照](experiments/cache-control.md)通过限定样本。按命令和输出选择，验证自定义目录与多 profile 锁后扩大 |
+| P0 Rust · Cargo.toml | 实际 target、build-dir | [M0 官方与 fork 对照](../experiments/cache-control.md)通过限定样本。按命令和输出选择，验证自定义目录与多 profile 锁后扩大 |
 | P0 NSH · nsh.json 与脚本 | .nsh 可写子集、根 target | build 已测。工具链和全局缓存独立处理，package 未测 |
-| P0 Node/npm · package.json、package-lock.json | node_modules | [React + Vite](experiments/cross-stack.md)通过受控同锁验证。仅显式可信候选，依赖图变化重装。待验证 install scripts、原生模块和 ABI 变化 |
+| P0 Node/npm · package.json、package-lock.json | node_modules | [React + Vite](../experiments/cross-stack.md)通过受控同锁验证。仅显式可信候选，依赖图变化重装。待验证 install scripts、原生模块和 ABI 变化 |
 | P0 .NET · csproj、sln、slnx | bin、obj、artifacts | SDK 9 构建 net8.0 和 net7.0。默认保留 NuGet 原生共享、目标 Restore 和重建。待测 SDK 8、RID、重定向、绝对路径与更多生成器 |
 | P1 混合仓库与嵌套项目 | 各任务交集和独立输出 | .NET + React 实际四组、前端并行及 13 个决策样本。待做真实已提交跨分支冲突、嵌套 workspace、并行还原及完整规划器 |
-| P1 pnpm · pnpm-lock.yaml、pnpm-workspace.yaml | workspace 依赖树、外部 Store | [离线安装与重建对照](experiments/pnpm-restore.md)已验证固定夹具的 Junction 重建、路径修正和抽样写隔离。默认仍用原生恢复，待测真实项目、依赖变化、符号链接及其他 linker |
+| P1 pnpm · pnpm-lock.yaml、pnpm-workspace.yaml | workspace 依赖树、外部 Store | [离线安装与重建对照](../experiments/pnpm-restore.md)已验证固定夹具的 Junction 重建、路径修正和抽样写隔离。默认仍用原生恢复，待测真实项目、依赖变化、符号链接及其他 linker |
 | P1 Yarn · yarn.lock | 安装树、链接、PnP 状态 | 未测，默认由 Yarn 恢复。区分安装模式、外部缓存及路径绑定 |
 | P1 Vite/Vue、Next.js、Angular · 依赖与任务 | node_modules/.vite、.next/cache、.angular/cache | 只测 React + Vite 生产构建和自定义输出。框架缓存均关闭，需验证开发预构建、源码映射和切换路径 |
 | P2 Maven · pom.xml | target | 未测，验证生成源码、增量编译和版本变更 |
@@ -22,7 +22,7 @@
 
 1. 记录 OS、卷身份、簇、宿主预算、工具路径及版本、目标 OID 或精确树、依赖锁摘要、有效配置与命令。隔离用户配置和写缓存。先准备下载缓存，另计基线准备。需要时增做工具原生共享缓存冷/热对照。历史 A–F 不重跑。
 2. A 为原空间无修改复跑，B 为空缓存 Standard，C 为显式普通复制，D 为同卷 ReFS。先核对输入和逐文件内容，再执行安装或 Restore、Build、Test、运行和唯一源码修改后的增量验证。记录跳过原因，不能用恢复成功替代继承成功。首次验证各一次用于发现问题，正式性能判断用交错顺序至少三次、范围与中位数。
-3. 记录创建、文件数、空/失败/混合、逻辑与共享字节、命中及重建证据、每阶段时间、CPU/峰值内存/进程 I/O、各卷、VHDX、[设备写入](experiments/device-writes.md)、并发及删除后延迟回收。失败批次保留命令、退出码和原始日志，缺失不能写成零。
+3. 记录创建、文件数、空/失败/混合、逻辑与共享字节、命中及重建证据、每阶段时间、CPU/峰值内存/进程 I/O、各卷、VHDX、[设备写入](../experiments/device-writes.md)、并发及删除后延迟回收。失败批次保留命令、退出码和原始日志，缺失不能写成零。
 4. 对照源码标记、生成文件、依赖清单、真实服务响应和干净构建。跨分支删依赖、改参数、切工具链后不得错误复用。原目录改名或离线后目标仍应独立运行。修改、替换、改名、删除和并发安装不能污染来源或另一任务。锁、临时文件、凭据、未知链接及外部写入都要有反例。
 5. 若只能证明有性能收益而不能证明正确性，则禁用该项。若安全但没有稳定收益，保留显式可选。P1 的真实分支样本应在专用测试仓库预置两个历史版本，分别制造父路径文件、受控后代和子模块冲突，预览与执行都必须拒绝。当前独立索引树只验证了其中部分行为。
 
@@ -30,7 +30,7 @@
 
 **原生接口专项**。在已授权的隔离环境记录 Windows 版本、所需权限、系统错误码和子进程，验证 Rust 不启动外部磁盘工具即可创建、附加、初始化、分区、格式化、目录挂载并探测块克隆。核对 VHDX 与磁盘、分区、卷的身份对应关系。权限不足、身份不明或系统不支持时必须停止，不尝试其他磁盘或脚本。验证创建进程退出后目录仍可用，以及重新挂载已有卷时不会重新初始化或格式化。
 
-**部分通过**。[原生工作卷实验](experiments/native-volume.md)已覆盖管理员环境的新建、目录挂载、实际块克隆、跨进程读取、占用时拒绝锁卷和安全重挂。直接分离出现过内容不一致，后续必须验证失败时不会强制分离。下表仍需覆盖非管理员、并发替换、跨卷拒绝和真实 Git 构建链路。仅在获授权的隔离环境使用测试夹具。
+**部分通过**。[原生工作卷实验](../experiments/native-volume.md)已覆盖管理员环境的新建、目录挂载、实际块克隆、跨进程读取、占用时拒绝锁卷和安全重挂。直接分离出现过内容不一致，后续必须验证失败时不会强制分离。下表仍需覆盖非管理员、并发替换、跨卷拒绝和真实 Git 构建链路。仅在获授权的隔离环境使用测试夹具。
 
 | 场景 | 验收条件 |
 |---|---|
@@ -52,7 +52,7 @@ M1 先验证卷与存储链路。Git 和构建工具通过外部命令验证路�
 
 ## 决策与开发门槛
 
-- **已采纳**：任务驱动的有限 Profiles、原生 Git、明确的整簇与读写计数、不可变基线、默认 Standard、保守恢复。依据为[原始审计](experiments/audit.md)、[存储](experiments/clone-correctness.md)、[并发](experiments/consistency-recovery.md)与[本轮反例](experiments/cross-stack.md)。
+- **已采纳**：任务驱动的有限 Profiles、原生 Git、明确的整簇与读写计数、不可变基线、默认 Standard、保守恢复。依据为[原始审计](../experiments/audit.md)、[存储](../experiments/clone-correctness.md)、[并发](../experiments/consistency-recovery.md)与[本轮反例](../experiments/cross-stack.md)。
 - **M1 可开工，限可信测试根**。先在通用 Rust 存储层实现新建语义、句柄锚定、真实同卷与能力检查。空、小、整簇、尾部、零共享、禁复制、稀疏、取消与失败计数必须可自动验收。模拟交换父目录、目录重解析、同名和未知属性，确保无越界、无覆盖、失败只清理自身文件。原 AGY 代码不得直接上线。
-- **M2–M4**：先把预览、Git 冲突和按任务策略串联，再验收版本租约、多项发布、恢复及 CLI/Library 一致性。现有[结果契约](experiments/result.schema.json)仅为创建结果草案，后续补充计划、逐项统计和任务待恢复状态。未完成前不默认接管用户仓库。
+- **M2–M4**：先把预览、Git 冲突和按任务策略串联，再验收版本租约、多项发布、恢复及 CLI/Library 一致性。现有[结果契约](../experiments/result.schema.json)仅为创建结果草案，后续补充计划、逐项统计和任务待恢复状态。未完成前不默认接管用户仓库。
 - **待验证**。复核默认最多 8 个复制线程在不同负载下的表现、并发任务共享额度和内存峰值。真正冷态收益、长周期回收、外部写入检测覆盖度、非 Windows 后端和其他技术栈可移植性仍待验证。P2 不阻塞 M1。

@@ -1,6 +1,6 @@
 # 同卷性能与可扩展性 · 2026-12-24
 
-**通过限定对照。** Windows 22631，ReFS 4 KiB，Rust 1.97.0 x64 -O。项目根运行 `python -B benchmarks/scripts/perf.py`。同一 Rust 遍历、调度和新建目标路径，rw 使用 Read/Write，cow 仅克隆整簇，尾部读写。每轮顺序按固定种子打乱，包含进程启动，排除校验、静置与删除。每种数据先全量哈希预热，首轮 8 线程两种模式均逐文件比对。没有清理系统缓存，以下全为热态。原始 [72 行记录](../../benchmarks/results/perf-161904-698147/samples.jsonl)和[各指标排序值](../../benchmarks/results/perf-161904-698147/summary.json)。
+**通过限定对照。** Windows 22631，ReFS 4 KiB，Rust 1.97.0 x64 -O。项目根运行 `python -B benchmarks/scripts/perf.py`。同一 Rust 遍历、调度和新建目标路径，rw 使用 Read/Write，cow 仅克隆整簇，尾部读写。每轮顺序按固定种子打乱，包含进程启动，排除校验、静置与删除。每种数据先全量哈希预热，首轮 8 线程两种模式均逐文件比对。没有清理系统缓存，以下全为热态。原始 [72 行记录](../../../benchmarks/results/perf-161904-698147/samples.jsonl)和[各指标排序值](../../../benchmarks/results/perf-161904-698147/summary.json)。
 
 每格为三次耗时中位数（最小–最大），单位 ms。
 

@@ -1,10 +1,13 @@
 # Project Profiles 与任务继承计划
 
-**M2 已确认范围**。从目标提交自动识别子项目，按用户显式选择的任务决定继承。无配置和未知项目均可用 Standard。可选的 `.yug-workspace.toml` 仅声明数据，显式参数优先于受信配置、检测及内置默认值。未经信任的分支配置不授予任何权限。第 3 节完整示例包含后续基线与租约设计，并非 M2 全部字段。
+> [!NOTE]
+> 本文档保留了 M2 阶段确立的 Project Profiles 设计模型与合并规则。目前 M3 阶段已进一步落地**不可变 Baseline**、**完整 `.yug-workspace.toml`**（含 `exclude` / `compatibility` / `activity` / 自定义 `--target-dir`）、**BuildFacts 校验**与**受控 pnpm 依赖树恢复**；现行配置语法与命令用法请参见 [配置规范与 Rust Library 集成](../guides/configuration.md) 与 [功能清单](../features.md)。
+
+**M2 原始设计基线**。从目标提交自动识别子项目，按用户显式选择的任务决定继承。无配置和未知项目均可用 Standard。可选的 `.yug-workspace.toml` 仅声明数据，显式参数优先于受信配置、检测及内置默认值。未经信任的分支配置不授予任何权限。第 3 节完整示例包含后续基线与租约设计，并非 M2 全部字段。
 
 优先支持 Rust、NSH、npm、.NET 和混合仓库。Cargo 和 NSH 仅继承已验证任务产物，npm 安装树须显式验证，Vite、React、Vue 不默认继承框架缓存。pnpm、Yarn 建议原生安装，.NET 建议 Restore 和重建。创建结果分别报告源码、缓存、准备状态和可供调用方选择的后续命令，不自动执行。
 
-正式基线在 M3 引入。M2 允许调用方明确指定可信、停止写入的来源并保证整个读取期稳定，检查来源版本、任务兼容性、活动证据及路径冲突。无法确认时拒绝继承，检查锁不能代替停写保证。已验证部分见[构建缓存](experiments/cache-control.md)、[跨栈实验](experiments/cross-stack.md)和[合并样本](../benchmarks/results/plan-163619-ddcc52.json)。
+正式基线在 M3 引入。M2 允许调用方明确指定可信、停止写入的来源并保证整个读取期稳定，检查来源版本、任务兼容性、活动证据及路径冲突。无法确认时拒绝继承，检查锁不能代替停写保证。已验证部分见[构建缓存](../archive/experiments/cache-control.md)、[跨栈实验](../archive/experiments/cross-stack.md)和[合并样本](../../benchmarks/results/plan-163619-ddcc52.json)。
 
 ## 1. 最小边界
 
@@ -39,7 +42,7 @@ Profiles 是 core 内部的有限规则集。输入为目标树文件清单、�
 
 ### pnpm 依赖树恢复（候选优化）
 
-[离线安装与链接重建实验](experiments/pnpm-restore.md)中，pnpm 10.27.0 混合夹具包含 2,403 个普通文件和 99 个 Junction。已有基线时，恢复及修正路径的中位数为 131 ms，热 Store 离线硬链接安装为 566 ms。准备基线另耗时约 651 ms。极小样本没有整簇共享，不能把全部加速归因于块克隆。
+[离线安装与链接重建实验](../archive/experiments/pnpm-restore.md)中，pnpm 10.27.0 混合夹具包含 2,403 个普通文件和 99 个 Junction。已有基线时，恢复及修正路径的中位数为 131 ms，热 Store 离线硬链接安装为 566 ms。准备基线另耗时约 651 ms。极小样本没有整簇共享，不能把全部加速归因于块克隆。
 
 若后续采用该方案，由 Storage 提供独立文件副本和经验证的内部链接重建能力，Profile 识别布局并处理 `.modules.yaml` 的 `virtualStoreDir` 和 `.pnpm-workspace-state-v1.json` 的 `projects`。仅重建 Junction 后即使 Node 能运行，这些字段仍可能指向源目录。原生 hardlink 安装也可能与 Store 共用文件，不能承诺依赖文件的原地写入隔离。
 
@@ -145,4 +148,4 @@ Workspace 先检查 MVP 同一 ReFS 卷约束，配置、自定义继承路径�
 
 预览至少输出 schema、目标 OID、任务、版本、预计后端、允许的回退、逐项来源和排除理由、文件数、去重后逻辑量、预计整簇与读写量、风险与后续动作。无法估算用 null，不能填零。预览只读，不能调用会写入的能力探针，缺少已验证能力时标记待探测。执行时重新核对 OID、配置和清单摘要、版本租约、真实卷、路径与目标索引。任何会扩大范围的变化要求重新规划。执行结果另报实际方式。Ready 仅表示约定的发布完成，依赖待还原与任务可运行状态分别返回。
 
-[13 个合并断言](../benchmarks/scripts/plan_cases.py)只验证固定路径的去重、任务过滤、父子冲突、排除和拒绝判定。未实现完整 TOML 解析、递归发现、链接修复或通用规划器。
+[13 个合并断言](../../benchmarks/scripts/plan_cases.py)只验证固定路径的去重、任务过滤、父子冲突、排除和拒绝判定。未实现完整 TOML 解析、递归发现、链接修复或通用规划器。

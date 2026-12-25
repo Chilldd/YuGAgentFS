@@ -1,6 +1,6 @@
 # M1 补充验收 · 2026-12-24
 
-**本机可信测试目录范围内通过。** [交接清单](../m1-handoff.md)以[首轮证据](m1-acceptance.md)和本次复核共同验收。Windows 10.0.22631，Rust 1.96.0，官方 Cargo，Release，进程内隔离缓存。新增测试未改变产品的卷创建、分离或存储逻辑。
+**本机可信测试目录范围内通过。** [交接清单](../archive/milestones/m1-handoff.md)以[首轮证据](m1-acceptance.md)和本次复核共同验收。Windows 10.0.22631，Rust 1.96.0，官方 Cargo，Release，进程内隔离缓存。新增测试未改变产品的卷创建、分离或存储逻辑。
 
 ## 自动化验证
 

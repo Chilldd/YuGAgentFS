@@ -1,6 +1,9 @@
 # M1 工作卷管理设计
 
-2026-12-24 · [开发交接](../m1-handoff.md) · [总体设计](../workspace-engine-design-and-validation.md#33-m1-工作卷管理) · [原生实验与失败记录](../experiments/native-volume.md)
+> [!NOTE]
+> 本文档为 Volume Manager 核心设计规范（已完成落地）。日常权限分工、系统重启后重挂及动态 VHDX 手动压缩流程请参见 [日常运维与恢复手册](../guides/operations.md)。
+
+2026-12-24 · [总体系统架构](architecture.md) · [M1 交接清单（归档）](../archive/milestones/m1-handoff.md) · [M0 基线（归档）](../archive/milestones/m0-design-and-validation-baseline.md#33-m1-工作卷管理) · [原生实验与失败记录](../archive/experiments/native-volume.md)
 
 ## 1. 交付范围
 
@@ -58,4 +61,4 @@ D:\YuG-Workspaces\                 宿主 NTFS 示例
 - 已验证环境为 Windows 22631、管理员令牌、Rust 1.96.0、windows 0.62.2、52 GiB 动态镜像、4 KiB 簇。产品运行通过原生 API 和系统 COM/WMI 存储提供程序完成，不能要求用户安装实验工具。实验工具链不构成最低版本承诺。
 - [实验探针](../../benchmarks/scripts/volume_lab/main.rs)用于核对调用顺序。正式实现要替换固定等待、断言、临时凭据文件和固定簇假设。用有界状态检查应对设备枚举延迟，超时后报告已完成阶段。
 - 常规测试用受控对象验证失败分支。真实磁盘验收仅限已授权的新镜像。验证同名镜像不覆盖、加载错误卷被阻止、普通用户权限不足时安全失败、打开文件时不强制分离、进程退出后仍可用及重挂后内容一致。
-- [挂载专项验证](../validation-plan.md#工作卷目录挂载专项验证)还包括切换挂载点、树内链接与清理竞争，以及 Git、Rust、npm/Vite、.NET 的路径兼容性。真实重启、断电、多系统版本和非管理员流程仍未验证。
+- [挂载专项验证](../archive/milestones/m0-validation-plan.md#工作卷目录挂载专项验证)还包括切换挂载点、树内链接与清理竞争，以及 Git、Rust、npm/Vite、.NET 的路径兼容性。真实重启、断电、多系统版本和非管理员流程仍未验证。

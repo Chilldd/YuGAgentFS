@@ -2,7 +2,7 @@
 
 **结论**　保留同卷克隆和缓存继承方向。原工具仅可作为受控夹具，不能直接接入用户目录。历史实测下表按原始口径保存，正式设计以本轮受控结果为准。
 
-在项目根运行 `python -B benchmarks/scripts/audit.py`。脚本只读 R:\refs-poc，解析 12 份 JSON，复制到[审计快照](../../benchmarks/results/audit-161257)，记录 12 份 ps1、626 行 main.rs、exe 和数据文件的 SHA256。代码及原脚本路径见 [hashes.json](../../benchmarks/results/audit-161257/hashes.json)，复算见 [check.json](../../benchmarks/results/audit-161257/check.json)。没有历史构建指纹能证明当前 exe 与每次运行源码完全一致。旧脚本会清空固定目录、部分会强制移除或 prune，**不要原地重放**。首轮和补充报告保留原文。
+在项目根运行 `python -B benchmarks/scripts/audit.py`。脚本只读 R:\refs-poc，解析 12 份 JSON，复制到[审计快照](../../../benchmarks/results/audit-161257)，记录 12 份 ps1、626 行 main.rs、exe 和数据文件的 SHA256。代码及原脚本路径见 [hashes.json](../../../benchmarks/results/audit-161257/hashes.json)，复算见 [check.json](../../../benchmarks/results/audit-161257/check.json)。没有历史构建指纹能证明当前 exe 与每次运行源码完全一致。旧脚本会清空固定目录、部分会强制移除或 prune，**不要原地重放**。首轮和补充报告保留原文。
 
 | 来源 | 核查结果与限度 |
 |---|---|

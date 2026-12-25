@@ -5,9 +5,9 @@
 > 目标读者：项目开发者、Codex 等 Coding Agent  
 > 当前阶段：M0 已完成主要对照和原型验证，可启动 M1 的受限开发。严格路径安全、跨进程崩溃恢复与真实卷故障仍有验收缺口。尚未开发正式产品。
 
-开发入口为 [M1 交接清单](m1-handoff.md)、[存储引擎](design/storage-engine.md)和[工作卷管理](design/volume-manager.md)。跨栈设计与证据见 [Project Profiles 与计划合并](project-profiles.md)、[支持矩阵与验收](validation-plan.md)、[跨栈实测](experiments/cross-stack.md)、[设备写入](experiments/device-writes.md)。
+开发入口为 [M1 交接清单](m1-handoff.md)、[存储引擎](../../design/storage-engine.md)和[工作卷管理](../../design/volume-manager.md)。跨栈设计与证据见 [Project Profiles 与计划合并](../../design/project-profiles.md)、[支持矩阵与验收](m0-validation-plan.md)、[跨栈实测](../experiments/cross-stack.md)、[设备写入](../experiments/device-writes.md)。
 
-M0 依据包括[原始证据审计](experiments/audit.md)、[受控构建](experiments/cache-control.md)、[文件语义](experiments/clone-correctness.md)、[一致性与恢复](experiments/consistency-recovery.md)、[性能](experiments/performance.md)、[模块与决策](experiments/decision-log.md)。[复跑说明](../benchmarks/README.md)列出历史批次。
+M0 依据包括[原始证据审计](../experiments/audit.md)、[受控构建](../experiments/cache-control.md)、[文件语义](../experiments/clone-correctness.md)、[一致性与恢复](../experiments/consistency-recovery.md)、[性能](../experiments/performance.md)、[模块与决策](../experiments/decision-log.md)。[复跑说明](../../../benchmarks/README.md)列出历史批次。
 
 ## 1. 项目背景与目标
 
@@ -147,23 +147,23 @@ yug-agents-fs/
 - **查看**。列出受管卷和可用 ReFS 卷，显示挂载状态、实际卷身份、块克隆能力，区分虚拟容量、卷内可用空间、VHDX 宿主占用和宿主剩余空间。未挂载时不可用指标标为未知。
 - **挂载**。允许显式恢复已登记的受管卷。入口缺失、脱挂、指向其他卷或能力不符时停止受管工作空间操作。即使选择 Auto，也不能向宿主目录写入。首版不提供卸载、扩容、压缩、删除或开机自动挂载。
 
-M0 使用独立盘符。[原生工作卷实验](experiments/native-volume.md)已在本机管理员环境验证上述接口、无盘符访问、进程退出后继续使用和 6 轮安全重挂。使用 VirtualDiskId 配合卷 GUID、实际磁盘区段和挂载路径核验身份。直接分离曾导致重挂后内容不一致，禁止在错误清理时强制分离。剩余[专项验证](validation-plan.md#工作卷目录挂载专项验证)通过后再对外启用。
+M0 使用独立盘符。[原生工作卷实验](../experiments/native-volume.md)已在本机管理员环境验证上述接口、无盘符访问、进程退出后继续使用和 6 轮安全重挂。使用 VirtualDiskId 配合卷 GUID、实际磁盘区段和挂载路径核验身份。直接分离曾导致重挂后内容不一致，禁止在错误清理时强制分离。剩余[专项验证](m0-validation-plan.md#工作卷目录挂载专项验证)通过后再对外启用。
 
 ## 4. Storage Engine
 
 M1 独立交付 CLI 与 Rust Library。单文件与目录克隆都只允许新建尚不存在的目标路径。父目录可以存在，目标本身即使是空目录也拒绝。首版不合并、不覆盖。
 
-详见 [M1 存储引擎详细设计](design/storage-engine.md)。本节保留跨模块约定，具体执行流程、验收用例和待确认的实现选择在详细设计中维护。
+详见 [M1 存储引擎详细设计](../../design/storage-engine.md)。本节保留跨模块约定，具体执行流程、验收用例和待确认的实现选择在详细设计中维护。
 
 ### 4.1 接口职责
 
-M1 通过可复用的 `Engine` 实例提供同步 Rust 接口，内部共享并发预算。调用方可用 `probe` 查询能力，单文件与目录共用 `clone_path` 链式请求。用 `plan()` 只读预览或直接用 `run()` 执行，按需传入存储模式、进度回调和取消令牌。库返回结构化结果，CLI 负责展示和序列化。详见[库接口示例](design/storage-engine.md#3-内部分工与接口草案)。
+M1 通过可复用的 `Engine` 实例提供同步 Rust 接口，内部共享并发预算。调用方可用 `probe` 查询能力，单文件与目录共用 `clone_path` 链式请求。用 `plan()` 只读预览或直接用 `run()` 执行，按需传入存储模式、进度回调和取消令牌。库返回结构化结果，CLI 负责展示和序列化。详见[库接口示例](../../design/storage-engine.md#3-内部分工与接口草案)。
 
 能力探测返回实际卷标识、文件系统类型、簇大小、块引用计数能力、源/目标是否同卷、预计可用空间以及明确的不支持原因。不能只依据盘符名称或 Windows 版本判断。
 
 ### 4.2 Windows ReFS 后端
 
-M1 独立存储 CLI 默认 Clone，详见[存储模式与验收](design/storage-engine.md)。Workspace 和 Baseline 在选择存储模式之前检查同卷部署条件。创建 Worktree 或发布基线前，按实际卷身份核对源和目标父目录。跨卷、卷身份不明或非 ReFS 时报告冲突路径与原因，停止操作。Standard、CachedCopy 和 Auto 均不能绕过此检查。
+M1 独立存储 CLI 默认 Clone，详见[存储模式与验收](../../design/storage-engine.md)。Workspace 和 Baseline 在选择存储模式之前检查同卷部署条件。创建 Worktree 或发布基线前，按实际卷身份核对源和目标父目录。跨卷、卷身份不明或非 ReFS 时报告冲突路径与原因，停止操作。Standard、CachedCopy 和 Auto 均不能绕过此检查。
 
 - 通过 `GetVolumeInformationW` 等 API 检测 `FILE_SUPPORTS_BLOCK_REFCOUNTING`，结合真实卷标识及小型探针验证；支持能力标志不保证所有文件都能克隆。
 - 使用 `DeviceIoControl` + `FSCTL_DUPLICATE_EXTENTS_TO_FILE`；审查 `DUPLICATE_EXTENTS_DATA`、句柄权限、长度限制、对齐及 EOF 语义。
@@ -181,7 +181,7 @@ M1 独立存储 CLI 默认 Clone，详见[存储模式与验收](design/storage-
 
 按成功处理的数据总量判定实际模式。只要包含共享范围且所有必要项成功，混合小文件和尾部读写仍是 Lightweight。零共享只可按已授权策略报告普通复制或 Standard。权限、未知文件语义、路径冲突及执行中错误不触发自动降级。
 
-每个引擎实例默认最多 8 个复制线程。[72 组热态样本](experiments/performance.md)支持按不同负载复核表现，不能据此断定所有机器的最优线程数。少量大文件 1、密集小文件读写 4、混合产物 8 仅是性能对照起点。不得直接集成原始 AGY 工具。
+每个引擎实例默认最多 8 个复制线程。[72 组热态样本](../experiments/performance.md)支持按不同负载复核表现，不能据此断定所有机器的最优线程数。少量大文件 1、密集小文件读写 4、混合产物 8 仅是性能对照起点。不得直接集成原始 AGY 工具。
 
 | 策略 | 语义 |
 |---|---|
@@ -194,7 +194,7 @@ M1 独立存储 CLI 默认 Clone，详见[存储模式与验收](design/storage-
 
 ### 4.4 统计
 
-扫描是否完整单列。纯克隆、混合、纯读写、空、跳过、失败文件计数互斥。普通文件成功逻辑量等于 clonedBytes + writtenBytes，取消或失败的部分工作单列。克隆字节只表示请求成功范围，不代表独占空间节省。卷差、宿主文件、进程 I/O、物理盘和 NVMe 计数分开，见[写入规范](experiments/device-writes.md)。
+扫描是否完整单列。纯克隆、混合、纯读写、空、跳过、失败文件计数互斥。普通文件成功逻辑量等于 clonedBytes + writtenBytes，取消或失败的部分工作单列。克隆字节只表示请求成功范围，不代表独占空间节省。卷差、宿主文件、进程 I/O、物理盘和 NVMe 计数分开，见[写入规范](../experiments/device-writes.md)。
 
 ## 5. Git Worktree 与缓存继承策略
 
@@ -223,9 +223,9 @@ M1 独立存储 CLI 默认 Clone，详见[存储模式与验收](design/storage-
 
 ### 5.3 任务计划
 
-MVP 对 pnpm 项目默认提示使用原生安装，不直接继承带链接的依赖树。[固定夹具对照](experiments/pnpm-restore.md)显示重复恢复有收益，链接重建和 pnpm 元数据修正留作后续优化，不作为首版验收条件。
+MVP 对 pnpm 项目默认提示使用原生安装，不直接继承带链接的依赖树。[固定夹具对照](../experiments/pnpm-restore.md)显示重复恢复有收益，链接重建和 pnpm 元数据修正留作后续优化，不作为首版验收条件。
 
-先从目标 Git 树识别多个项目，再按显式任务筛选。Profiles 生成含来源、兼容性与排除理由的候选。Workspace 汇入目标 Git 冲突、卷能力、可信版本与租约，形成可预览的 Workspace Inheritance Plan。详见[配置和合并示例](project-profiles.md)。跨项目依赖必须成组验证，禁止把每个描述文件都当独立缓存根。
+先从目标 Git 树识别多个项目，再按显式任务筛选。Profiles 生成含来源、兼容性与排除理由的候选。Workspace 汇入目标 Git 冲突、卷能力、可信版本与租约，形成可预览的 Workspace Inheritance Plan。详见[配置和合并示例](../../design/project-profiles.md)。跨项目依赖必须成组验证，禁止把每个描述文件都当独立缓存根。
 
 ## 6. Baseline（缓存基线）
 
@@ -275,7 +275,7 @@ D:\YuG-Workspaces\volume\                ReFS 挂载入口
 
 容量规划时，按主项目实际占用（含原有缓存）加基线新增占用，再加每个 Worktree 的源码检出、独有数据与元数据。主项目稳定缓存经块克隆发布为基线，再克隆给 Worktree，三者仍共享的块只算一次。更新期间还需为并存版本、临时文件及构建峰值留空间。
 
-宿主视角按卷外文件和 VHDX 实际占用统计，不能再加一遍卷内目录大小。删除副本后，失去最后引用的块可在卷内复用，VHDX 不保证同步缩小。参见[空间与写入测量边界](experiments/device-writes.md)。
+宿主视角按卷外文件和 VHDX 实际占用统计，不能再加一遍卷内目录大小。删除副本后，失去最后引用的块可在卷内复用，VHDX 不保证同步缩小。参见[空间与写入测量边界](../experiments/device-writes.md)。
 
 ## 7. 工作空间生命周期与恢复
 
@@ -335,7 +335,7 @@ yugfs clone R:\Base R:\Clone --json
 
 默认从当前 HEAD 的确定提交创建 detached HEAD。用 `--repo` 指定仓库，`--from` 指定本地可解析的版本，`--branch` 检出未被占用的已有本地分支，`--new-branch` 创建新分支。分支已占用或版本冲突时拒绝。主项目有未提交修改时允许创建，明确提示未带入的修改。默认不抓取远程引用，不复制暂存区或未跟踪源码。
 
-默认 Standard。按[任务与继承规则](project-profiles.md)自动检测、显式选择，允许从明确授权、已停写的可信来源直接继承。返回源码、缓存、准备状态和建议动作，默认不安装、还原或构建。正式不可变基线、租约及恢复属于 M3。
+默认 Standard。按[任务与继承规则](../../design/project-profiles.md)自动检测、显式选择，允许从明确授权、已停写的可信来源直接继承。返回源码、缓存、准备状态和建议动作，默认不安装、还原或构建。正式不可变基线、租约及恢复属于 M3。
 
 ```powershell
 yugfs init --root R:\AgentSpaces
@@ -367,15 +367,15 @@ yugfs workspace recover --dry-run --json
 yugfs workspace remove <workspace-id> --json
 ```
 
-CLI 默认展示文本和进度。指定 `--json` 时 stdout 只输出一个最终 JSON 对象，进度与诊断写入 stderr。成功、失败、取消共用版本化外层结构。部分统计和清理失败详情单独保留，不覆盖原始错误。调用方使用退出码和稳定错误码判断结果。Rust Library 支持进度回调，首版不提供 JSONL 事件流。详见[输出与错误契约](design/storage-engine.md#91-输出与错误契约已确认)。
+CLI 默认展示文本和进度。指定 `--json` 时 stdout 只输出一个最终 JSON 对象，进度与诊断写入 stderr。成功、失败、取消共用版本化外层结构。部分统计和清理失败详情单独保留，不覆盖原始错误。调用方使用退出码和稳定错误码判断结果。Rust Library 支持进度回调，首版不提供 JSONL 事件流。详见[输出与错误契约](../../design/storage-engine.md#91-输出与错误契约已确认)。
 
 YuG-Git：优先调用 Rust Library 或版本化 CLI（根据现有后端集成复杂度选择），负责展示状态及用户交互，不复制底层代码。YuG-Loop/T3/其他 Agent 可通过 CLI 获得 Ready 工作目录。是否支持 T3 原生集成点需要另外调查，不能假设已具备相关接口。
 
 ## 9. M0 实验计划与验收进度
 
-新增 P0/P1/P2 见[跨技术栈验证计划](validation-plan.md)。本版 A/B/C/D 分别为原树重复、标准、显式复制、ReFS；第 9.1 节历史 A–F 保留原含义，禁止按字母跨表合并。
+新增 P0/P1/P2 见[跨技术栈验证计划](m0-validation-plan.md)。本版 A/B/C/D 分别为原树重复、标准、显式复制、ReFS；第 9.1 节历史 A–F 保留原含义，禁止按字母跨表合并。
 
-以下保留 M0 原计划供追踪，不是新一轮开发任务。9.1 主对照及 core 六组已完成，9.2 原实现未通过，受控探针通过限定样本。9.3 合作式租约及六阶段强杀通过，后续[原生卷补测](experiments/native-volume.md)完成受控卸载和重挂，未实测断电。9.4 已完成同卷热态 72 次与 NSH 三组，未清空系统缓存。9.5 已验证最小库、CLI、取消和恢复。[历史决策记录](experiments/decision-log.md)保留实验时的提案，M1 接口以[当前设计](design/storage-engine.md)为准。
+以下保留 M0 原计划供追踪，不是新一轮开发任务。9.1 主对照及 core 六组已完成，9.2 原实现未通过，受控探针通过限定样本。9.3 合作式租约及六阶段强杀通过，后续[原生卷补测](../experiments/native-volume.md)完成受控卸载和重挂，未实测断电。9.4 已完成同卷热态 72 次与 NSH 三组，未清空系统缓存。9.5 已验证最小库、CLI、取消和恢复。[历史决策记录](../experiments/decision-log.md)保留实验时的提案，M1 接口以[当前设计](../../design/storage-engine.md)为准。
 
 目标是细化已有 PoC、审查实现质量、控制实验变量，并将结果转化为正式接口与测试规范。先检查现有实验资产，不从零重做。未经用户授权不得改动原始仓库、格式化磁盘、创建额外大容量 VHDX、修改全局环境或卸载工具。
 
@@ -496,8 +496,8 @@ MVP 优先支持 Windows ReFS；Linux/macOS 只保留后端扩展边界。批量
 
 同目录输入报告：
 
-1. [初始 PoC](实验结果/windows-refs-lightweight-worktree-poc-report.md)。
-2. [六项补充实验](实验结果/windows-refs-lightweight-worktree-supplement-report.md)。
+1. [初始 PoC](../../../benchmarks/legacy-refs-poc/results/windows-refs-lightweight-worktree-poc-report.md)。
+2. [六项补充实验](../../../benchmarks/legacy-refs-poc/results/windows-refs-lightweight-worktree-supplement-report.md)。
 
 已核实以下本机资产。补充实验数据同样位于 R:\refs-poc\results。
 

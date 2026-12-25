@@ -1,5 +1,5 @@
 $ErrorActionPreference = 'Stop'
-$schema = Join-Path $PSScriptRoot '../../docs/experiments/result.schema.json'
+$schema = Join-Path $PSScriptRoot '../../docs/archive/experiments/result.schema.json'
 $base = Join-Path $PSScriptRoot '../results'
 $retry = Get-Content "$base/recover-retry-162115-fd27d8/retry.json" -Raw | ConvertFrom-Json
 $sample = Get-Content "$base/perf-161904-698147/samples.jsonl" -TotalCount 1 | ConvertFrom-Json
