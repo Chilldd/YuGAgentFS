@@ -15,7 +15,7 @@
 - **多技术栈智能识别**：零副作用扫描 Rust、NSH、Node/npm、pnpm、.NET 及常见 P2 技术栈；自动对受控 Cargo / NSH `target` 内的闭环多硬链接执行 CoW 拆分。
 - **Windows 原生受管工作卷**：Rust 直调 Win32 + WMI 创建动态 VHDX、格式化 ReFS 并目录挂载（无需独立盘符）；支持 `--auto-mount` / `volume automount` 原生注册 Windows 开机自动挂载任务，日常操作普通用户可用。
 - **严格安全边界与可恢复性**：逐级句柄锚定防换链，硬拒绝 `.git`/`.env*`/敏感路径与目录嵌套；支持 `--dry-run`、`Ctrl+C`/`Ctrl+Break` 取消、`workspace/baseline recover` 安全清理。
-- **可编程 CLI + Rust Library**：19 个子命令全部支持版本化 `--json` 输出与稳定退出码；`yugfs-core` 提供同步 Rust API 供上层工具直接集成。
+- **可编程 CLI + Rust Library**：20 个子命令全部支持版本化 `--json` 输出与稳定退出码；`yugfs-core` 提供同步 Rust API，并提供 `baseline apply` 与外部 Worktree 编排工具（如 T3 Code）无缝集成。
 
 ---
 

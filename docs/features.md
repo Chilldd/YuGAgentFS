@@ -53,6 +53,7 @@
 | **读锁与防并发删除** | 已实现 | 工作空间读取基线期间自动持共享读锁，核验树签名与 `BuildFacts` 兼容性；有活跃读锁时拒绝删除该基线 |
 | **查询与详情 (`baseline list` / `baseline info`)** | 已实现 | 查看基线 ID、名称、来源 Commit、任务列表、状态、存储统计与活跃租约 |
 | **清理与淘汰 (`baseline remove` / `baseline prune`)** | 已实现 | 支持单个安全删除及按 `--keep N` 保留最新 N 份基线并回收旧版本（均支持 `--dry-run`） |
+| **外部 Worktree 缓存注入 (`baseline apply`)** | 已实现 | 面向外部工具（如 T3 Code）已建好的同卷 Git Worktree 一键水合 Baseline 缓存；支持单跳受限 Junction 解析、`--match exact\|compatible`（同提交优先 + 锁文件一致跨提交复用）、`--if-missing skip`、ReFS 卷内并发锁与幂等 `alreadyApplied` |
 | **残缺基线恢复 (`baseline recover`)** | 已实现 | 识别并清理未完成发布的残缺基线与暂存目录 |
 
 ### 1.5 Project Profiles 与配置系统
@@ -69,7 +70,7 @@
 
 | 功能项 | 状态 | 说明 |
 |---|---|---|
-| **统一 JSON 输出与退出码契约** | 已实现 | 全部 19 个子命令支持 `--json`，stdout 仅输出单个版本化 JSON 对象（`schemaVersion: 1`），进度与诊断走 stderr；稳定错误码与退出码 `0/1/2/3/4/5/130` |
+| **统一 JSON 输出与退出码契约** | 已实现 | 全部 20 个子命令支持 `--json`，stdout 仅输出单个版本化 JSON 对象（`schemaVersion: 1`），进度与诊断走 stderr；稳定错误码与退出码 `0/1/2/3/4/5/130` |
 | **环境与运维诊断 (`yugfs doctor`)** | 已实现 | 一键输出当前卷能力、管理员/普通用户权限、线程上限、Git 可用性与版本、所有已登记受管卷状态以及宿主空间/VHDX 膨胀告警 |
 | **独立 Rust Library (`yugfs-core`)** | 已实现 | 与 CLI 共享全部策略与实现，同步接口无需异步运行时，不暴露底层 Win32 句柄细节 |
 

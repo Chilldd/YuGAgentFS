@@ -1,6 +1,6 @@
 # CLI 命令与契约参考
 
-`yugfs` 提供 **19 个命令/子命令**，覆盖环境诊断、受管卷管理（含开机自动挂载）、独立块克隆、工作空间生命周期与不可变 Baseline 管理。
+`yugfs` 提供 **20 个命令/子命令**，覆盖环境诊断、受管卷管理（含开机自动挂载）、独立块克隆、工作空间生命周期与不可变 Baseline 管理（含外部 Worktree 注入）。
 
 所有命令均支持 `--json`（可放在参数任意位置），所有写入或变更类命令均支持 `--dry-run` 只读预览。
 
@@ -126,7 +126,20 @@ yugfs baseline prune [--repo 路径] [--all] [--keep N] [--dry-run] [--json]
 
 # 清理残缺基线与暂存目录
 yugfs baseline recover [目标] [--repo 路径] [--all] [--dry-run] [--json]
+
+# 将受管 Baseline 缓存注入外部工具（如 T3 Code）已建好的同卷 Git Worktree
+yugfs baseline apply [基线ID或名称] `
+  [--worktree 路径] [--baseline 基线ID或名称] `
+  [--mode lightweight|cached-copy|auto] `
+  [--match exact|compatible] `
+  [--if-missing error|skip] `
+  [--task 任务ID]... `
+  [--trust-config] [--allow-copy] [--dry-run] [--json]
 ```
+
+`baseline apply` 关键选项说明：
+- `--match`：默认 `exact`（严格同提交）；`compatible` 优先匹配同提交，未命中时对 `cargo`/`nsh` 等具备增量校验的任务按平台、锁文件与配置摘要严格匹配最近兼容基线。
+- `--if-missing`：默认 `error`；`skip` 在正常无匹配基线时返回退出码 `0` 与 `outcome: "skipped"`，适合接入 T3 Code `runOnWorktreeCreate` 钩子而不阻断新对话启动（遇到记录损坏、路径越界或已有冲突目录仍返回非零退出码）。
 
 ---
 

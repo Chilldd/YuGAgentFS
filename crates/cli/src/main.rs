@@ -16,7 +16,7 @@ fn invalid() -> Error {
     Error::new(
         "INVALID_ARGUMENT",
         "arguments",
-        "用法：yugfs init [--repo 路径] [--root 目录] | workspace create|list|info|remove|recover ... | baseline create|list|info|remove|prune|recover ... | doctor [源 目标] | clone 源 目标 [--mode clone|clone-only|copy|auto] [--threads N] [--dry-run] | volume list|info ID|mount ID [--home 路径]|create 路径 --size 52GB [--auto-mount]|automount enable|disable|status ID。均支持 --json",
+        "用法：yugfs init [--repo 路径] [--root 目录] | workspace create|list|info|remove|recover ... | baseline create|list|info|remove|prune|recover|apply ... | doctor [源 目标] | clone 源 目标 [--mode clone|clone-only|copy|auto] [--threads N] [--dry-run] | volume list|info ID|mount ID [--home 路径]|create 路径 --size 52GB [--auto-mount]|automount enable|disable|status ID。均支持 --json",
     )
 }
 fn cancellation() -> Result<CancelToken> {
@@ -63,6 +63,9 @@ fn execute(args: &[String]) -> Result<Value> {
         }
         [cmd, sub, opts @ ..] if cmd == "baseline" && sub == "recover" => {
             baseline_cli::recover(&engine, opts)
+        }
+        [cmd, sub, opts @ ..] if cmd == "baseline" && sub == "apply" => {
+            baseline_cli::apply(&engine, opts)
         }
         [cmd, op] if cmd == "volume" && op == "list" => Ok(json!(volume::list()?)),
         [cmd, op, id] if cmd == "volume" && op == "info" => Ok(json!(volume::info(id)?)),

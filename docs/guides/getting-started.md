@@ -105,6 +105,11 @@ yugfs init --root D:\YuG-Workspaces\yugfs.volume\.my-yug
    yugfs baseline prune --keep 2 --dry-run
    yugfs baseline prune --keep 2
    ```
+5. **与 T3 Code 等外部 Worktree 工具集成**：若外部工具已自动创建同卷 Git Worktree，可在其 `runOnWorktreeCreate` 初始化脚本中配置：
+   ```powershell
+   yugfs baseline apply --mode auto --match compatible --if-missing skip
+   ```
+   系统会自动优先复用同提交基线（或锁文件未变的最近兼容基线），走 ReFS 块克隆秒级水合缓存；若项目尚无可用基线则温和跳过不阻断启动。
 
 > 若只想临时从当前干净、已停写的工作树直接继承缓存（不建 Baseline），可使用：
 > ```powershell

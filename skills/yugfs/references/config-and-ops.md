@@ -67,13 +67,14 @@ required = false
 ## 2. 受管卷运维与空间管理边界
 
 ### 权限分工与建卷限制
-- **需要管理员权限（不支持 `--dry-run`）**：仅 `yugfs volume create` 与 Windows 重启后的 `yugfs volume mount`。
+- **需要管理员权限（不支持 `--dry-run`）**：`yugfs volume create`（可选 `--auto-mount`）、`yugfs volume mount` 与 `yugfs volume automount enable/disable`。
   - `volume create` 要求容量至少 **50 GiB** 且按 512 B 扇区对齐，宿主目录必须位于可用空间至少 **1 GiB** 的 NTFS 卷，且入口目录为空、尚无 `storage.vhdx`。
-- **普通用户可用**：受管卷挂载后，全部 `doctor`、`volume list/info`、`clone`、`init`、`workspace *`、`baseline *` 命令均可正常运行。
+- **普通用户可用**：受管卷挂载后，全部 `doctor`、`volume list/info`、`volume automount status`、`clone`、`init`、`workspace *`、`baseline *` 命令均可正常运行。
 
-### Windows 重启后恢复
+### Windows 重启后恢复与开机自动挂载
 - 动态 VHDX 重启后默认处于未挂载状态，此时 `yugfs` 会通过卷身份核验自动拦截写入，不会回写宿主目录。
-- 提示用户在管理员终端先用 `yugfs volume list --json` 核对卷 ID，再运行 `yugfs volume mount <volume-id>`（仅核验身份并重挂，绝不重新格式化）。
+- **推荐开启开机自动挂载**：管理员在建卷时加 `--auto-mount`，或对已有卷执行 `yugfs volume automount enable <volume-id>`，原生注册 Windows Task Scheduler 任务 `\YuG-Agents-FS\Mount-<volume-id>`（`SYSTEM` 最高权限、开机自动调用 `yugfs.exe volume mount <id> --home <登记目录>`）。若移动了 `yugfs.exe`，`doctor` 会告警提示重跑 `enable` 更新路径。
+- **手动恢复**：提示用户在管理员终端先用 `yugfs volume list --json` 核对卷 ID，再运行 `yugfs volume mount <volume-id>`（仅核验身份并重挂，绝不重新格式化）。
 
 ### 动态 VHDX 空间膨胀与压缩
 - 删除工作空间或旧基线后，ReFS 卷内空间立即可复用，但宿主 NTFS 上的 `storage.vhdx` 长度不会自动缩小。

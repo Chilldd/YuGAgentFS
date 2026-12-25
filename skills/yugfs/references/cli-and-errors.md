@@ -1,8 +1,8 @@
 # yugfs CLI 速查、JSON 契约与错误码分流处置
 
-所有命令均支持 `--json`（可置于参数任意位置）；除 `volume create` / `volume mount` 外的变更类命令均支持 `--dry-run`。
+所有命令均支持 `--json`（可置于参数任意位置）；除 `volume create` / `volume mount` / `volume automount` 外的变更类命令均支持 `--dry-run`。
 
-## 1. 全量 18 个子命令速查
+## 1. 全量 20 个子命令速查
 
 ### 环境诊断与独立块克隆
 
@@ -18,10 +18,12 @@ yugfs clone <源路径> <目标路径> [--mode clone|clone-only|copy|auto] [--th
 ### 受管工作卷（`volume`）
 
 ```powershell
-yugfs volume list [--json]                                        # 普通用户可用
-yugfs volume info <volume-id> [--json]                            # 普通用户可用
-yugfs volume create <宿主目录> --size <N>GB|<N>GiB [--json]        # 需管理员 & 授权；不支持 --dry-run
-yugfs volume mount <volume-id> [--json]                           # 需管理员 & 授权；不支持 --dry-run
+yugfs volume list [--json]                                                      # 普通用户可用
+yugfs volume info <volume-id> [--json]                                          # 普通用户可用
+yugfs volume create <宿主目录> --size <N>GB|<N>GiB [--auto-mount] [--json]       # 需管理员 & 授权；不支持 --dry-run
+yugfs volume mount <volume-id> [--home <登记目录>] [--json]                      # 需管理员 & 授权；不支持 --dry-run
+yugfs volume automount enable|disable <volume-id> [--json]                      # 需管理员 & 授权；不支持 --dry-run
+yugfs volume automount status <volume-id> [--json]                              # 普通用户可用
 ```
 
 > 容量单位 `GB` 与 `GiB` 均按 `2³⁰ B` 解释；`volume create` 要求至少 **50 GiB** 且按 512 B 扇区对齐，宿主目录须为可用空间至少 **1 GiB** 的 NTFS 目录。受管卷固定挂载至 `<宿主目录>\yugfs.volume`。
@@ -61,6 +63,14 @@ yugfs baseline info <baseline-id|名称> [--repo 路径] [--all] [--json]
 yugfs baseline remove <baseline-id|名称> [--repo 路径] [--all] [--dry-run] [--json]
 yugfs baseline prune [--repo 路径] [--all] [--keep N] [--dry-run] [--json]
 yugfs baseline recover [目标] [--repo 路径] [--all] [--dry-run] [--json]
+
+yugfs baseline apply [基线ID或名称] `
+  [--worktree 路径] [--baseline 基线ID或名称] `
+  [--mode lightweight|cached-copy|auto] `
+  [--match exact|compatible] `
+  [--if-missing error|skip] `
+  [--task 任务ID]... `
+  [--trust-config] [--allow-copy] [--dry-run] [--json]
 ```
 
 ---
@@ -75,6 +85,7 @@ yugfs baseline recover [目标] [--repo 路径] [--all] [--dry-run] [--json]
 | `baseline create` | 默认 `--mode auto`；必须传 `--source-stable` 且提供任务（`--task` 或受信默认任务） |
 | 显式传 `--task` | **替换** `.yug-workspace.toml` 中 `[workspace].tasks` 默认集合（不与配置合并） |
 | `--branch` 与 `--from` 同传 | 两者必须解析到同一提交，否则拒绝 |
+| `baseline apply` | 仅支持**外部已登记的干净 linked Git Worktree 根目录**（拒绝主工作树、子目录、未登记目录与脏工作树）；支持最多 1 跳目录 Junction 解析至受管 ReFS 卷。`--match` 默认 `exact`，`compatible` 优先同提交，未命中时仅对 `cargo`/`nsh` 严格核验平台 + 锁文件 + `.yug-workspace.toml` 摘要；`--if-missing skip` 仅在正常无匹配基线时返回退出码 `0`（`outcome: "skipped"`），不掩盖损坏记录或冲突目录 |
 
 直传示例（仅确认来源干净、与目标同提交且已完全停写时使用）：
 ```powershell
@@ -108,6 +119,7 @@ yugfs workspace create --name a1 --mode lightweight --task cargo --source . --so
 | **Workspace 创建成功** | `data.workspaceId`、`data.path`、`data.actualMode`、`data.cacheComplete`、`data.transfers[]`、`data.nextActions[]` |
 | **Workspace 创建失败 / 取消** | `data.workspace`（含 `directoryCreated`/`workspaceCreated`/`sourceReady`/`cacheComplete`）、`data.failure`（底层传输清理报告可能位于 `data.failure.cleanup`） |
 | **Workspace 移除带 `--delete-branch` 部分失败** | `data.directoryRemoved`、`data.gitUnregistered`、`data.recordRemoved`、`data.branchDeleted`（空间已删仅删分支失败时不要重复 `remove`） |
+| **Baseline 应用成功 / 跳过 / 幂等** | `data.outcome`（`planned`/`applied`/`skipped`/`alreadyApplied`）、`data.reason`、`data.matchedMode`（`exact`/`compatible`）、`data.worktree`、`data.baselineId`、`data.transfers[]`、`data.nextActions[]` |
 | **Baseline 创建失败 / 取消** | `data.baseline`、`data.failure` |
 | **独立 `clone` 失败 / 取消** | `data.published`、`data.cleanup`（独立 `clone` 无 `recover` 子命令） |
 | **参数错误或早期前置失败** | `data` 可能为 `null`，以 `error.{code,stage,message,path,osCode}` 为准 |
@@ -120,7 +132,7 @@ yugfs workspace create --name a1 --mode lightweight --task cargo --source . --so
 | 退出码 | 错误码 | 触发场景区分与 Agent 推荐动作 |
 |---:|---|---|
 | `0` | 无 | 成功（含 `--dry-run`）。核对 `actualMode`、`cacheComplete`、`warnings`、`nextActions`（批量操作再查 `skipped`/`failed`） |
-| `1` | `ACCESS_DENIED` | `volume create/mount` → 提示用户用管理员终端；普通目录 → 向用户报告 `error.path` 权限问题 |
+| `1` | `ACCESS_DENIED` | `volume create/mount/automount enable\|disable` → 提示用户用管理员终端；普通目录 → 向用户报告 `error.path` 权限问题 |
 | `1` | `SOURCE_CHANGED` | **按 `error.stage` 分流**：`plan` 阶段通常是来源非本仓工作树根、来源 `HEAD` 与目标提交不同、来源有未提交修改、或 Baseline 与目标提交不匹配（**等待无效**，须核对提交与 `git status`）；`validate`/`transfer` 阶段说明读取期源被改动，确认停写后再重试 |
 | `1` | `FILE_IN_USE` | **按命令与 `error.stage` 分流**：`workspace remove` 的 `preflight` 阶段常为当前工作目录与目标空间重叠（**先切回主仓并关闭占用进程**，等待无效）；传输阶段为构建/文件锁占用，确认构建结束后有限重试或改用 Baseline/`standard` |
 | `1` | `WORKSPACE_LOCKED` | 目标 Git worktree 已锁定；核实原因后先解锁，或在用户确认后使用 `--force` |

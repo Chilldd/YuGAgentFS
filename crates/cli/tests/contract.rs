@@ -111,6 +111,12 @@ fn workspace_and_baseline_cli_contracts() {
         (&["baseline", "remove"], "baseline remove"),
         (&["baseline", "prune", "--keep", "bad"], "baseline prune"),
         (&["baseline", "recover", "--bad"], "baseline recover"),
+        (&["baseline", "apply", "--mode", "bad"], "baseline apply"),
+        (&["baseline", "apply", "--match", "bad"], "baseline apply"),
+        (
+            &["baseline", "apply", "--if-missing", "bad"],
+            "baseline apply",
+        ),
     ];
     for (args, expected_cmd) in cases {
         let v = cli(&repo, args, 2);
@@ -182,4 +188,9 @@ fn workspace_and_baseline_cli_contracts() {
     let bl_recover = cli(&repo, &["baseline", "recover", "--dry-run"], 4);
     assert_eq!(bl_recover["command"], "baseline recover");
     assert_eq!(bl_recover["error"]["code"], "CLONE_UNSUPPORTED");
+
+    // baseline apply 在主工作树上必须被拒绝（退出码 5，PATH_UNSAFE）
+    let bl_apply_main = cli(&repo, &["baseline", "apply", "--dry-run"], 5);
+    assert_eq!(bl_apply_main["command"], "baseline apply");
+    assert_eq!(bl_apply_main["error"]["code"], "PATH_UNSAFE");
 }

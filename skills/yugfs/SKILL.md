@@ -6,7 +6,7 @@ description: >-
   当用户明确要求使用 yugfs、在 ReFS 卷上并发运行多个 Agent 工作空间、继承或发布构建缓存、
   排查 yugfs 创建/移除/恢复失败，或检查/管理受管 ReFS 卷时触发；普通单目录 Git 分支操作无需触发。
 metadata:
-  version: 0.2.0
+  version: 0.3.0
   type: skill
 ---
 
@@ -17,7 +17,7 @@ metadata:
 ## 核心原则
 
 1. **机器调用一律加 `--json`**：解析 `stdout` 的单个 JSON 对象（`schemaVersion: 1`），依据退出码、`success`、`error.code`、`data` 与 `warnings` 决策，不解析中文文本；进度和诊断在 `stderr`。
-2. **支持预览的变更操作先 `--dry-run`**：执行 `init`、`clone`、`workspace create/remove/recover`、`baseline create/remove/prune/recover` 前先带 `--dry-run --json` 预览；正式执行时以实际返回值（如 `data.path`、`data.workspaceId`）为准，**严禁复用预览生成的路径或 ID**。
+2. **支持预览的变更操作先 `--dry-run`**：执行 `init`、`clone`、`workspace create/remove/recover`、`baseline create/apply/remove/prune/recover` 前先带 `--dry-run --json` 预览；正式执行时以实际返回值（如 `data.path`、`data.workspaceId`）为准，**严禁复用预览生成的路径或 ID**。
 3. **默认 `standard`，按技术栈按需继承缓存**：避免盲目克隆本地产物，先确认项目技术栈、锁文件准入条件与本机工具链。
 4. **绝不越权或暴力清理**：不擅自执行管理员建卷/重挂；不手工 `rm -rf` 或 `git worktree prune` 清理残缺空间；不未经审阅与确认滥用 `--force`、`--source-stable` 或 `--trust-config`。
 
@@ -36,9 +36,9 @@ yugfs doctor --json
 核对 `data.currentVolume`：可用条件为 `fileSystem == "ReFS"` **且** `blockRefcounting == true`。
 - **当前主仓不在可用 ReFS 卷（如在 NTFS）**：
   - Workspace 与 Baseline 强制要求**主仓、基线与所有 Worktree 位于同一可用 ReFS 卷**；NTFS 主仓**不能**通过 `--path` 直接把工作空间建到另一个 ReFS 卷。
-  - 若 `managedVolumes` 有 `mounted == false` 的卷，提示用户用管理员终端执行 `yugfs volume mount <volume-id>`。
+  - 若 `managedVolumes` 有 `mounted == false` 的卷，提示用户用管理员终端执行 `yugfs volume mount <volume-id>`（或执行 `yugfs volume automount enable <volume-id>` 开启开机自动挂载）。
   - 提示用户切换到 ReFS 卷上已有的主仓，或请其决定是否授权迁移/重新检出，或者在仅需源码隔离时改用普通 `git worktree`。
-- 关注 `warnings`：若提示宿主剩余空间不足或 VHDX 分配膨胀，向用户转达并参考 [config-and-ops.md](references/config-and-ops.md)。
+- 关注 `warnings`：若提示宿主剩余空间不足、VHDX 分配膨胀或自动挂载可执行路径失效，向用户转达并参考 [config-and-ops.md](references/config-and-ops.md)。
 
 ### 第二步：按技术栈选择模式
 
@@ -64,9 +64,13 @@ yugfs doctor --json
    yugfs workspace create --name <名称> --from <提交或分支> --new-branch <新分支> --dry-run --json
    yugfs workspace create --name <名称> --from <提交或分支> --new-branch <新分支> --json
 
-   # 从不可变 Baseline 继承缓存
+   # 从不可变 Baseline 继承缓存（yugfs 自建工作空间）
    yugfs workspace create --name <名称> --new-branch <新分支> --mode lightweight --task <ID> --baseline <baseline-id> --dry-run --json
    yugfs workspace create --name <名称> --new-branch <新分支> --mode lightweight --task <ID> --baseline <baseline-id> --json
+
+   # 为外部工具（如 T3 Code）已建好的同卷 Git Worktree 注入缓存
+   yugfs baseline apply --mode auto --match compatible --if-missing skip --dry-run --json
+   yugfs baseline apply --mode auto --match compatible --if-missing skip --json
    ```
 3. **核对结果并切换工作目录**：
    - 核对实际返回的 `data.workspaceId`、`data.path`、`data.actualMode`、`data.cacheComplete` 与 `data.transfers`。
@@ -97,7 +101,7 @@ yugfs doctor --json
 
 ## 安全与授权红线
 
-- **管理员命令须获用户授权**：`volume create`（至少 50 GiB、NTFS 宿主可用 ≥ 1 GiB，不支持 `--dry-run`）与 `volume mount` 涉及磁盘/镜像挂载，不擅自调用。
+- **管理员命令须获用户授权**：`volume create`（至少 50 GiB、NTFS 宿主可用 ≥ 1 GiB，可选 `--auto-mount`，不支持 `--dry-run`）、`volume mount` 与 `volume automount enable/disable` 涉及磁盘/镜像或计划任务变更，不擅自调用。
 - **`--trust-config` 必须审阅目标提交版本**：引擎读取的是**目标提交的 Git Blob**（未提交的本地磁盘配置不生效）。传 `--trust-config` 前先解析目标提交，运行 `git show <commit>:.yug-workspace.toml` 确认内容可信。
 - **`--source-stable` 须确保停写且提交一致**：来源必须是本仓干净、与目标同提交的工作树根，且无并发构建写入。
 - **不在 Baseline 目录内构建**：`.yug/baselines/` 为不可变只读源，禁止原地修改或运行构建。
@@ -107,5 +111,5 @@ yugfs doctor --json
 
 ## 按需查阅的参考文档
 
-- **18 个子命令参数、缓存参数组合约束、成功/失败 JSON 定位与错误码分流处置**：阅读 [cli-and-errors.md](references/cli-and-errors.md)
+- **20 个子命令参数、缓存参数组合约束、成功/失败 JSON 定位与错误码分流处置**：阅读 [cli-and-errors.md](references/cli-and-errors.md)
 - **`.yug-workspace.toml` 完整字段、配置生效边界、命令白名单与受管卷运维/VHDX 压缩**：阅读 [config-and-ops.md](references/config-and-ops.md)

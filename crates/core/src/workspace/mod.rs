@@ -1,9 +1,11 @@
 //! 同卷工作空间。创建失败时保留已登记的现场，不按路径递归删除。
+mod apply;
 mod baseline;
 mod git;
 mod lifecycle;
 mod profiles;
 use crate::{storage::platform::*, *};
+pub use apply::{BaselineApplyOptions, BaselineApplyReport, BaselineMatch, MissingPolicy};
 pub use baseline::{
     Baseline, BaselineCreateOptions, BaselineEntry, BaselineInfo, BaselineInfoOptions,
     BaselineList, BaselineListOptions, BaselinePruneItem, BaselinePruneOptions,
@@ -169,7 +171,7 @@ struct Registration {
     root: PathBuf,
     id: Id,
 }
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Initialization {
     pub volume: String,
@@ -437,6 +439,12 @@ impl Engine {
         opts: &BaselineRecoverOptions,
     ) -> Result<BaselineRecoverReport> {
         recover_baselines(opts)
+    }
+    pub fn plan_baseline_apply(&self, opts: &BaselineApplyOptions) -> Result<BaselineApplyReport> {
+        apply::plan_baseline_apply(self, opts)
+    }
+    pub fn apply_baseline(&self, opts: &BaselineApplyOptions) -> Result<BaselineApplyReport> {
+        apply::apply_baseline(self, opts)
     }
     fn workspace(&self, o: &Options, run: bool) -> Result<Workspace> {
         o.cancel.check()?;

@@ -22,7 +22,7 @@
 | 文档 | 内容说明 |
 |---|---|
 | [快速上手与选型指南](guides/getting-started.md) | 环境准备、不同技术栈与 Cargo 版本的最佳实践选型、从零建卷到并发开发全流程 |
-| [CLI 命令与契约参考](guides/cli-reference.md) | 全部 18 个子命令完整用法、`--dry-run` / `--json` 统一输出契约、错误码与退出码表 |
+| [CLI 命令与契约参考](guides/cli-reference.md) | 全部 20 个子命令完整用法、`--dry-run` / `--json` 统一输出契约、错误码与退出码表 |
 | [配置与 Rust Library 集成](guides/configuration.md) | `.yug-workspace.toml` 完整字段说明、优先级与安全红线、`yugfs-core` Rust API 示例 |
 | [日常运维与恢复手册](guides/operations.md) | 权限边界、重启后受管卷恢复挂载、动态 VHDX 空间监测与压缩、中断/故障恢复流程 |
 | [Coding Agent Skill](../skills/yugfs/SKILL.md) | 面向 Coding Agent 的自包含 `yugfs` 工作流、安全红线与错误码处置速查（可链接至全局 skills 目录） |

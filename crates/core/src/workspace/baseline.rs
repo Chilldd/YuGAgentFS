@@ -326,6 +326,7 @@ pub struct BaselineRecoverReport {
 #[derive(Debug)]
 pub(super) struct ResolvedBaseline {
     pub baseline_id: String,
+    pub commit: String,
     pub root: PathBuf,
     pub root_id: Id,
     pub tasks: Vec<String>,
@@ -381,7 +382,7 @@ impl BaselineLock {
     }
 }
 
-fn baseline_record_file(baseline_id: &str) -> Result<String> {
+pub(super) fn baseline_record_file(baseline_id: &str) -> Result<String> {
     let file = format!("{baseline_id}.json");
     name(&file)?;
     Ok(file)
@@ -420,7 +421,7 @@ fn delete_baseline_record(records_dir: &File, baseline_id: &str) -> Result<bool>
     }
 }
 
-fn read_baseline_record(records_dir: &File, filename: &str) -> Result<BaselineRecord> {
+pub(super) fn read_baseline_record(records_dir: &File, filename: &str) -> Result<BaselineRecord> {
     let f = child(records_dir, filename, None, true)?;
     reject_link(&f)?;
     let rec: BaselineRecord =
@@ -439,12 +440,12 @@ fn read_baseline_record(records_dir: &File, filename: &str) -> Result<BaselineRe
     Ok(rec)
 }
 
-struct LoadedBaseline {
-    raw: BaselineRecord,
-    info: BaselineInfo,
+pub(super) struct LoadedBaseline {
+    pub(super) raw: BaselineRecord,
+    pub(super) info: BaselineInfo,
 }
 
-fn load_all_baselines(
+pub(super) fn load_all_baselines(
     root: &Path,
     volume: &str,
     project_filter: Option<&str>,
@@ -508,7 +509,7 @@ fn load_all_baselines(
     Ok((loaded, errors))
 }
 
-fn inspect_baseline(
+pub(super) fn inspect_baseline(
     rec: &BaselineRecord,
     volume: &str,
     records_dir_for_probe: Option<&File>,
@@ -635,7 +636,7 @@ fn inspect_baseline(
     }
 }
 
-fn select_baseline<'a>(
+pub(super) fn select_baseline<'a>(
     records: &'a [LoadedBaseline],
     errors: &[Error],
     target: &str,
@@ -696,7 +697,7 @@ fn select_baseline<'a>(
     }
 }
 
-fn validate_baseline_path(path: &Path, root: &Path, project: &str) -> Result<()> {
+pub(super) fn validate_baseline_path(path: &Path, root: &Path, project: &str) -> Result<()> {
     name(project)?;
     if leaf(path)?.eq_ignore_ascii_case(crate::MOUNT_NAME)
         || leaf(path)?.eq_ignore_ascii_case(".git")
@@ -728,7 +729,7 @@ fn cleanup_empty_baseline_project_dir(root: &Path, project: &str, volume: &str) 
     }
 }
 
-fn has_entry_path(rec: &BaselineRecord, path: &str) -> bool {
+pub(super) fn has_entry_path(rec: &BaselineRecord, path: &str) -> bool {
     rec.entries
         .iter()
         .any(|e| e.path.eq_ignore_ascii_case(path))
@@ -867,13 +868,14 @@ pub(super) fn resolve_for_workspace(
     Ok(None)
 }
 
-fn to_resolved(rec: &BaselineRecord, read_lock: BaselineLock) -> ResolvedBaseline {
+pub(super) fn to_resolved(rec: &BaselineRecord, read_lock: BaselineLock) -> ResolvedBaseline {
     let mut entries = HashMap::new();
     for e in &rec.entries {
         entries.insert(e.path.clone(), e.clone());
     }
     ResolvedBaseline {
         baseline_id: rec.baseline_id.clone(),
+        commit: rec.commit.clone(),
         root: rec.path.clone(),
         root_id: rec.id.clone(),
         tasks: rec.tasks.clone(),

@@ -51,13 +51,13 @@ pub struct Transfer {
     #[serde(rename = "pnpmRestore", skip_serializing_if = "std::ops::Not::not")]
     pub pnpm_restore: bool,
     #[serde(skip)]
-    signature: String,
+    pub(super) signature: String,
     #[serde(skip)]
-    excludes: Vec<GlobPattern>,
+    pub(super) excludes: Vec<GlobPattern>,
     #[serde(skip)]
-    activities: Vec<String>,
+    pub(super) activities: Vec<String>,
     #[serde(skip)]
-    allow_internal_hardlinks: bool,
+    pub(super) allow_internal_hardlinks: bool,
 }
 impl Transfer {
     pub(super) fn new(
@@ -446,7 +446,7 @@ impl ParsedConfig {
     }
 }
 
-fn profile_matches_kind(profile: &str, kind: &str) -> bool {
+pub(super) fn profile_matches_kind(profile: &str, kind: &str) -> bool {
     match profile {
         "nodejs" => matches!(kind, "npm" | "pnpm" | "yarn" | "node" | "ambiguous"),
         "rust" => kind == "cargo",

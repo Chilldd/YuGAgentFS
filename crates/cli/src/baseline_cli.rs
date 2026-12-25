@@ -2,8 +2,9 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 use yugfs_core::{
     workspace::{
-        BaselineCreateOptions, BaselineInfoOptions, BaselineListOptions, BaselinePruneOptions,
-        BaselineRecoverOptions, BaselineRemoveOptions, Mode,
+        BaselineApplyOptions, BaselineCreateOptions, BaselineInfoOptions, BaselineListOptions,
+        BaselineMatch, BaselinePruneOptions, BaselineRecoverOptions, BaselineRemoveOptions,
+        MissingPolicy, Mode,
     },
     *,
 };
@@ -18,6 +19,7 @@ const USAGE_INFO: &str = "用法：yugfs baseline info <目标> [--repo 路径] 
 const USAGE_REMOVE: &str = "用法：yugfs baseline remove <目标> [--repo 路径] [--all] [--dry-run]";
 const USAGE_PRUNE: &str = "用法：yugfs baseline prune [--repo 路径] [--all] [--keep N] [--dry-run]";
 const USAGE_RECOVER: &str = "用法：yugfs baseline recover [目标] [--repo 路径] [--all] [--dry-run]";
+const USAGE_APPLY: &str = "用法：yugfs baseline apply [基线] [--worktree 路径] [--baseline 基线] [--mode lightweight|cached-copy|auto] [--match exact|compatible] [--if-missing error|skip] [--task ID] [--trust-config] [--allow-copy] [--dry-run]";
 
 pub fn create(engine: &Engine, args: &[String]) -> Result<Value> {
     let mut o = BaselineCreateOptions::default();
@@ -182,6 +184,73 @@ pub fn recover(engine: &Engine, args: &[String]) -> Result<Value> {
     )?))
 }
 
+pub fn apply(engine: &Engine, args: &[String]) -> Result<Value> {
+    let mut o = BaselineApplyOptions::default();
+    let mut seen = std::collections::HashSet::new();
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        if arg.starts_with("--") {
+            if arg != "--task" && !seen.insert(arg.as_str()) {
+                return Err(invalid_usage(USAGE_APPLY));
+            }
+            let mut next = || {
+                it.next()
+                    .filter(|s| !s.is_empty() && !s.starts_with("--"))
+                    .cloned()
+                    .ok_or_else(|| invalid_usage(USAGE_APPLY))
+            };
+            match arg.as_str() {
+                "--worktree" => o.worktree = next()?.into(),
+                "--baseline" => {
+                    if o.baseline.is_some() {
+                        return Err(invalid_usage(USAGE_APPLY));
+                    }
+                    o.baseline = Some(next()?);
+                }
+                "--mode" => {
+                    o.mode = match next()?.as_str() {
+                        "lightweight" => Mode::Lightweight,
+                        "cached-copy" => Mode::CachedCopy,
+                        "auto" => Mode::Auto,
+                        _ => return Err(invalid_usage(USAGE_APPLY)),
+                    }
+                }
+                "--match" => {
+                    o.match_policy = match next()?.as_str() {
+                        "exact" => BaselineMatch::Exact,
+                        "compatible" => BaselineMatch::Compatible,
+                        _ => return Err(invalid_usage(USAGE_APPLY)),
+                    }
+                }
+                "--if-missing" => {
+                    o.if_missing = match next()?.as_str() {
+                        "error" => MissingPolicy::Error,
+                        "skip" => MissingPolicy::Skip,
+                        _ => return Err(invalid_usage(USAGE_APPLY)),
+                    }
+                }
+                "--task" => o.tasks.push(next()?),
+                "--trust-config" => o.trust_config = true,
+                "--allow-copy" => o.allow_copy = true,
+                "--dry-run" => o.dry_run = true,
+                _ => return Err(invalid_usage(USAGE_APPLY)),
+            }
+        } else if o.baseline.is_none() && !arg.is_empty() && !arg.starts_with('-') {
+            o.baseline = Some(arg.clone());
+        } else {
+            return Err(invalid_usage(USAGE_APPLY));
+        }
+    }
+    o.cancel = super::cancellation()?;
+    o.progress = Some(super::progress);
+    let report = if o.dry_run {
+        engine.plan_baseline_apply(&o)?
+    } else {
+        engine.apply_baseline(&o)?
+    };
+    Ok(json!(report))
+}
+
 pub fn show(cmd: &str, data: &Value) {
     match cmd {
         "baseline create" => show_create(data),
@@ -190,6 +259,7 @@ pub fn show(cmd: &str, data: &Value) {
         "baseline remove" => show_remove(data),
         "baseline prune" => show_prune(data),
         "baseline recover" => show_recover(data),
+        "baseline apply" => show_apply(data),
         _ => {}
     }
 }
@@ -403,6 +473,45 @@ fn show_recover(v: &Value) {
             e["path"].as_str().unwrap_or(""),
             e["message"].as_str().unwrap_or("")
         );
+    }
+}
+
+fn show_apply(v: &Value) {
+    let outcome = match v["outcome"].as_str().unwrap_or("") {
+        "applied" => "已应用",
+        "planned" => "应用预览",
+        "skipped" => "已跳过",
+        "alreadyApplied" => "已存在同基线缓存",
+        other => other,
+    };
+    println!(
+        "基线应用 {}  工作树 {}  模式 {}",
+        outcome,
+        v["worktree"].as_str().unwrap_or(""),
+        v["actualMode"].as_str().unwrap_or("")
+    );
+    if let Some(bl) = v["baselineId"].as_str() {
+        let mode = v["matchedMode"].as_str().unwrap_or("");
+        println!("基线  {bl}  匹配方式 {mode}");
+    } else if let Some(reason) = v["reason"].as_str() {
+        println!("原因  {reason}");
+    }
+    for t in v["transfers"].as_array().into_iter().flatten() {
+        let stats = if t["actual"].is_null() {
+            &t["plan"]["planned"]
+        } else {
+            &t["actual"]
+        };
+        println!(
+            "  缓存 {}  逻辑 {} B  克隆 {} B  写入 {} B",
+            t["path"].as_str().unwrap_or(""),
+            stats["logicalBytes"],
+            stats["clonedBytes"],
+            stats["writtenBytes"]
+        );
+    }
+    for w in v["warnings"].as_array().into_iter().flatten() {
+        println!("提示  {}", w.as_str().unwrap_or(""));
     }
 }
 
