@@ -182,6 +182,7 @@ pub fn collect_and_record_sample_with_config(
                             },
                             cloned_bytes_reported: None,
                             cancel: opts.cancel.clone(),
+                            ..Default::default()
                         },
                     ) {
                         Ok(deep) => {

@@ -137,11 +137,27 @@ pub struct DeepClusterStats {
     #[serde(default)]
     pub measurement_complete: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_failed_count: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_measurement_complete: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exclusive_physical_cluster_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared_with_peers_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer_count: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_file_count: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_failed_count: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_skipped_links: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_measurement_complete: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub excluded_peer_count: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded_items: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub caveats: Vec<String>,
 }

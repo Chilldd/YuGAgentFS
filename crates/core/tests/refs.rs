@@ -455,6 +455,7 @@ fn refs_cow_deep_stats_and_hardlinks() {
             measurement_scope: "refs-cow-test-before".into(),
             cloned_bytes_reported: Some(rep.actual.cloned_bytes),
             cancel: CancelToken::default(),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -481,6 +482,7 @@ fn refs_cow_deep_stats_and_hardlinks() {
             measurement_scope: "refs-cow-test-after".into(),
             cloned_bytes_reported: Some(rep.actual.cloned_bytes),
             cancel: CancelToken::default(),
+            ..Default::default()
         },
     )
     .unwrap();

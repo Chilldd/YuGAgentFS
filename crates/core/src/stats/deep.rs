@@ -49,6 +49,10 @@ pub struct FileExtentSummary {
 pub struct DeepProbeOptions {
     pub measurement_scope: String,
     pub cloned_bytes_reported: Option<u64>,
+    /// 对照发现阶段因权限、路径损坏等原因无法读取的同仓工作树数量（影响对照测量完整性）。
+    pub unreadable_peer_count: u64,
+    /// 显式记录被排除在测量范围之外的条目说明（如跨卷工作树、不可读工作树、重解析点等）。
+    pub excluded_peer_notes: Vec<String>,
     pub cancel: CancelToken,
 }
 
@@ -269,10 +273,15 @@ struct ScanAccum {
     file_count: u64,
     skipped_links: u64,
     unreadable_files: u64,
+    unreadable_roots: u64,
     non_refs_detected: bool,
 }
 
-fn scan_roots_extents(roots: &[&Path], cancel: &CancelToken) -> Result<ScanAccum> {
+fn scan_roots_extents(
+    roots: &[&Path],
+    allow_root_failures: bool,
+    cancel: &CancelToken,
+) -> Result<ScanAccum> {
     let mut seen_ids: HashSet<Id> = HashSet::new();
     let mut acc = ScanAccum {
         per_volume_ranges: HashMap::new(),
@@ -285,14 +294,39 @@ fn scan_roots_extents(roots: &[&Path], cancel: &CancelToken) -> Result<ScanAccum
         file_count: 0,
         skipped_links: 0,
         unreadable_files: 0,
+        unreadable_roots: 0,
         non_refs_detected: false,
     };
 
     for &root_path in roots {
         cancel.check()?;
-        let normalized = local(root_path)?;
-        let chain = Chain::open(&normalized)?;
-        let caps = capabilities(chain.last())?;
+        let normalized = match local(root_path) {
+            Ok(p) => p,
+            Err(_) if allow_root_failures => {
+                acc.unreadable_roots += 1;
+                acc.unreadable_files += 1;
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        let chain = match Chain::open(&normalized) {
+            Ok(c) => c,
+            Err(_) if allow_root_failures => {
+                acc.unreadable_roots += 1;
+                acc.unreadable_files += 1;
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        let caps = match capabilities(chain.last()) {
+            Ok(c) => c,
+            Err(_) if allow_root_failures => {
+                acc.unreadable_roots += 1;
+                acc.unreadable_files += 1;
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
         if acc.cluster_bytes == 0 {
             acc.cluster_bytes = caps.cluster_bytes;
         } else if acc.cluster_bytes != caps.cluster_bytes {
@@ -417,26 +451,41 @@ pub fn probe_deep_clusters(root: &Path, opts: &DeepProbeOptions) -> Result<DeepC
     probe_deep_clusters_multi(&[root], opts)
 }
 
-/// 探测单个目标目录相对于同卷主仓/兄弟工作空间的精确物理占用：
-/// - `sharedWithPeersBytes`：目标与任一对照目录共同引用的物理数据簇字节；
-/// - `exclusivePhysicalClusterBytes`：仅被目标独占的物理数据簇字节（删除目标后对应可释放的数据簇）。
+/// 探测单个目标目录相对于指定同卷对照工作树集合的物理簇分布：
+/// - `sharedWithPeersBytes`：目标与已测对照工作树集合共同引用的物理数据簇字节；
+/// - `exclusivePhysicalClusterBytes`：在指定测量范围内、仅被目标而不被已测对照集合引用的物理数据簇字节；
+///   不得将其直接等同于删除目标后必然释放的磁盘空间（范围外 Snapshot/Baseline/其他目录与未读条目仍可能引用相关物理簇）。
+/// - 完整统计目标与对照工作树双侧的读取失败数量与排除项：任一侧存在读取失败或不可读对照工作树时，`measurementComplete = false`。
 pub fn probe_deep_clusters_vs_peers(
     target: &Path,
     peers: &[&Path],
     opts: &DeepProbeOptions,
 ) -> Result<DeepClusterStats> {
     let start = Instant::now();
-    let target_acc = scan_roots_extents(&[target], &opts.cancel)?;
+    let target_acc = scan_roots_extents(&[target], false, &opts.cancel)?;
     let (unique_physical_cluster_bytes, shared_physical_cluster_bytes) =
         sweep_cluster_sharing(&target_acc.per_volume_ranges);
     let deduped_total_physical_bytes =
         unique_physical_cluster_bytes.saturating_add(shared_physical_cluster_bytes);
 
     let mut caveats = build_deep_caveats(&target_acc);
-    let (exclusive_bytes, shared_with_peers_bytes) = if peers.is_empty() {
-        (deduped_total_physical_bytes, 0u64)
+    let mut excluded_items = vec![
+        "filesystem-metadata-and-global-caches".to_owned(),
+        "same-volume-baselines-snapshots-and-other-repos".to_owned(),
+    ];
+    excluded_items.extend(opts.excluded_peer_notes.iter().cloned());
+
+    let (
+        exclusive_bytes,
+        shared_with_peers_bytes,
+        peer_file_count,
+        peer_scan_failed,
+        peer_unreadable_roots,
+        peer_skipped_links,
+    ) = if peers.is_empty() {
+        (deduped_total_physical_bytes, 0u64, 0u64, 0u64, 0u64, 0u64)
     } else {
-        let peer_acc = scan_roots_extents(peers, &opts.cancel)?;
+        let peer_acc = scan_roots_extents(peers, true, &opts.cancel)?;
         let mut excl = 0u64;
         let mut shared = 0u64;
         for (vol, mut t_ranges) in target_acc.per_volume_ranges {
@@ -451,16 +500,57 @@ pub fn probe_deep_clusters_vs_peers(
                 excl = excl.saturating_add(t_len);
             }
         }
-        (excl, shared)
+        (
+            excl,
+            shared,
+            peer_acc.file_count,
+            peer_acc.unreadable_files,
+            peer_acc.unreadable_roots,
+            peer_acc.skipped_links,
+        )
     };
+
+    let target_failed = target_acc.unreadable_files;
+    let total_unreadable_peers = opts
+        .unreadable_peer_count
+        .saturating_add(peer_unreadable_roots);
+    let peer_failed = peer_scan_failed.saturating_add(opts.unreadable_peer_count);
+    let total_failed = target_failed.saturating_add(peer_failed);
+    let target_complete = target_failed == 0;
+    let peer_complete = peer_failed == 0;
+    let measurement_complete = target_complete && peer_complete;
+
+    if target_acc.skipped_links > 0 || peer_skipped_links > 0 {
+        excluded_items.push(format!(
+            "reparse-points-skipped(target={},peers={})",
+            target_acc.skipped_links, peer_skipped_links
+        ));
+    }
+    if peer_unreadable_roots > 0 {
+        excluded_items.push(format!("unreadable-peer-roots({peer_unreadable_roots})"));
+    }
+
     if peers.is_empty() {
-        caveats.push("当前卷内无其他同仓库对照工作树，独占物理簇等于目标自身去重物理簇".into());
+        caveats.push(
+            "当前测量范围内未纳入其他同卷对照工作树；exclusivePhysicalClusterBytes 仅表示相对当前空对照集的去重数据簇，不得直接视为删除后必然释放的磁盘空间（同卷 Baseline/Snapshot、其他目录或仓库及文件系统元数据仍可能引用物理簇，且稀疏 VHDX 宿主空间异步回收）".into(),
+        );
     } else {
         caveats.push(format!(
-            "已与同卷 {} 个主仓/兄弟工作树对比：exclusivePhysicalClusterBytes 表示仅被当前目标独占的数据簇（删除后 ReFS 卷内可释放的对应数据簇；稀疏 VHDX 宿主空间异步回收）",
+            "已与同卷 {} 个对照工作树对比（测量范围：仅目标与已测同卷对照工作树内可读普通文件）：exclusivePhysicalClusterBytes 仅表示该范围内不与已测对照集共享的数据簇，不得直接视为删除后必然释放的磁盘空间（范围外 Baseline/Snapshot、同卷其他目录/仓库、未读条目及文件系统元数据仍可能引用相关物理簇，且稀疏 VHDX 宿主空间异步回收）",
             peers.len()
         ));
     }
+    if !peer_complete {
+        caveats.push(format!(
+            "对照工作树存在读取失败或未能纳入的条目（peerFailedCount={peer_failed}，不可读对照根={total_unreadable_peers}），sharedWithPeersBytes 可能被低估、exclusivePhysicalClusterBytes 可能被高估，本次对比测量不完整"
+        ));
+    }
+    if peer_skipped_links > 0 {
+        caveats.push(format!(
+            "对照工作树共跳过 {peer_skipped_links} 个重解析点/符号链接/Junction"
+        ));
+    }
+
     let scope = if opts.measurement_scope.is_empty() {
         format!("target-vs-{}-peers", peers.len())
     } else {
@@ -484,12 +574,20 @@ pub fn probe_deep_clusters_vs_peers(
         measurement_scope: scope,
         probe_ms: start.elapsed().as_millis(),
         file_count: target_acc.file_count,
-        failed_count: target_acc.unreadable_files,
+        failed_count: total_failed,
         skipped_links: target_acc.skipped_links,
-        measurement_complete: target_acc.unreadable_files == 0,
+        measurement_complete,
+        target_failed_count: Some(target_failed),
+        target_measurement_complete: Some(target_complete),
         exclusive_physical_cluster_bytes: Some(exclusive_bytes),
         shared_with_peers_bytes: Some(shared_with_peers_bytes),
         peer_count: Some(peers.len() as u64),
+        peer_file_count: Some(peer_file_count),
+        peer_failed_count: Some(peer_failed),
+        peer_skipped_links: Some(peer_skipped_links),
+        peer_measurement_complete: Some(peer_complete),
+        excluded_peer_count: Some(total_unreadable_peers),
+        excluded_items,
         caveats,
     })
 }
@@ -532,7 +630,7 @@ pub fn probe_deep_clusters_multi(
     opts: &DeepProbeOptions,
 ) -> Result<DeepClusterStats> {
     let start = Instant::now();
-    let acc = scan_roots_extents(roots, &opts.cancel)?;
+    let acc = scan_roots_extents(roots, false, &opts.cancel)?;
     let (unique_physical_cluster_bytes, shared_physical_cluster_bytes) =
         sweep_cluster_sharing(&acc.per_volume_ranges);
     let eff_cluster = if acc.mixed_cluster_sizes {
@@ -543,6 +641,10 @@ pub fn probe_deep_clusters_multi(
     let deduped_total_physical_bytes =
         unique_physical_cluster_bytes.saturating_add(shared_physical_cluster_bytes);
     let caveats = build_deep_caveats(&acc);
+    let mut excluded_items = vec!["filesystem-metadata-and-global-caches".to_owned()];
+    if acc.skipped_links > 0 {
+        excluded_items.push(format!("reparse-points-skipped({})", acc.skipped_links));
+    }
 
     let scope = if opts.measurement_scope.is_empty() {
         format!("{} path(s)", roots.len())
@@ -566,9 +668,17 @@ pub fn probe_deep_clusters_multi(
         failed_count: acc.unreadable_files,
         skipped_links: acc.skipped_links,
         measurement_complete: acc.unreadable_files == 0,
+        target_failed_count: Some(acc.unreadable_files),
+        target_measurement_complete: Some(acc.unreadable_files == 0),
         exclusive_physical_cluster_bytes: None,
         shared_with_peers_bytes: None,
         peer_count: None,
+        peer_file_count: None,
+        peer_failed_count: None,
+        peer_skipped_links: None,
+        peer_measurement_complete: None,
+        excluded_peer_count: None,
+        excluded_items,
         caveats,
     })
 }
@@ -631,6 +741,7 @@ mod tests {
                 measurement_scope: "unit-test".into(),
                 cloned_bytes_reported: Some(12345),
                 cancel: CancelToken::default(),
+                ..Default::default()
             },
         )
         .unwrap();
@@ -640,5 +751,74 @@ mod tests {
         assert_eq!(stats.cloned_bytes_reported, Some(12345));
         assert!(stats.cluster_bytes >= 512);
         assert!(stats.deduped_total_physical_bytes > 0 || stats.unallocated_or_delayed_bytes > 0);
+    }
+
+    #[test]
+    fn peer_read_failure_marks_measurement_incomplete_and_warns_about_underestimation() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("target");
+        let peer_ok = tmp.path().join("peer-ok");
+        let peer_missing = tmp.path().join("peer-missing");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::create_dir_all(&peer_ok).unwrap();
+
+        let mut tf = File::create_new(target.join("a.bin")).unwrap();
+        tf.write_all(&vec![0x11u8; 8192]).unwrap();
+        tf.sync_all().unwrap();
+        drop(tf);
+
+        let locked_path = peer_ok.join("locked.bin");
+        let mut pf = File::create_new(&locked_path).unwrap();
+        pf.write_all(&vec![0x22u8; 8192]).unwrap();
+        pf.sync_all().unwrap();
+        drop(pf);
+
+        // 以独占无共享模式打开对照文件，模拟对照工作树文件被占用/不可读
+        let _exclusive_hold = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(&locked_path)
+            .unwrap();
+
+        let stats = probe_deep_clusters_vs_peers(
+            &target,
+            &[peer_ok.as_path(), peer_missing.as_path()],
+            &DeepProbeOptions {
+                measurement_scope: "unit-peer-failure".into(),
+                unreadable_peer_count: 1,
+                excluded_peer_notes: vec!["unreadable-peer-worktree(1)".into()],
+                cancel: CancelToken::default(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // 目标自身完整，但对照工作树存在不可读文件 + 不可读根 + 外部发现阶段不可读对照 -> 整体必须标记为不完整
+        assert_eq!(stats.target_measurement_complete, Some(true));
+        assert_eq!(stats.target_failed_count, Some(0));
+        assert_eq!(stats.peer_measurement_complete, Some(false));
+        assert!(stats.peer_failed_count.unwrap() >= 3);
+        assert!(stats.failed_count >= 3);
+        assert!(!stats.measurement_complete);
+        assert_eq!(stats.excluded_peer_count, Some(2));
+        assert!(
+            stats
+                .caveats
+                .iter()
+                .any(|c| c.contains("可能被低估") && c.contains("可能被高估")),
+            "caveats must warn about shared underestimation / exclusive overestimation: {:?}",
+            stats.caveats
+        );
+        assert!(
+            stats
+                .caveats
+                .iter()
+                .any(|c| c.contains("不得直接视为删除后必然释放的磁盘空间")),
+            "caveats must disclaim exclusive != guaranteed reclaimable space: {:?}",
+            stats.caveats
+        );
     }
 }

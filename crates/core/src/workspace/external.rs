@@ -50,35 +50,59 @@ pub fn external_worktree_id(path: &Path) -> Result<String> {
     Ok(format!("ext-{}", &digest(&format!("{fid:?}"))[..12]))
 }
 
-/// 发现与目标目录同属一个 Git 仓库且位于同一物理卷的其他 worktree（含主仓与兄弟 worktree）。
-/// 仅当目标本身是 Git 工作树根目录时才进行同仓兄弟对比，且严格排除祖先/子目录重叠路径。
-pub fn discover_same_volume_peer_worktrees(target: &Path) -> Result<(PathBuf, Vec<PathBuf>)> {
+/// 同卷对照工作树发现结果（显式区分纳入对照、跨卷排除与无法读取的条目）。
+#[derive(Debug, Clone, Default)]
+pub struct PeerDiscoveryReport {
+    pub real_target: PathBuf,
+    pub peers: Vec<PathBuf>,
+    pub unreadable_peer_count: u64,
+    pub cross_volume_peer_count: u64,
+    pub excluded_notes: Vec<String>,
+}
+
+/// 发现与目标目录同属一个 Git 仓库且位于同一物理卷的其他 worktree，并完整记录无法读取或排除的条目。
+pub fn discover_same_volume_peers_detailed(target: &Path) -> Result<PeerDiscoveryReport> {
     let real_target = resolve_real_dir(target)?;
     let target_chain = Chain::open(&real_target)?;
     let target_id = id(target_chain.last())?;
     let target_vol = capabilities(target_chain.last())?.volume;
 
     let Ok(entries) = git::list_worktrees(&real_target) else {
-        return Ok((real_target, Vec::new()));
+        return Ok(PeerDiscoveryReport {
+            real_target,
+            ..Default::default()
+        });
     };
 
     // 确认目标本身就是该 Git 仓库的某个 worktree 根目录（而非任意祖先仓库内的子目录）
     let mut target_is_worktree_root = false;
     let mut resolved_entries: Vec<(PathBuf, Id)> = Vec::new();
+    let mut unreadable_peer_count = 0u64;
+    let mut cross_volume_peer_count = 0u64;
+    let mut excluded_notes = Vec::new();
+
     for entry in entries {
+        if entry.bare {
+            continue;
+        }
         let Ok(peer_real) = resolve_real_dir(&entry.path) else {
+            unreadable_peer_count += 1;
             continue;
         };
         let Ok(peer_chain) = Chain::open(&peer_real) else {
+            unreadable_peer_count += 1;
             continue;
         };
         let Ok(peer_caps) = capabilities(peer_chain.last()) else {
+            unreadable_peer_count += 1;
             continue;
         };
         if peer_caps.volume != target_vol {
+            cross_volume_peer_count += 1;
             continue;
         }
         let Ok(peer_id) = id(peer_chain.last()) else {
+            unreadable_peer_count += 1;
             continue;
         };
         if peer_id == target_id {
@@ -89,21 +113,51 @@ pub fn discover_same_volume_peer_worktrees(target: &Path) -> Result<(PathBuf, Ve
     }
 
     if !target_is_worktree_root {
-        return Ok((real_target, Vec::new()));
+        return Ok(PeerDiscoveryReport {
+            real_target,
+            ..Default::default()
+        });
     }
 
     let mut seen: HashSet<Id> = HashSet::new();
     seen.insert(target_id);
     let mut peers: Vec<PathBuf> = Vec::new();
+    let mut overlap_excluded = 0u64;
     for (peer_real, peer_id) in resolved_entries {
         if paths_overlap(&peer_real, &real_target) {
+            overlap_excluded += 1;
             continue;
         }
         if seen.insert(peer_id) {
             peers.push(peer_real);
         }
     }
-    Ok((real_target, peers))
+    if unreadable_peer_count > 0 {
+        excluded_notes.push(format!(
+            "unreadable-peer-worktrees({unreadable_peer_count})"
+        ));
+    }
+    if cross_volume_peer_count > 0 {
+        excluded_notes.push(format!("cross-volume-worktrees({cross_volume_peer_count})"));
+    }
+    if overlap_excluded > 0 {
+        excluded_notes.push(format!("overlapping-worktrees({overlap_excluded})"));
+    }
+
+    Ok(PeerDiscoveryReport {
+        real_target,
+        peers,
+        unreadable_peer_count,
+        cross_volume_peer_count,
+        excluded_notes,
+    })
+}
+
+/// 发现与目标目录同属一个 Git 仓库且位于同一物理卷的其他 worktree（含主仓与兄弟 worktree）。
+/// 仅当目标本身是 Git 工作树根目录时才进行同仓兄弟对比，且严格排除祖先/子目录重叠路径。
+pub fn discover_same_volume_peer_worktrees(target: &Path) -> Result<(PathBuf, Vec<PathBuf>)> {
+    let report = discover_same_volume_peers_detailed(target)?;
+    Ok((report.real_target, report.peers))
 }
 
 /// 发现指定仓库在当前同一卷上的全部活跃 Git worktree（含主仓，按目录对象 ID 去重）。
@@ -159,7 +213,9 @@ pub fn inspect_external_worktree_stats(
     deep: bool,
     cancel: CancelToken,
 ) -> Result<ExternalWorktreeStats> {
-    let (real_target, peers) = discover_same_volume_peer_worktrees(target)?;
+    let disc = discover_same_volume_peers_detailed(target)?;
+    let real_target = disc.real_target;
+    let peers = disc.peers;
     let chain = Chain::open(&real_target)?;
     let caps = capabilities(chain.last())?;
     let ws_id = external_worktree_id(&real_target)?;
@@ -178,6 +234,8 @@ pub fn inspect_external_worktree_stats(
             &DeepProbeOptions {
                 measurement_scope: format!("external-worktree:{ws_id}"),
                 cloned_bytes_reported: None,
+                unreadable_peer_count: disc.unreadable_peer_count,
+                excluded_peer_notes: disc.excluded_notes,
                 cancel,
             },
         )?)
@@ -298,7 +356,9 @@ fn settle_external_worktree_prepare(
 ) -> Result<SettlePrepared> {
     opts.cancel.check()?;
     let mut warnings = Vec::new();
-    let (real_target, peers) = discover_same_volume_peer_worktrees(&opts.worktree)?;
+    let disc = discover_same_volume_peers_detailed(&opts.worktree)?;
+    let real_target = disc.real_target;
+    let peers = disc.peers;
     let ws_id = external_worktree_id(&real_target)?;
     let project = resolve_project_key(&real_target)?;
     let settled_at = now_utc_ms();
@@ -319,6 +379,8 @@ fn settle_external_worktree_prepare(
             &DeepProbeOptions {
                 measurement_scope: format!("workspace-settle:{ws_id}"),
                 cloned_bytes_reported: None,
+                unreadable_peer_count: disc.unreadable_peer_count,
+                excluded_peer_notes: disc.excluded_notes,
                 cancel: opts.cancel.clone(),
             },
         )?)
