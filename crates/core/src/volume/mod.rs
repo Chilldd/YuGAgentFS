@@ -1,12 +1,37 @@
-//! 只管理本工具新建并登记的动态 VHDX。挂载路径和镜像身份每次重新验证。
+//! 只管理本工具新建并登记的动态 VHDX。挂载路径、镜像身份、虚拟磁盘 ID 与区段每次重新验证。
 mod automount;
+pub mod capacity;
+pub mod journal;
 mod native;
+pub mod ops;
 mod provider;
+pub mod recovery;
+
 use crate::{storage::platform::*, *};
 pub use automount::{
     AutoMount, auto_mount_status, disable_auto_mount, enable_auto_mount, enable_auto_mount_with_exe,
 };
+pub use capacity::{
+    BLOAT_MIN_ALLOC_BYTES, BLOAT_MIN_DELTA_BYTES, CapacityIssue, CapacityReport, CapacityRisk,
+    CapacitySnapshot, HOST_FREE_BLOCK_BYTES, HOST_FREE_WARN_BYTES, VOLUME_FREE_BLOCK_BYTES,
+    VOLUME_FREE_WARN_BYTES, check_volume_capacity, check_volume_capacity_in,
+    enforce_volume_capacity, enforce_volume_capacity_in, evaluate_capacity,
+    evaluate_host_for_create, evaluate_managed_volume_capacity,
+};
+pub use journal::{
+    HostCreateLock, JOURNAL_VERSION, JournalError, ObjectId, VolumeJournal, VolumeStage,
+    journals_dir, locks_dir, object_id_of, pending_journal_files, read_journal_in,
+};
 use native::*;
+pub use ops::{
+    AttachedDiskInfo, DiskPartitionInfo, DiskSession, HostVolumeInfo, PartitionCreated,
+    RealVolumeOps, VolumeOps,
+};
+pub use recovery::{
+    VolumeRecoverItem, VolumeRecoverOptions, VolumeRecoverReport, VolumeRecoveryKind, recover,
+    recover_with_ops,
+};
+
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File},
@@ -14,19 +39,26 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
+
 const ENTRY: &str = crate::MOUNT_NAME;
-#[derive(Serialize, Deserialize, Debug)]
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Record {
-    volume_id: String,
-    root: PathBuf,
-    host_id: Id,
-    image_id: Id,
-    entry_id: Id,
-    virtual_disk_id: String,
-    volume_guid: String,
-    virtual_bytes: u64,
+pub(crate) struct Record {
+    pub(crate) volume_id: String,
+    pub(crate) root: PathBuf,
+    pub(crate) host_id: Id,
+    pub(crate) image_id: Id,
+    pub(crate) entry_id: Id,
+    pub(crate) virtual_disk_id: String,
+    pub(crate) volume_guid: String,
+    pub(crate) virtual_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) partition_offset: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) partition_length: Option<u64>,
 }
+
 #[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Volume {
@@ -44,15 +76,18 @@ pub struct Volume {
     pub volume_guid: String,
     pub auto_mount: Option<AutoMount>,
 }
+
 pub fn is_admin() -> bool {
     native::admin().is_ok()
 }
+
 #[derive(Debug, Serialize)]
 pub struct Inventory {
     pub volumes: Vec<Volume>,
     pub errors: Vec<Error>,
 }
-fn wait<T>(mut f: impl FnMut() -> Result<T>) -> Result<T> {
+
+pub(crate) fn wait<T>(mut f: impl FnMut() -> Result<T>) -> Result<T> {
     let start = Instant::now();
     loop {
         match f() {
@@ -67,6 +102,7 @@ fn wait<T>(mut f: impl FnMut() -> Result<T>) -> Result<T> {
         }
     }
 }
+
 pub(crate) fn registry() -> Result<PathBuf> {
     let p = if let Some(v) = std::env::var_os("YUGFS_HOME") {
         PathBuf::from(v)
@@ -78,16 +114,19 @@ pub(crate) fn registry() -> Result<PathBuf> {
     };
     local(&p)
 }
-fn record_name(id: &str) -> Result<String> {
+
+pub(crate) fn record_name(id: &str) -> Result<String> {
     if id.is_empty() || !id.bytes().all(|v| v.is_ascii_hexdigit() || v == b'-') {
         return Err(unsafe_path("卷 ID 无效"));
     }
     Ok(format!("{id}.json"))
 }
-fn read_record(id: &str) -> Result<Record> {
+
+pub(crate) fn read_record(id: &str) -> Result<Record> {
     read_record_in(id, &registry()?)
 }
-fn read_record_in(id: &str, reg: &Path) -> Result<Record> {
+
+pub(crate) fn read_record_in(id: &str, reg: &Path) -> Result<Record> {
     let name = record_name(id)?;
     let parent = Chain::plain(reg)?;
     let f = child(parent.last(), &name, None, true)?;
@@ -98,12 +137,28 @@ fn read_record_in(id: &str, reg: &Path) -> Result<Record> {
     }
     Ok(rec)
 }
-fn write_record(parent: &File, rec: &Record) -> Result<()> {
-    let mut file = child(parent, &record_name(&rec.volume_id)?, Some(false), false)?;
-    file.write_all(&serde_json::to_vec(rec).map_err(|_| unsafe_path("无法保存登记记录"))?)?;
-    file.sync_all()?;
+
+/// 原子写入正式登记记录：临时文件 -> `sync_all` -> 原子发布（绝不覆盖已有正式记录）。
+pub(crate) fn write_record_atomic(parent: &File, rec: &Record) -> Result<()> {
+    let target = record_name(&rec.volume_id)?;
+    let tmp = format!(".rec-{}.tmp", operation_id());
+    let mut temp = child(parent, &tmp, Some(false), false)?;
+    let res = (|| -> Result<()> {
+        let bytes = serde_json::to_vec(rec).map_err(|_| unsafe_path("无法保存登记记录"))?;
+        temp.write_all(&bytes)?;
+        temp.sync_all()?;
+        publish(&temp, parent, &target)
+    })();
+    if let Err(mut e) = res {
+        if let Err(cleanup) = crate::storage::platform::remove(&temp) {
+            e.message
+                .push_str(&format!("，临时登记文件清理失败：{cleanup}"));
+        }
+        return Err(e);
+    }
     Ok(())
 }
+
 pub(crate) fn ensure_dir(p: &Path) -> Result<Chain> {
     let parent = Chain::plain(p.parent().ok_or_else(|| unsafe_path("不允许卷根"))?)?;
     let n = p
@@ -121,22 +176,27 @@ pub(crate) fn ensure_dir(p: &Path) -> Result<Chain> {
     }
     Ok(dir)
 }
-fn entry(host: &File) -> Result<File> {
+
+pub(crate) fn entry(host: &File) -> Result<File> {
     child(host, ENTRY, None, false)
 }
+
 fn empty(p: &Path) -> Result<()> {
     if fs::read_dir(p)?.next().transpose()?.is_some() {
         return Err(Error::new("TARGET_EXISTS", "preflight", "挂载目录非空").at(p));
     }
     Ok(())
 }
+
 impl Record {
-    fn image(&self) -> PathBuf {
+    pub(crate) fn image(&self) -> PathBuf {
         self.root.join("storage.vhdx")
     }
-    fn path(&self) -> PathBuf {
+
+    pub(crate) fn path(&self) -> PathBuf {
         self.root.join(ENTRY)
     }
+
     fn check(&self, write: bool) -> Result<(Chain, Disk)> {
         let host = Chain::plain(&self.root)?;
         if id(host.last())? != self.host_id
@@ -152,6 +212,7 @@ impl Record {
         }
         Ok((host, disk))
     }
+
     fn check_readonly(&self) -> Result<(Chain, Option<Disk>)> {
         let host = Chain::plain(&self.root)?;
         if id(host.last())? != self.host_id
@@ -175,15 +236,22 @@ impl Record {
             Err(e) => Err(e),
         }
     }
+
     fn verify(&self, disk: &Disk) -> Result<Capabilities> {
         self.verify_mounted(Some(disk))
     }
+
     fn verify_mounted(&self, disk: Option<&Disk>) -> Result<Capabilities> {
         if guid(&self.path())? != self.volume_guid {
             return Err(unsafe_path("挂载指向其他卷"));
         }
         if let Some(d) = disk {
-            d.extent(&self.volume_guid)?;
+            let ext = d.extent(&self.volume_guid)?;
+            if let (Some(off), Some(len)) = (self.partition_offset, self.partition_length)
+                && ext != (off, len)
+            {
+                return Err(unsafe_path("卷区段偏移或长度与登记不符"));
+            }
         }
         let caps = describe(&self.volume_guid)?;
         if !caps.can_clone() {
@@ -195,36 +263,12 @@ impl Record {
         }
         Ok(caps)
     }
+
     fn info(&self) -> Result<Volume> {
-        let (host, disk) = self.check_readonly()?;
-        let mounted = is_link(&entry(host.last())?)?;
-        let caps = if mounted {
-            Some(self.verify_mounted(disk.as_ref())?)
-        } else {
-            None
-        };
-        let (_, len, alloc) = image_info(&self.image())?;
-        Ok(Volume {
-            volume_id: self.volume_id.clone(),
-            managed: true,
-            mounted,
-            mounts: if mounted {
-                mounts(&self.volume_guid)?
-            } else {
-                vec![]
-            },
-            capabilities: caps,
-            image: Some(self.image()),
-            virtual_bytes: Some(self.virtual_bytes),
-            image_length: Some(len),
-            host_allocated_bytes: Some(alloc),
-            host_free_bytes: capabilities(host.last())?.free_bytes,
-            virtual_disk_id: Some(self.virtual_disk_id.clone()),
-            volume_guid: self.volume_guid.clone(),
-            auto_mount: automount::status_optional(&self.volume_id),
-        })
+        ops::build_record_info(self, &RealVolumeOps)
     }
 }
+
 fn existing(c: Capabilities) -> Result<Volume> {
     let paths = mounts(&c.volume)?;
     Ok(Volume {
@@ -243,19 +287,23 @@ fn existing(c: Capabilities) -> Result<Volume> {
         auto_mount: None,
     })
 }
+
 pub fn list() -> Result<Inventory> {
+    list_in(&registry()?)
+}
+
+pub(crate) fn list_in(p: &Path) -> Result<Inventory> {
     let mut out = Inventory {
         volumes: vec![],
         errors: vec![],
     };
-    let p = registry()?;
     if p.try_exists()? {
-        let dir = Chain::plain(&p)?;
-        for file in fs::read_dir(&p)? {
+        let dir = Chain::plain(p)?;
+        for file in fs::read_dir(p)? {
             let path = file?.path();
-            if path.extension().is_some_and(|s| s == "json") {
+            if path.is_file() && path.extension().is_some_and(|s| s == "json") {
                 let key = path.file_stem().unwrap_or_default().to_string_lossy();
-                match read_record(&key).and_then(|r| r.info()) {
+                match read_record_in(&key, p).and_then(|r| r.info()) {
                     Ok(v) => out.volumes.push(v),
                     Err(e) => out.errors.push(e.at(path)),
                 }
@@ -270,6 +318,7 @@ pub fn list() -> Result<Inventory> {
     }
     Ok(out)
 }
+
 pub fn info(id: &str) -> Result<Volume> {
     if id.starts_with(r"\\?\Volume{") {
         return existing(
@@ -281,16 +330,31 @@ pub fn info(id: &str) -> Result<Volume> {
     }
     read_record(id)?.info()
 }
+
 pub fn create(root: impl AsRef<Path>, size: u64) -> Result<Volume> {
     create_with_options(root, size, false)
 }
+
 pub fn create_with_options(root: impl AsRef<Path>, size: u64, auto_mount: bool) -> Result<Volume> {
+    create_with_ops(root, size, auto_mount, None, &RealVolumeOps)
+}
+
+/// 完整建卷核心实现：带宿主互斥锁、容量预检、分阶段持久化 Operation Journal 与全身份交叉核验。
+pub fn create_with_ops(
+    root: impl AsRef<Path>,
+    size: u64,
+    auto_mount: bool,
+    home: Option<&Path>,
+    ops: &dyn VolumeOps,
+) -> Result<Volume> {
     let root = local(root.as_ref())?;
     let mut stage = "preflight";
     let key = operation_id();
     let image = root.join("storage.vhdx");
     let path = root.join(ENTRY);
-    let mut completed = vec![];
+    let mut completed: Vec<&'static str> = vec![];
+    let mut journal_ctx: Option<(Chain, VolumeJournal)> = None;
+
     let result = (|| -> Result<Volume> {
         if size < 50 << 30 || !size.is_multiple_of(512) {
             return Err(Error::new(
@@ -299,71 +363,296 @@ pub fn create_with_options(root: impl AsRef<Path>, size: u64, auto_mount: bool) 
                 "开发卷至少需要 50 GiB，容量按扇区对齐",
             ));
         }
-        admin()?;
+        ops.check_admin()?;
+
+        let reg_path = match home {
+            Some(h) => local(h)?,
+            None => registry()?,
+        };
+        let reg = ensure_dir(&reg_path)?;
+
+        // 1. 获取宿主目录建卷互斥锁，防止并发在同一宿主目录建卷
+        stage = "lock";
+        let _host_lock = HostCreateLock::try_acquire(&reg_path, &root)?.ok_or_else(|| {
+            Error::new(
+                "TARGET_BUSY",
+                "lock",
+                "同一宿主目录正在执行建卷或恢复操作，请等待完成后重试",
+            )
+            .at(&root)
+        })?;
+
+        // 2. 宿主目录与容量预检
+        stage = "preflight";
         let host = ensure_dir(&root)?;
-        let caps = capabilities(host.last())?;
-        if caps.file_system != "NTFS" || caps.free_bytes.is_none_or(|n| n < 1 << 30) {
-            return Err(unsafe_path("需要可用空间至少 1 GiB 的 NTFS 宿主"));
+        let host_caps = ops.host_capabilities(host.last())?;
+        if host_caps.file_system != "NTFS" {
+            return Err(unsafe_path("需要 NTFS 文件系统的本地宿主目录").at(&root));
+        }
+        let cap_report = capacity::evaluate_host_for_create(&root, host_caps.free_bytes);
+        if cap_report.blocked {
+            let msg = cap_report
+                .issues
+                .iter()
+                .find(|i| i.severity == CapacityRisk::Blocked)
+                .map(|i| i.message.clone())
+                .unwrap_or_else(|| "需要可用空间至少 1 GiB 的 NTFS 宿主".into());
+            let mut err = Error::new("DISK_FULL", "preflight", msg).at(&root);
+            err.data = Some(Box::new(serde_json::json!(cap_report)));
+            return Err(err);
         }
         absent(host.last(), "storage.vhdx")?;
-        let reg_path = registry()?;
-        let reg = ensure_dir(&reg_path)?;
         absent(reg.last(), &record_name(&key)?)?;
         let dir = ensure_dir(&path)?;
         empty(&path)?;
-        let entry_id = id(dir.last())?;
-        let host_id = id(host.last())?;
+        let entry_id: ObjectId = id(dir.last())?.into();
+        let host_id: ObjectId = id(host.last())?.into();
+
+        // 3. 在产生任何磁盘副作用前，持久化初始 Operation Journal（Creating）
+        let jdir_chain = ensure_dir(&journals_dir(&reg_path))?;
+        let j = VolumeJournal::new_creating(
+            key.clone(),
+            key.clone(),
+            root.clone(),
+            image.clone(),
+            path.clone(),
+            host_id,
+            entry_id,
+            size,
+            auto_mount,
+        );
+        journal::save_journal(jdir_chain.last(), &j)?;
+        journal_ctx = Some((jdir_chain, j));
+        ops.after_stage(VolumeStage::Creating)?;
+
+        // 4. 创建 VHDX（Created）
         stage = "create";
-        let disk = Disk::create(&image, size)?;
+        let disk = ops.create_vhdx(&image, size)?;
         completed.push("create");
-        let image_id = image_info(&image)?.0;
+        let image_id = ops.image_info(&image)?.0;
+        if let Some((ref jdir, ref mut j)) = journal_ctx {
+            j.image_id = Some(image_id);
+            j.advance(
+                VolumeStage::Created,
+                "已创建 VHDX 镜像但尚未附加；若中断可运行 yugfs volume recover 诊断",
+            );
+            journal::save_journal(jdir.last(), j)?;
+        }
+        ops.after_stage(VolumeStage::Created)?;
+
+        // 5. 附加 VHDX（Attached）
         stage = "attach";
         disk.attach()?;
         completed.push("attach");
         let identity = disk.identity()?;
-        if image_info(&image)?.0 != image_id {
+        if ops.image_info(&image)?.0 != image_id {
             return Err(unsafe_path("镜像已被替换"));
         }
-        let guid = provider::prepare(&disk, size, &identity, &mut stage, &mut completed)?;
+        let disk_number = disk.wait_disk_number()?;
+        if let Some((ref jdir, ref mut j)) = journal_ctx {
+            j.virtual_disk_id = Some(identity.clone());
+            j.disk_number = Some(disk_number);
+            j.advance(
+                VolumeStage::Attached,
+                "已附加虚拟磁盘但尚未初始化；若中断可运行 yugfs volume recover 诊断",
+            );
+            journal::save_journal(jdir.last(), j)?;
+        }
+        ops.after_stage(VolumeStage::Attached)?;
+
+        // 6. 初始化为 GPT（Initialized）
+        stage = "initialize";
+        disk.initialize_gpt(disk_number, size, &identity)?;
+        completed.push("initialize");
+        if let Some((ref jdir, ref mut j)) = journal_ctx {
+            j.advance(
+                VolumeStage::Initialized,
+                "已初始化为 GPT 但尚未分区；若中断可运行 yugfs volume recover 诊断",
+            );
+            journal::save_journal(jdir.last(), j)?;
+        }
+        ops.after_stage(VolumeStage::Initialized)?;
+
+        // 7. 创建主数据分区并核验空白卷区段（Partitioned）
+        stage = "partition";
+        let part = disk.create_partition(disk_number, size, &identity)?;
+        completed.push("partition");
+        if let Some((ref jdir, ref mut j)) = journal_ctx {
+            j.volume_guid = Some(part.volume_guid.clone());
+            j.partition_offset = Some(part.partition_offset);
+            j.partition_length = Some(part.partition_length);
+            j.advance(
+                VolumeStage::Partitioned,
+                "已创建 GPT 数据分区但尚未格式化；若中断可运行 yugfs volume recover 诊断",
+            );
+            journal::save_journal(jdir.last(), j)?;
+        }
+        ops.after_stage(VolumeStage::Partitioned)?;
+
+        // 8. 格式化为 ReFS Dev Drive（Formatted）
+        stage = "format";
+        disk.format_refs(
+            disk_number,
+            size,
+            &identity,
+            &part.volume_guid,
+            (part.partition_offset, part.partition_length),
+        )?;
+        completed.push("format");
+        if let Some((ref jdir, ref mut j)) = journal_ctx {
+            j.advance(
+                VolumeStage::Formatted,
+                "已格式化为 ReFS 但尚未挂载；若中断可运行 yugfs volume recover 诊断",
+            );
+            journal::save_journal(jdir.last(), j)?;
+        }
+        ops.after_stage(VolumeStage::Formatted)?;
+
+        // 9. 挂载到受管入口（Mounted）
         stage = "mount";
+        let ext_before_mount = disk.extent(&part.volume_guid)?;
+        if ext_before_mount != (part.partition_offset, part.partition_length) {
+            return Err(unsafe_path("挂载前磁盘区段发生变化"));
+        }
+        empty(&path)?;
+        ops.mount_volume(&path, &part.volume_guid)?;
+        completed.push("mount");
+        if let Some((ref jdir, ref mut j)) = journal_ctx {
+            j.advance(
+                VolumeStage::Mounted,
+                "卷已挂载但尚未完成最终验证与登记；若中断可运行 yugfs volume recover 核验并补齐登记",
+            );
+            journal::save_journal(jdir.last(), j)?;
+        }
+        ops.after_stage(VolumeStage::Mounted)?;
+
+        // 10. 全面验证所有对象身份、区段与 ReFS 块克隆能力（Validating）
+        stage = "verify";
+        if id(host.last())? != host_id.into()
+            || ops.image_info(&image)?.0 != image_id
+            || id(dir.last())? != entry_id.into()
+            || disk.identity()? != identity
+        {
+            return Err(unsafe_path(
+                "验证阶段宿主、镜像、入口或虚拟磁盘身份发生变化",
+            ));
+        }
+        if !ops
+            .mount_point_guid(&path)?
+            .eq_ignore_ascii_case(&part.volume_guid)
+        {
+            return Err(unsafe_path("挂载指向其他卷"));
+        }
+        let ext_after_mount = disk.extent(&part.volume_guid)?;
+        if ext_after_mount != (part.partition_offset, part.partition_length) {
+            return Err(unsafe_path("验证阶段卷区段发生变化"));
+        }
+        let caps = ops.describe_volume(&part.volume_guid)?;
+        if !caps.can_clone() {
+            return Err(Error::new(
+                "CLONE_UNSUPPORTED",
+                "verify",
+                "受管卷无法使用块克隆",
+            ));
+        }
+        completed.push("verify");
+        if let Some((ref jdir, ref mut j)) = journal_ctx {
+            j.advance(
+                VolumeStage::Validating,
+                "全部对象身份与 ReFS 块克隆能力已验证通过，等待写入正式登记记录；若此时中断可运行 yugfs volume recover 安全补齐登记",
+            );
+            journal::save_journal(jdir.last(), j)?;
+        }
+        ops.after_stage(VolumeStage::Validating)?;
+
+        drop(dir);
+        drop(disk);
+
+        // 11. 写入正式登记记录 <volume_id>.json（原子发布，不覆盖）
+        stage = "register";
         let rec = Record {
             volume_id: key.clone(),
             root: root.clone(),
-            host_id,
-            image_id,
-            entry_id,
+            host_id: host_id.into(),
+            image_id: image_id.into(),
+            entry_id: entry_id.into(),
             virtual_disk_id: identity,
-            volume_guid: guid,
+            volume_guid: part.volume_guid,
             virtual_bytes: size,
+            partition_offset: Some(part.partition_offset),
+            partition_length: Some(part.partition_length),
         };
-        disk.extent(&rec.volume_guid)?;
-        empty(&path)?;
-        native::mount(&path, &rec.volume_guid)?;
-        completed.push("mount");
-        stage = "verify";
-        rec.verify(&disk)?;
-        drop(dir);
-        drop(disk);
-        stage = "register";
-        write_record(reg.last(), &rec)?;
+        if let Err(e) = ops
+            .before_write_record(&reg_path, &rec.volume_id)
+            .and_then(|_| write_record_atomic(reg.last(), &rec))
+        {
+            if let Some((ref jdir, ref mut j)) = journal_ctx {
+                j.mark_failed(
+                    VolumeStage::RecoveryRequired,
+                    &e,
+                    "卷已挂载并完成身份验证，但正式登记记录写入失败；解除故障后运行 yugfs volume recover 可幂等补齐登记",
+                );
+                let _ = journal::save_journal(jdir.last(), j);
+            }
+            return Err(e);
+        }
         completed.push("register");
+
+        // 12. 正式登记落盘成功 -> 标记 Ready 并安全清理操作日志
+        if let Some((ref jdir, ref mut j)) = journal_ctx {
+            j.advance(VolumeStage::Ready, "正式登记已写入完成");
+            let _ = journal::save_journal(jdir.last(), j);
+            let _ = journal::delete_journal(jdir.last(), &j.operation_id);
+        }
+        journal_ctx = None;
+
         if auto_mount {
             stage = "automount";
-            let exe = std::env::current_exe()?;
-            automount::register_for_record(&rec, &reg_path, &exe)?;
+            ops.register_auto_mount(&rec.volume_id, &rec.root, &reg_path)?;
             completed.push("automount");
         }
         stage = "reopen";
-        rec.info()
+        ops::build_record_info(&rec, ops)
     })();
-    result.map_err(|mut e|{
- if e.code!="INVALID_ARGUMENT"{e.stage=stage}
- e.data=Some(Box::new(serde_json::json!({"volumeId":key,"stage":stage,"completed":completed,"image":image,"mount":path})));e
- })
+
+    result.map_err(|mut e| {
+        // 模拟硬崩溃（INJECTED_CRASH）时保留崩溃前最后一次已落盘的 journal 原样，不改写为 Failed
+        if e.code != "INJECTED_CRASH"
+            && let Some((ref jdir, ref mut j)) = journal_ctx
+            && j.stage != VolumeStage::RecoveryRequired
+        {
+            let target_stage = if j.passed_validation() {
+                VolumeStage::RecoveryRequired
+            } else {
+                VolumeStage::Failed
+            };
+            j.mark_failed(
+                target_stage,
+                &e,
+                format!("建卷在 {stage} 阶段失败；请运行 yugfs volume recover --dry-run 核查现场"),
+            );
+            let _ = journal::save_journal(jdir.last(), j);
+        }
+        if e.code != "INVALID_ARGUMENT" {
+            e.stage = stage;
+        }
+        if e.data.is_none() {
+            e.data = Some(Box::new(serde_json::json!({
+                "volumeId": key,
+                "stage": stage,
+                "completed": completed,
+                "image": image,
+                "mount": path,
+            })));
+        }
+        e
+    })
 }
+
 pub fn mount(id: &str) -> Result<Volume> {
     mount_in(id, registry()?)
 }
+
 pub fn mount_in(id: &str, home: impl AsRef<Path>) -> Result<Volume> {
     let reg_path = local(home.as_ref())?;
     let rec = read_record_in(id, &reg_path)?;
@@ -389,7 +678,12 @@ pub fn mount_in(id: &str, home: impl AsRef<Path>) -> Result<Volume> {
             Ok(_) => (),
         }
         stage = "verify";
-        wait(|| disk.extent(&rec.volume_guid))?;
+        let ext = wait(|| disk.extent(&rec.volume_guid))?;
+        if let (Some(off), Some(len)) = (rec.partition_offset, rec.partition_length)
+            && ext != (off, len)
+        {
+            return Err(unsafe_path("重挂前卷区段偏移或长度与登记不符"));
+        }
         if !describe(&rec.volume_guid)?.can_clone() || disk.identity()? != rec.virtual_disk_id {
             return Err(unsafe_path("重挂前能力或身份不匹配"));
         }
@@ -403,12 +697,20 @@ pub fn mount_in(id: &str, home: impl AsRef<Path>) -> Result<Volume> {
         drop(disk);
         rec.info()
     })();
-    result.map_err(|mut e|{
-        e.stage=stage;
-        let detail=serde_json::json!({"stage":stage,"completed":completed,"volumeId":id,"image":rec.image(),"mount":rec.path()});
-        e.data=Some(Box::new(detail));e
+    result.map_err(|mut e| {
+        e.stage = stage;
+        let detail = serde_json::json!({
+            "stage": stage,
+            "completed": completed,
+            "volumeId": id,
+            "image": rec.image(),
+            "mount": rec.path()
+        });
+        e.data = Some(Box::new(detail));
+        e
     })
 }
+
 pub(crate) fn verified_root(p: &Path, entry: &File) -> Result<File> {
     use std::os::windows::fs::OpenOptionsExt;
     let host = p.parent().ok_or_else(|| unsafe_path("挂载入口缺少宿主"))?;
@@ -417,7 +719,7 @@ pub(crate) fn verified_root(p: &Path, entry: &File) -> Result<File> {
     let mut found = None;
     for f in fs::read_dir(reg)? {
         let path = f?.path();
-        if path.extension().is_some_and(|ext| ext == "json") {
+        if path.is_file() && path.extension().is_some_and(|ext| ext == "json") {
             let key = path.file_stem().unwrap_or_default().to_string_lossy();
             let rec = read_record(&key)?;
             if rec.root.as_os_str().eq_ignore_ascii_case(host.as_os_str()) {
@@ -444,6 +746,7 @@ pub(crate) fn verified_root(p: &Path, entry: &File) -> Result<File> {
     }
     Ok(root)
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;

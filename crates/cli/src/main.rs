@@ -16,7 +16,7 @@ fn invalid() -> Error {
     Error::new(
         "INVALID_ARGUMENT",
         "arguments",
-        "用法：yugfs init [--repo 路径] [--root 目录] | workspace create|list|info|remove|recover|prune-git|lease ... | baseline create|list|info|remove|prune|recover|apply ... | doctor [源 目标] | clone 源 目标 [--mode clone|clone-only|copy|auto] [--threads N] [--dry-run] | volume list|info ID|mount ID [--home 路径]|create 路径 --size 52GB [--auto-mount]|automount enable|disable|status ID。均支持 --json",
+        "用法：yugfs init [--repo 路径] [--root 目录] | workspace create|list|info|remove|recover|prune-git|lease ... | baseline create|list|info|remove|prune|recover|apply ... | doctor [源 目标] | clone 源 目标 [--mode clone|clone-only|copy|auto] [--threads N] [--dry-run] | volume list|info ID|mount ID [--home 路径]|create 路径 --size 52GB [--auto-mount]|recover [--dry-run] [--home 路径] [ID]|automount enable|disable|status ID。均支持 --json",
     )
 }
 fn cancellation() -> Result<CancelToken> {
@@ -102,6 +102,30 @@ fn execute(args: &[String]) -> Result<Value> {
             }
             let bytes = size.ok_or_else(invalid)?;
             Ok(json!(volume::create_with_options(path, bytes, auto_mount)?))
+        }
+        [cmd, op, opts @ ..] if cmd == "volume" && op == "recover" => {
+            let mut dry_run = false;
+            let mut home: Option<std::path::PathBuf> = None;
+            let mut volume_id: Option<String> = None;
+            let mut it = opts.iter();
+            while let Some(opt) = it.next() {
+                match opt.as_str() {
+                    "--dry-run" if !dry_run => dry_run = true,
+                    "--home" if home.is_none() => {
+                        let raw = it.next().ok_or_else(invalid)?;
+                        home = Some(std::path::PathBuf::from(raw));
+                    }
+                    arg if !arg.starts_with('-') && volume_id.is_none() => {
+                        volume_id = Some(arg.to_string());
+                    }
+                    _ => return Err(invalid()),
+                }
+            }
+            Ok(json!(volume::recover(&volume::VolumeRecoverOptions {
+                home,
+                dry_run,
+                volume_id,
+            })?))
         }
         [cmd, op, action, id] if cmd == "volume" && op == "automount" => match action.as_str() {
             "enable" => Ok(json!(volume::enable_auto_mount(id)?)),
@@ -265,14 +289,29 @@ fn show(cmd: &str, v: &Value) {
                         Some(false) => "未开启",
                         None => "未知",
                     };
+                    let risk = mv["capacity"]["risk"].as_str().unwrap_or("unknown");
+                    let bloat = mv["capacity"]["bloatRatio"]
+                        .as_f64()
+                        .map(|r| format!("{r:.2}x"))
+                        .unwrap_or_else(|| "-".into());
                     println!(
-                        "受管卷 {}  已挂载 {}  开机自动挂载 {}  宿主分配 {} B  宿主剩余 {} B",
+                        "受管卷 {}  已挂载 {}  开机自动挂载 {}  ReFS 剩余 {} B  宿主分配 {} B  宿主剩余 {} B  容量风险 {}  膨胀比 {}",
                         mv["volumeId"].as_str().unwrap_or(""),
                         mv["mounted"],
                         am,
+                        mv["freeBytes"],
                         mv["hostAllocatedBytes"],
-                        mv["hostFreeBytes"]
+                        mv["hostFreeBytes"],
+                        risk,
+                        bloat
                     );
+                    if let Some(suggestions) = mv["capacity"]["suggestions"].as_array() {
+                        for s in suggestions {
+                            if let Some(msg) = s.as_str() {
+                                println!("  建议  {msg}");
+                            }
+                        }
+                    }
                 }
             }
             if let Some(warnings) = v["warnings"].as_array() {
@@ -346,6 +385,46 @@ fn show(cmd: &str, v: &Value) {
                 }
             }
         }
+        "volume recover" => {
+            let label = if v["dryRun"] == true {
+                "卷恢复预览"
+            } else {
+                "卷恢复完成"
+            };
+            println!(
+                "{label}  扫描 {}  已恢复 {}  需人工处理 {}  跳过 {}  失败 {}",
+                v["scanned"], v["recovered"], v["manualRequired"], v["skipped"], v["failed"]
+            );
+            for item in v["items"].as_array().into_iter().flatten() {
+                let id_str = item["volumeId"]
+                    .as_str()
+                    .or_else(|| item["operationId"].as_str())
+                    .or_else(|| item["volumeGuid"].as_str())
+                    .unwrap_or("-");
+                let stage_str = item["stage"].as_str().unwrap_or("-");
+                println!(
+                    "  {}  [{} / {} -> {}]",
+                    id_str,
+                    item["kind"].as_str().unwrap_or(""),
+                    stage_str,
+                    item["action"].as_str().unwrap_or("")
+                );
+                if let Some(host) = item["hostRoot"].as_str() {
+                    println!("    宿主  {host}");
+                }
+                if let Some(reason) = item["reason"].as_str() {
+                    println!("    原因  {reason}");
+                }
+                if let Some(suggestion) = item["suggestion"].as_str() {
+                    println!("    建议  {suggestion}");
+                }
+            }
+            for w in v["warnings"].as_array().into_iter().flatten() {
+                if let Some(msg) = w.as_str() {
+                    println!("提示  {msg}");
+                }
+            }
+        }
         "volume list" => {
             if let Some(rows) = v["volumes"].as_array() {
                 for row in rows {
@@ -395,6 +474,7 @@ mod workspace_cli;
 
 fn doctor_summary(engine: &Engine) -> Result<Value> {
     let current = engine.inspect_volume(".")?;
+    let current_capacity = volume::check_volume_capacity(std::path::Path::new("."), 0).ok();
     let is_admin = volume::is_admin();
     let mut warnings: Vec<String> = vec![];
     if !current.can_clone() {
@@ -413,9 +493,6 @@ fn doctor_summary(engine: &Engine) -> Result<Value> {
     let mut managed_volumes = vec![];
     match volume::list() {
         Ok(inv) => {
-            const LOW_HOST_FREE_BYTES: u64 = 10 << 30;
-            const BLOAT_MIN_ALLOC_BYTES: u64 = 4 << 30;
-            const BLOAT_MIN_DELTA_BYTES: u64 = 2 << 30;
             for v in inv.volumes.into_iter().filter(|v| v.managed) {
                 let am_enabled = v.auto_mount.as_ref().map(|a| a.enabled);
                 let am_exe_exists = v.auto_mount.as_ref().and_then(|a| a.executable_exists);
@@ -438,33 +515,10 @@ fn doctor_summary(engine: &Engine) -> Result<Value> {
                         v.volume_id, v.volume_id
                     ));
                 }
-                if let Some(host_free) = v.host_free_bytes
-                    && host_free < LOW_HOST_FREE_BYTES
-                {
-                    warnings.push(format!(
-                        "受管卷 {} 宿主磁盘剩余空间不足 10 GiB（当前 {} MiB），请注意动态 VHDX 扩容风险",
-                        v.volume_id,
-                        host_free / (1 << 20)
-                    ));
-                }
-                if v.mounted
-                    && let (Some(vbytes), Some(alloc), Some(free)) = (
-                        v.virtual_bytes,
-                        v.host_allocated_bytes,
-                        v.capabilities.as_ref().and_then(|c| c.free_bytes),
-                    )
-                {
-                    let used_in_vol = vbytes.saturating_sub(free);
-                    if alloc >= BLOAT_MIN_ALLOC_BYTES
-                        && alloc > used_in_vol.saturating_mul(2)
-                        && alloc.saturating_sub(used_in_vol) >= BLOAT_MIN_DELTA_BYTES
-                    {
-                        warnings.push(format!(
-                            "受管卷 {} 动态 VHDX 宿主分配空间（{} MiB）显著高于卷内实际占用（{} MiB），空闲安全卸载后可手动使用 Optimize-VHD 回收宿主空间",
-                            v.volume_id,
-                            alloc / (1 << 20),
-                            used_in_vol / (1 << 20)
-                        ));
+                let cap = volume::evaluate_managed_volume_capacity(&v, 0);
+                for w in &cap.warnings {
+                    if !warnings.contains(w) {
+                        warnings.push(w.clone());
                     }
                 }
                 managed_volumes.push(json!({
@@ -476,6 +530,7 @@ fn doctor_summary(engine: &Engine) -> Result<Value> {
                     "imageLength": v.image_length,
                     "hostAllocatedBytes": v.host_allocated_bytes,
                     "hostFreeBytes": v.host_free_bytes,
+                    "capacity": cap,
                     "autoMountEnabled": am_enabled,
                     "autoMountTaskPath": v.auto_mount.as_ref().map(|a| a.task_path.as_str()),
                     "autoMountExecutableExists": am_exe_exists,
@@ -489,12 +544,93 @@ fn doctor_summary(engine: &Engine) -> Result<Value> {
             warnings.push(format!("未能枚举受管卷信息：{}", e.message));
         }
     }
+    if let Some(ref cap) = current_capacity
+        && !cap.managed
+    {
+        for w in &cap.warnings {
+            if !warnings.contains(w) {
+                warnings.push(w.clone());
+            }
+        }
+    }
+    if let Ok(home) = std::env::var("YUGFS_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|_| {
+            std::env::var("LOCALAPPDATA").map(|p| std::path::PathBuf::from(p).join("YuG-Agents-FS"))
+        })
+        && let Ok(pending) = volume::pending_journal_files(&home)
+        && !pending.is_empty()
+    {
+        warnings.push(format!(
+            "检测到 {} 条未清理的建卷操作日志，建议运行 yugfs volume recover --dry-run 核查卷状态",
+            pending.len()
+        ));
+    }
     Ok(json!({
         "currentVolume": current,
+        "currentCapacity": current_capacity,
         "threadLimit": engine.thread_limit(),
         "isAdmin": is_admin,
         "git": git,
         "managedVolumes": managed_volumes,
         "warnings": warnings,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn volume_recover_cli_parses_options_and_rejects_bad_flags() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("reg");
+        std::fs::create_dir_all(&home).unwrap();
+        let home_str = home.to_string_lossy().to_string();
+
+        let args = vec![
+            "volume".to_string(),
+            "recover".to_string(),
+            "--dry-run".to_string(),
+            "--home".to_string(),
+            home_str.clone(),
+            "deadbeef-0000".to_string(),
+        ];
+        let val = execute(&args).unwrap();
+        assert_eq!(val["dryRun"], true);
+        assert_eq!(val["scanned"], 0);
+        assert_eq!(val["recovered"], 0);
+        assert_eq!(val["manualRequired"], 0);
+        assert_eq!(val["failed"], 0);
+
+        let all_dry = vec![
+            "volume".to_string(),
+            "recover".to_string(),
+            "--dry-run".to_string(),
+            "--home".to_string(),
+            home_str.clone(),
+        ];
+        let all_val = execute(&all_dry).unwrap();
+        assert_eq!(all_val["dryRun"], true);
+        assert_eq!(all_val["recovered"], 0);
+        assert_eq!(all_val["failed"], 0);
+
+        // 非法参数返回 INVALID_ARGUMENT
+        let bad = vec![
+            "volume".to_string(),
+            "recover".to_string(),
+            "--unknown".to_string(),
+        ];
+        assert_eq!(execute(&bad).unwrap_err().code, "INVALID_ARGUMENT");
+
+        // 非法 ID 返回 PATH_UNSAFE
+        let unsafe_id = vec![
+            "volume".to_string(),
+            "recover".to_string(),
+            "--home".to_string(),
+            home_str,
+            "../escape".to_string(),
+        ];
+        assert_eq!(execute(&unsafe_id).unwrap_err().code, "PATH_UNSAFE");
+    }
 }

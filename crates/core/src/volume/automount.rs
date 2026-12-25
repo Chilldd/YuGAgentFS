@@ -585,6 +585,8 @@ mod tests {
             virtual_disk_id: "{00000000-0000-0000-0000-000000000000}".into(),
             volume_guid: r"\\?\Volume{00000000-0000-0000-0000-000000000000}\".into(),
             virtual_bytes: 52 << 30,
+            partition_offset: None,
+            partition_length: None,
         };
 
         let created = register_for_record(&rec, &reg_dir, &exe).unwrap();
