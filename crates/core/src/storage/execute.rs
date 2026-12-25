@@ -106,6 +106,11 @@ impl Stage {
                     .at(&t.dirs[idx].path));
             }
         }
+        for (idx, o) in &self.files {
+            verify_id(o.file(), &o.id)
+                .and_then(|_| verify_single_link(o.file()))
+                .map_err(|e| e.stage("validate").at(&t.files[*idx].path))?;
+        }
         for (idx, o) in &self.junctions {
             let j = &t.junctions[*idx];
             let expected_target = t
@@ -236,7 +241,8 @@ fn open_item(t: &Tree, i: &Item, parents: &[File], src: &Path) -> Result<File> {
         None => (&t.source.nodes[t.source.nodes.len() - 2], leaf(src)?),
     };
     let f = child(parent, name, None, true)?;
-    if inspect(&f)? != i.meta {
+    let allow_hl = t.allow_internal_hardlinks && i.parent.is_some();
+    if inspect_with_hardlinks(&f, allow_hl)? != i.meta {
         return Err(changed(&i.path));
     }
     Ok(f)
@@ -411,7 +417,11 @@ impl Workers<'_, '_> {
                     }
                 }
             }
-            if inspect(source)? != i.meta {
+            if inspect_with_hardlinks(
+                source,
+                self.tree.allow_internal_hardlinks && i.parent.is_some(),
+            )? != i.meta
+            {
                 return Err(changed(&i.path));
             }
             finish(dest, &i.meta)?;
@@ -451,7 +461,11 @@ impl Workers<'_, '_> {
         if i.aligned > 0 {
             sparse(dest, false)?
         }
-        if inspect(source)? != i.meta {
+        if inspect_with_hardlinks(
+            source,
+            self.tree.allow_internal_hardlinks && i.parent.is_some(),
+        )? != i.meta
+        {
             return Err(changed(&i.path));
         }
         finish(dest, &i.meta)?;
@@ -544,17 +558,16 @@ impl Request<'_> {
         for item in tree.dirs.iter().chain(&tree.files) {
             req.cancel.check()?;
             let mut hash = Sha256::new();
-            write!(hash, "{:?}:{:?}", item.path, item.meta)?;
+            write!(hash, "{:?}:", item.path)?;
+            item.meta.write_signature(&mut hash)?;
             entries.push(hash.finalize());
         }
         for j in &tree.junctions {
             req.cancel.check()?;
             let mut hash = Sha256::new();
-            write!(
-                hash,
-                "junction:{:?}:{:?}:{:?}",
-                j.path, j.meta, j.target_rel
-            )?;
+            write!(hash, "junction:{:?}:", j.path)?;
+            j.meta.write_signature(&mut hash)?;
+            write!(hash, ":{:?}", j.target_rel)?;
             entries.push(hash.finalize());
         }
         entries.sort_unstable();
@@ -1297,5 +1310,185 @@ mod tests {
         std::fs::remove_dir(dst_nm.join("pkg-a")).unwrap();
         std::fs::remove_dir(dst_nm.join(".pnpm/pkg-a@1.0.0/node_modules/pkg-b")).unwrap();
         std::fs::remove_dir(dst_nm.join("ui")).unwrap();
+    }
+
+    #[test]
+    fn internal_hardlinks_closure_isolation_toctou_and_legacy_signature() {
+        use std::fs;
+        use windows::Win32::Storage::FileSystem::{
+            FILE_STANDARD_INFO, FileStandardInfo, GetFileInformationByHandleEx,
+        };
+
+        fn link_count(p: &Path) -> u32 {
+            let f = File::open(p).unwrap();
+            let mut st = FILE_STANDARD_INFO::default();
+            unsafe {
+                GetFileInformationByHandleEx(
+                    windows::Win32::Foundation::HANDLE(
+                        std::os::windows::io::AsRawHandle::as_raw_handle(&f),
+                    ),
+                    FileStandardInfo,
+                    (&mut st as *mut FILE_STANDARD_INFO).cast(),
+                    size_of_val(&st) as u32,
+                )
+                .unwrap();
+            }
+            st.NumberOfLinks
+        }
+
+        // 1) 验证单链接 Meta 签名与旧版 Debug 格式字节级一致（防止破坏既有 Baseline）。
+        let sample_meta = Meta {
+            id: Id(42, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]),
+            dir: false,
+            len: 100,
+            attrs: 32,
+            mtime: 10,
+            change: 20,
+            nlinks: 1,
+        };
+        let mut sig_buf = Vec::new();
+        sample_meta.write_signature(&mut sig_buf).unwrap();
+        assert_eq!(
+            String::from_utf8(sig_buf).unwrap(),
+            "Meta { id: Id(42, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]), dir: false, len: 100, attrs: 32, mtime: 10, change: 20 }"
+        );
+
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("target");
+        fs::create_dir_all(src.join("release/deps")).unwrap();
+        let dep_bin = src.join("release/deps/app-hash.exe");
+        let top_bin = src.join("release/app.exe");
+        let tri_a = src.join("release/deps/tri-a.rlib");
+        let tri_b = src.join("release/tri-b.rlib");
+        let tri_c = src.join("tri-c.rlib");
+        fs::write(&dep_bin, vec![0x5Au8; 8192]).unwrap();
+        fs::hard_link(&dep_bin, &top_bin).unwrap();
+        fs::write(&tri_a, vec![0x7Cu8; 4096]).unwrap();
+        fs::hard_link(&tri_a, &tri_b).unwrap();
+        fs::hard_link(&tri_a, &tri_c).unwrap();
+        assert_eq!(link_count(&dep_bin), 2);
+        assert_eq!(link_count(&tri_a), 3);
+
+        let e = Engine::new();
+
+        // 2) 默认独立 clone（未开启 allow_internal_hardlinks）在 plan 和 run 均拒绝树内硬链接。
+        let denied = tmp.path().join("denied-default");
+        assert_eq!(
+            e.clone_path(&src, &denied)
+                .mode(CloneMode::Auto)
+                .plan()
+                .unwrap_err()
+                .code,
+            "UNSUPPORTED_FILE"
+        );
+        assert_eq!(
+            e.clone_path(&src, &denied)
+                .mode(CloneMode::Auto)
+                .run()
+                .unwrap_err()
+                .code,
+            "UNSUPPORTED_FILE"
+        );
+        assert!(!denied.exists());
+
+        // 3) 单文件作为传输根且 nlinks > 1 时，即使开启 allow_internal_hardlinks 也必须拒绝。
+        let single_dst = tmp.path().join("single-file-dst");
+        assert_eq!(
+            e.clone_path(&top_bin, &single_dst)
+                .mode(CloneMode::Auto)
+                .allow_internal_hardlinks()
+                .plan()
+                .unwrap_err()
+                .code,
+            "UNSUPPORTED_FILE"
+        );
+
+        // 4) 仅扫描子目录（release/deps 缺失外层 app.exe）必须因未闭环拒绝。
+        let sub_dst = tmp.path().join("sub-only");
+        assert_eq!(
+            e.clone_path(src.join("release/deps"), &sub_dst)
+                .mode(CloneMode::Auto)
+                .allow_internal_hardlinks()
+                .plan()
+                .unwrap_err()
+                .code,
+            "UNSUPPORTED_FILE"
+        );
+
+        // 5) 过滤排掉一对硬链接中的某一个，未闭环必须拒绝。
+        let filtered_dst = tmp.path().join("partial-excluded");
+        let err = e
+            .clone_path(&src, &filtered_dst)
+            .mode(CloneMode::Auto)
+            .allow_internal_hardlinks()
+            .filtered(|rel| Ok(rel != Path::new("release/app.exe")), None)
+            .err()
+            .unwrap();
+        assert_eq!(err.code, "UNSUPPORTED_FILE");
+
+        // 6) 树内闭环（2 链接 + 3 链接跨子目录）在开启开关后成功拆分为独立单链接副本。
+        let dst = tmp.path().join("ok-split");
+        let (plan, sig, _) = e
+            .clone_path(&src, &dst)
+            .mode(CloneMode::Auto)
+            .allow_internal_hardlinks()
+            .filtered(|_| Ok(true), None)
+            .unwrap();
+        assert_eq!(plan.discovered, 5);
+        let (actual_plan, _, actual) = e
+            .clone_path(&src, &dst)
+            .mode(CloneMode::Auto)
+            .allow_internal_hardlinks()
+            .filtered(|_| Ok(true), Some(&sig))
+            .unwrap();
+        assert!(actual_plan.published);
+        assert_eq!(actual.unwrap().logical_bytes, 2 * 8192 + 3 * 4096);
+
+        let dst_dep = dst.join("release/deps/app-hash.exe");
+        let dst_top = dst.join("release/app.exe");
+        assert_eq!(link_count(&dst_dep), 1);
+        assert_eq!(link_count(&dst_top), 1);
+        assert_eq!(link_count(&dst.join("tri-c.rlib")), 1);
+        let id_src = id(&File::open(&dep_bin).unwrap()).unwrap();
+        let id_dst_dep = id(&File::open(&dst_dep).unwrap()).unwrap();
+        let id_dst_top = id(&File::open(&dst_top).unwrap()).unwrap();
+        assert_ne!(id_dst_dep, id_dst_top);
+        assert_ne!(id_dst_dep, id_src);
+
+        // 改写其中一个目标文件，不影响同组另一个目标文件及源文件。
+        fs::write(&dst_top, b"mutated").unwrap();
+        assert_eq!(fs::read(&dst_dep).unwrap(), vec![0x5Au8; 8192]);
+        assert_eq!(fs::read(&dep_bin).unwrap(), vec![0x5Au8; 8192]);
+
+        // 7) 扫描后新增树外硬链接（nlinks 2->3）时，带旧签名执行必须失败且不发布目标。
+        let ext_link = tmp.path().join("outside-link.exe");
+        fs::hard_link(&dep_bin, &ext_link).unwrap();
+        let toctou_dst = tmp.path().join("toctou-added");
+        let err = e
+            .clone_path(&src, &toctou_dst)
+            .mode(CloneMode::Auto)
+            .allow_internal_hardlinks()
+            .filtered(|_| Ok(true), Some(&sig))
+            .err()
+            .unwrap();
+        assert!(
+            matches!(err.code, "UNSUPPORTED_FILE" | "SOURCE_CHANGED"),
+            "{err:?}"
+        );
+        assert!(!toctou_dst.exists());
+        fs::remove_file(&ext_link).unwrap();
+
+        // 8) 扫描后删除一个内部硬链接（nlinks 2->1），带旧签名执行必须因签名/元数据变化失败。
+        fs::remove_file(&top_bin).unwrap();
+        let toctou_del = tmp.path().join("toctou-removed");
+        let err = e
+            .clone_path(&src, &toctou_del)
+            .mode(CloneMode::Auto)
+            .allow_internal_hardlinks()
+            .filtered(|_| Ok(true), Some(&sig))
+            .err()
+            .unwrap();
+        assert_eq!(err.code, "SOURCE_CHANGED");
+        assert!(!toctou_del.exists());
     }
 }

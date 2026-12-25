@@ -76,9 +76,7 @@ fn execute(args: &[String]) -> Result<Value> {
                 .ok_or_else(invalid)?;
             Ok(json!(volume::create(path, bytes)?))
         }
-        [cmd] if cmd == "doctor" => Ok(
-            json!({"currentVolume":engine.inspect_volume(".")?,"threadLimit":engine.thread_limit()}),
-        ),
+        [cmd] if cmd == "doctor" => Ok(doctor_summary(&engine)?),
         [cmd, a, b] if cmd == "doctor" => Ok(json!(engine.probe(a, b)?)),
         [cmd, src, dst, opts @ ..] if cmd == "clone" => {
             let mut mode = None;
@@ -201,7 +199,49 @@ fn show(cmd: &str, v: &Value) {
         );
     }
     match cmd {
-        "doctor" if v.get("currentVolume").is_some() => volume(&v["currentVolume"]),
+        "doctor" if v.get("currentVolume").is_some() => {
+            volume(&v["currentVolume"]);
+            if let Some(admin) = v["isAdmin"].as_bool() {
+                println!(
+                    "权限  {}  线程上限 {}",
+                    if admin { "管理员" } else { "普通用户" },
+                    v["threadLimit"]
+                );
+            }
+            if let Some(git) = v["git"].as_object() {
+                if git.get("available") == Some(&Value::Bool(true)) {
+                    println!(
+                        "Git   {}",
+                        git.get("version").and_then(Value::as_str).unwrap_or("可用")
+                    );
+                } else {
+                    println!(
+                        "Git   不可用（{}）",
+                        git.get("error")
+                            .and_then(Value::as_str)
+                            .unwrap_or("未知错误")
+                    );
+                }
+            }
+            if let Some(vols) = v["managedVolumes"].as_array() {
+                for mv in vols {
+                    println!(
+                        "受管卷 {}  已挂载 {}  宿主分配 {} B  宿主剩余 {} B",
+                        mv["volumeId"].as_str().unwrap_or(""),
+                        mv["mounted"],
+                        mv["hostAllocatedBytes"],
+                        mv["hostFreeBytes"]
+                    );
+                }
+            }
+            if let Some(warnings) = v["warnings"].as_array() {
+                for w in warnings {
+                    if let Some(msg) = w.as_str() {
+                        println!("提示  {msg}");
+                    }
+                }
+            }
+        }
         "doctor" | "clone" => {
             let p = v.get("probe").unwrap_or(v);
             print!("源 {}  ", p["sourceType"]);
@@ -275,3 +315,91 @@ fn show(cmd: &str, v: &Value) {
 }
 mod baseline_cli;
 mod workspace_cli;
+
+fn doctor_summary(engine: &Engine) -> Result<Value> {
+    let current = engine.inspect_volume(".")?;
+    let is_admin = volume::is_admin();
+    let mut warnings: Vec<String> = vec![];
+    if !current.can_clone() {
+        warnings.push(
+            "当前目录所在卷不支持 ReFS 块克隆，工作空间需位于受管 ReFS 卷或本机 Dev Drive ReFS 卷内"
+                .into(),
+        );
+    }
+    let git = match workspace::git_version() {
+        Ok(ver) => json!({ "available": true, "version": ver }),
+        Err(e) => {
+            warnings.push(format!("未在 PATH 中检测到可用 Git：{}", e.message));
+            json!({ "available": false, "version": Value::Null, "error": e.message })
+        }
+    };
+    let mut managed_volumes = vec![];
+    match volume::list() {
+        Ok(inv) => {
+            const LOW_HOST_FREE_BYTES: u64 = 10 << 30;
+            const BLOAT_MIN_ALLOC_BYTES: u64 = 4 << 30;
+            const BLOAT_MIN_DELTA_BYTES: u64 = 2 << 30;
+            for v in inv.volumes.into_iter().filter(|v| v.managed) {
+                if !v.mounted {
+                    warnings.push(format!(
+                        "受管卷 {} 当前未挂载，系统重启后请由管理员执行 yugfs volume mount {} 恢复",
+                        v.volume_id, v.volume_id
+                    ));
+                }
+                if let Some(host_free) = v.host_free_bytes
+                    && host_free < LOW_HOST_FREE_BYTES
+                {
+                    warnings.push(format!(
+                        "受管卷 {} 宿主磁盘剩余空间不足 10 GiB（当前 {} MiB），请注意动态 VHDX 扩容风险",
+                        v.volume_id,
+                        host_free / (1 << 20)
+                    ));
+                }
+                if v.mounted
+                    && let (Some(vbytes), Some(alloc), Some(free)) = (
+                        v.virtual_bytes,
+                        v.host_allocated_bytes,
+                        v.capabilities.as_ref().and_then(|c| c.free_bytes),
+                    )
+                {
+                    let used_in_vol = vbytes.saturating_sub(free);
+                    if alloc >= BLOAT_MIN_ALLOC_BYTES
+                        && alloc > used_in_vol.saturating_mul(2)
+                        && alloc.saturating_sub(used_in_vol) >= BLOAT_MIN_DELTA_BYTES
+                    {
+                        warnings.push(format!(
+                            "受管卷 {} 动态 VHDX 宿主分配空间（{} MiB）显著高于卷内实际占用（{} MiB），空闲安全卸载后可手动使用 Optimize-VHD 回收宿主空间",
+                            v.volume_id,
+                            alloc / (1 << 20),
+                            used_in_vol / (1 << 20)
+                        ));
+                    }
+                }
+                managed_volumes.push(json!({
+                    "volumeId": v.volume_id,
+                    "mounted": v.mounted,
+                    "mounts": v.mounts,
+                    "virtualBytes": v.virtual_bytes,
+                    "freeBytes": v.capabilities.as_ref().and_then(|c| c.free_bytes),
+                    "imageLength": v.image_length,
+                    "hostAllocatedBytes": v.host_allocated_bytes,
+                    "hostFreeBytes": v.host_free_bytes,
+                }));
+            }
+            for err in inv.errors {
+                warnings.push(format!("受管卷诊断异常：{}", err.message));
+            }
+        }
+        Err(e) => {
+            warnings.push(format!("未能枚举受管卷信息：{}", e.message));
+        }
+    }
+    Ok(json!({
+        "currentVolume": current,
+        "threadLimit": engine.thread_limit(),
+        "isAdmin": is_admin,
+        "git": git,
+        "managedVolumes": managed_volumes,
+        "warnings": warnings,
+    }))
+}

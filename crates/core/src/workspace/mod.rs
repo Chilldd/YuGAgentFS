@@ -12,6 +12,7 @@ pub use baseline::{
     prune_baselines, recover_baselines, remove_baseline,
 };
 use git::Repo;
+pub use git::git_version;
 pub use lifecycle::{
     InfoOptions, ListOptions, RecordError, RecordState, RecoverItem, RecoverOptions, RecoverReport,
     RemoveOptions, RemoveResult, WorkspaceInfo, WorkspaceList, WorkspaceStatus, info, list,
@@ -202,38 +203,23 @@ fn registration(v: &str) -> Result<Option<Registration>> {
     Ok(Some(r))
 }
 // 布局预检和发布分别持锁，避免在扫描缓存期间阻塞其他工作空间。
+// 使用跨权限安全的文件锁（LockFileEx），避免 Global\ 互斥体在非管理员与提权进程间出现权限冲突，且进程异常退出由内核自动释放。
 fn with_volume_lock<T>(volume: &str, f: impl FnOnce() -> Result<T>) -> Result<T> {
-    use windows::{
-        Win32::{Foundation::*, System::Threading::*},
-        core::HSTRING,
-    };
-    struct Guard(HANDLE);
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            unsafe {
-                let _ = ReleaseMutex(self.0);
-                let _ = CloseHandle(self.0);
-            }
+    let locks_dir = volume::registry()?.join("locks");
+    let _home = volume::ensure_dir(parent(&locks_dir)?)?;
+    let dir = volume::ensure_dir(&locks_dir)?;
+    let lock_name = format!(".vol-{}.lock", digest(volume));
+    let file = open_lock_file(dir.last(), &lock_name, true)?;
+    let start = std::time::Instant::now();
+    let timeout = std::time::Duration::from_secs(30);
+    loop {
+        if try_lock_file(&file, true)? {
+            return f();
         }
-    }
-    let key = HSTRING::from(format!(r"Global\YuGFS-{}", digest(volume)));
-    let handle = unsafe { CreateMutexW(None, false, &key)? };
-    match unsafe { WaitForSingleObject(handle, 30000) } {
-        WAIT_OBJECT_0 | WAIT_ABANDONED => {
-            let _guard = Guard(handle);
-            f()
+        if start.elapsed() >= timeout {
+            return Err(Error::new("FILE_IN_USE", "lock", "等待管理根初始化超时"));
         }
-        status => {
-            let error = if status == WAIT_TIMEOUT {
-                Error::new("FILE_IN_USE", "lock", "等待管理根初始化超时")
-            } else {
-                windows::core::Error::from_thread().into()
-            };
-            unsafe {
-                CloseHandle(handle)?;
-            }
-            Err(error)
-        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
     }
 }
 fn layout(repo: &Path, custom: Option<&Path>) -> Result<Initialization> {

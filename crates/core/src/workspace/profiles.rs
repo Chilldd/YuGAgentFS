@@ -56,6 +56,8 @@ pub struct Transfer {
     excludes: Vec<GlobPattern>,
     #[serde(skip)]
     activities: Vec<String>,
+    #[serde(skip)]
+    allow_internal_hardlinks: bool,
 }
 impl Transfer {
     pub(super) fn new(
@@ -75,6 +77,7 @@ impl Transfer {
             signature,
             excludes: vec![],
             activities: vec![],
+            allow_internal_hardlinks: false,
         }
     }
     pub(super) fn with_pnpm_restore(mut self, enable: bool) -> Self {
@@ -89,6 +92,10 @@ impl Transfer {
         self.activities = activities;
         self
     }
+    pub(super) fn with_internal_hardlinks(mut self, enable: bool) -> Self {
+        self.allow_internal_hardlinks = enable;
+        self
+    }
     pub(super) fn signature(&self) -> &str {
         &self.signature
     }
@@ -97,6 +104,18 @@ impl Transfer {
     }
     pub(super) fn activities(&self) -> &[String] {
         &self.activities
+    }
+    pub(super) fn allow_internal_hardlinks(&self) -> bool {
+        self.allow_internal_hardlinks
+    }
+}
+
+/// 仅对受控 Cargo 构建目录及 NSH `target` 开启树内闭环多硬链接 CoW 拆分。
+pub(super) fn allow_cargo_internal_hardlinks(p: &Project, rel_dir: &str) -> bool {
+    match p.kind.as_str() {
+        "cargo" => true,
+        "nsh" => rel_dir == "target",
+        _ => false,
     }
 }
 
@@ -1241,6 +1260,8 @@ pub(super) fn plan(
                     reason = "兼容性未知，须重新准备";
                     continue;
                 }
+                let allow_hl = matches!(src_kind, CacheSource::Worktree(_))
+                    && allow_cargo_internal_hardlinks(p, &dir);
                 conflict(&path, &repo.files)?;
                 if let Some(existing) = ws.transfers.iter_mut().find(|t| t.path == path) {
                     if existing.excludes != excludes {
@@ -1248,6 +1269,14 @@ pub(super) fn plan(
                             "PATH_CONFLICT",
                             "plan",
                             "同一缓存路径被多个任务指定了不同的排除规则",
+                        )
+                        .at(path));
+                    }
+                    if existing.allow_internal_hardlinks != allow_hl {
+                        return Err(Error::new(
+                            "PATH_CONFLICT",
+                            "plan",
+                            "同一缓存路径被多个任务指定了冲突的硬链接策略",
                         )
                         .at(path));
                     }
@@ -1334,6 +1363,9 @@ pub(super) fn plan(
                 if p.kind == "pnpm" {
                     req = req.internal_junctions(preview_dir.to_path_buf(), ws.path.clone());
                 }
+                if allow_hl {
+                    req = req.allow_internal_hardlinks();
+                }
                 let (plan, signature, _) = req.filtered(filter, None)?;
                 if let Some(expected) = expected_sig
                     && expected != signature
@@ -1367,6 +1399,7 @@ pub(super) fn plan(
                     actual: None,
                     excludes: excludes.clone(),
                     activities: activities.clone(),
+                    allow_internal_hardlinks: allow_hl,
                 });
             }
         }
@@ -1514,6 +1547,9 @@ pub(super) fn execute(
         let mut req = o.request(engine, &t.source, &dst).mode(req_mode);
         if t.pnpm_restore {
             req = req.internal_junctions(src_root.to_path_buf(), ws.path.clone());
+        }
+        if t.allow_internal_hardlinks {
+            req = req.allow_internal_hardlinks();
         }
         let executed = req.filtered_detailed(filter, Some(&t.signature))?;
         t.plan = executed.plan;

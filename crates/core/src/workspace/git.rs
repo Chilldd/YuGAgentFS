@@ -34,6 +34,18 @@ fn command(path: &Path) -> Command {
 pub fn git(path: &Path, args: &[&str]) -> Result<String> {
     run(command(path), path, args)
 }
+pub fn git_version() -> Result<String> {
+    let out = Command::new("git")
+        .arg("--version")
+        .output()
+        .map_err(|e| Error::from(e).stage("probe"))?;
+    if !out.status.success() {
+        return Err(failure("无法获取 Git 版本"));
+    }
+    String::from_utf8(out.stdout)
+        .map(|s| s.trim().to_owned())
+        .map_err(|_| failure("Git 版本输出编码无效"))
+}
 fn run(mut cmd: Command, path: &Path, args: &[&str]) -> Result<String> {
     let out = cmd
         .args(args)

@@ -125,10 +125,33 @@ struct Meta {
     attrs: u32,
     mtime: i64,
     change: i64,
+    nlinks: u32,
 }
 impl Meta {
     fn is_sparse(&self) -> bool {
         self.attrs & 0x0200 != 0
+    }
+    /// 生成与既有单链接 Baseline 字节级兼容的签名表示；
+    /// 仅在源普通文件包含多硬链接（`nlinks > 1`）时附加链接数编码。
+    fn write_signature(&self, w: &mut impl std::io::Write) -> std::io::Result<()> {
+        struct LegacyMeta<'a>(&'a Meta);
+        impl std::fmt::Debug for LegacyMeta<'_> {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.debug_struct("Meta")
+                    .field("id", &self.0.id)
+                    .field("dir", &self.0.dir)
+                    .field("len", &self.0.len)
+                    .field("attrs", &self.0.attrs)
+                    .field("mtime", &self.0.mtime)
+                    .field("change", &self.0.change)
+                    .finish()
+            }
+        }
+        if !self.dir && self.nlinks > 1 {
+            write!(w, "{:?}:nlinks={}", LegacyMeta(self), self.nlinks)
+        } else {
+            write!(w, "{:?}", LegacyMeta(self))
+        }
     }
 }
 struct Item {
@@ -214,6 +237,7 @@ struct Tree {
     files: Vec<Item>,
     junctions: Vec<Junction>,
     junction_bounds: Option<JunctionBounds>,
+    allow_internal_hardlinks: bool,
     plan: Plan,
 }
 #[derive(Default)]
@@ -270,6 +294,7 @@ pub struct Request<'a> {
     callback: Option<Callback<'a>>,
     junction_bounds: Option<(PathBuf, PathBuf)>,
     defer_external_junctions: bool,
+    allow_internal_hardlinks: bool,
 }
 impl Engine {
     pub fn new() -> Self {
@@ -291,6 +316,7 @@ impl Engine {
             callback: None,
             junction_bounds: None,
             defer_external_junctions: false,
+            allow_internal_hardlinks: false,
         }
     }
     pub fn probe(&self, a: impl AsRef<Path>, b: impl AsRef<Path>) -> Result<Probe> {
@@ -329,6 +355,11 @@ impl<'a> Request<'a> {
     }
     pub(crate) fn defer_external_junctions(mut self) -> Self {
         self.defer_external_junctions = true;
+        self
+    }
+    /// 仅限受控缓存通道（如 Cargo/NSH `target`）启用：允许缓存树内闭环的多硬链接文件在目标侧按写时复制拆分为独立普通文件。
+    pub(crate) fn allow_internal_hardlinks(mut self) -> Self {
+        self.allow_internal_hardlinks = true;
         self
     }
     fn notify(&self, stage: &'static str, files: u64) -> Result<()> {
@@ -445,6 +476,7 @@ impl<'a> Request<'a> {
             files: vec![],
             junctions: vec![],
             junction_bounds,
+            allow_internal_hardlinks: self.allow_internal_hardlinks,
             plan: Plan {
                 probe,
                 requested_mode: self.mode,
@@ -532,9 +564,13 @@ impl<'a> Request<'a> {
                 let idx = tree.dirs.len();
                 tree.dirs.push(item);
                 tree.plan.directories += 1;
+                let mut seen_names = std::collections::HashSet::new();
                 for n in names(&f, &self.cancel)? {
                     self.cancel.check()?;
                     let rel = path.join(&n);
+                    if !seen_names.insert(n.to_lowercase()) {
+                        return Err(unsafe_path("目录中存在大小写冲突项").at(&rel).stage("scan"));
+                    }
                     if !include(&rel)? {
                         continue;
                     }
@@ -557,7 +593,8 @@ impl<'a> Request<'a> {
                     if file.metadata()?.is_dir() {
                         stack.push((rel, Some(idx), file))
                     } else {
-                        let meta = inspect(&file).map_err(|e| e.at(&rel).stage("scan"))?;
+                        let meta = inspect_with_hardlinks(&file, self.allow_internal_hardlinks)
+                            .map_err(|e| e.at(&rel).stage("scan"))?;
                         let sparse_ranges = if meta.is_sparse() && meta.len > 0 {
                             query_allocated_ranges(&file, meta.len)
                                 .map_err(|e| e.at(&rel).stage("scan"))?
@@ -582,8 +619,51 @@ impl<'a> Request<'a> {
                 tree.plan.discovered += 1
             }
         }
+        if self.allow_internal_hardlinks {
+            validate_hardlink_closure(&tree.files)?;
+        }
         self.notify("plan", tree.plan.discovered)
     }
+}
+fn validate_hardlink_closure(files: &[Item]) -> Result<()> {
+    use std::collections::HashMap;
+    let mut groups: HashMap<&Id, (&Item, usize)> = HashMap::new();
+    for item in files {
+        if item.meta.nlinks == 0 {
+            return Err(Error::new("UNSUPPORTED_FILE", "scan", "文件硬链接数异常").at(&item.path));
+        }
+        if item.meta.nlinks == 1 {
+            continue;
+        }
+        match groups.get_mut(&item.meta.id) {
+            Some((first, count)) => {
+                if first.meta != item.meta {
+                    return Err(changed(&item.path).stage("scan"));
+                }
+                *count += 1;
+            }
+            None => {
+                groups.insert(&item.meta.id, (item, 1));
+            }
+        }
+    }
+    for (first, seen) in groups.into_values() {
+        let expected = first.meta.nlinks as usize;
+        if seen < expected {
+            return Err(Error::new(
+                "UNSUPPORTED_FILE",
+                "scan",
+                format!(
+                    "多硬链接文件未在本次缓存树内闭环（树内 {seen} 处，实际共 {expected} 个硬链接）"
+                ),
+            )
+            .at(&first.path));
+        }
+        if seen > expected {
+            return Err(changed(&first.path).stage("scan"));
+        }
+    }
+    Ok(())
 }
 fn relative_within_boundary(target_final: &str, bound_final: &str) -> Option<PathBuf> {
     let t_norm = target_final.trim_end_matches('\\');

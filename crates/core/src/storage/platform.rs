@@ -75,7 +75,7 @@ pub(crate) fn local(p: &Path) -> Result<PathBuf> {
     }
     Ok(abs)
 }
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Id(pub u64, pub [u8; 16]);
 fn info<T: Default>(f: &File, class: FILE_INFO_BY_HANDLE_CLASS) -> Result<T> {
     let mut v = T::default();
@@ -445,13 +445,28 @@ fn check_no_extra_streams(f: &File, dir: bool) -> Result<()> {
     }
     Ok(())
 }
+pub(super) fn verify_single_link(f: &File) -> Result<()> {
+    let st: FILE_STANDARD_INFO = info(f, FileStandardInfo)?;
+    if !st.Directory && st.NumberOfLinks != 1 {
+        return Err(unsafe_path("目标文件出现非预期的多硬链接"));
+    }
+    Ok(())
+}
 pub(super) fn inspect(f: &File) -> Result<super::Meta> {
+    inspect_with_hardlinks(f, false)
+}
+pub(super) fn inspect_with_hardlinks(f: &File, allow_multi_hardlinks: bool) -> Result<super::Meta> {
     let b = basic(f)?;
     reject_link(f)?;
     let st: FILE_STANDARD_INFO = info(f, FileStandardInfo)?;
     let dir = st.Directory;
-    if !dir && st.NumberOfLinks != 1 {
-        return Err(unsupported("不支持多硬链接"));
+    if !dir {
+        if st.NumberOfLinks == 0 {
+            return Err(unsupported("文件链接数异常"));
+        }
+        if st.NumberOfLinks != 1 && !allow_multi_hardlinks {
+            return Err(unsupported("不支持多硬链接"));
+        }
     }
     let allowed = 0x01
         | 0x02
@@ -482,6 +497,7 @@ pub(super) fn inspect(f: &File) -> Result<super::Meta> {
         attrs: b.FileAttributes,
         mtime: b.LastWriteTime,
         change: b.ChangeTime,
+        nlinks: if dir { 1 } else { st.NumberOfLinks },
     })
 }
 pub(super) fn inspect_junction(f: &File) -> Result<super::Meta> {
@@ -506,6 +522,7 @@ pub(super) fn inspect_junction(f: &File) -> Result<super::Meta> {
         attrs: b.FileAttributes,
         mtime: b.LastWriteTime,
         change: b.ChangeTime,
+        nlinks: 1,
     })
 }
 pub fn names(f: &File, cancel: &super::CancelToken) -> Result<Vec<String>> {

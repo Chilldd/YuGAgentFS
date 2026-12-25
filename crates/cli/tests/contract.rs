@@ -25,7 +25,11 @@ fn six_commands() {
     let t = tempfile::tempdir().unwrap();
     let p = t.path();
     fs::write(p.join("source"), "abc").unwrap();
-    cli(p, &["doctor"], 0);
+    let doc = cli(p, &["doctor"], 0);
+    assert!(doc["data"]["isAdmin"].is_boolean(), "{doc}");
+    assert!(doc["data"]["git"]["available"].is_boolean(), "{doc}");
+    assert!(doc["data"]["managedVolumes"].is_array(), "{doc}");
+    assert!(doc["warnings"].is_array(), "{doc}");
     cli(p, &["doctor", "source", "dst"], 0);
     cli(p, &["volume", "list"], 0);
     cli(p, &["volume", "mount", "deadbeef"], 1);

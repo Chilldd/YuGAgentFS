@@ -39,6 +39,9 @@ pub struct Volume {
     pub virtual_disk_id: Option<String>,
     pub volume_guid: String,
 }
+pub fn is_admin() -> bool {
+    native::admin().is_ok()
+}
 #[derive(Debug, Serialize)]
 pub struct Inventory {
     pub volumes: Vec<Volume>,
@@ -141,11 +144,39 @@ impl Record {
         }
         Ok((host, disk))
     }
+    fn check_readonly(&self) -> Result<(Chain, Option<Disk>)> {
+        let host = Chain::plain(&self.root)?;
+        if id(host.last())? != self.host_id
+            || image_info(&self.image())?.0 != self.image_id
+            || id(&entry(host.last())?)? != self.entry_id
+        {
+            return Err(unsafe_path("宿主、镜像或入口已被替换"));
+        }
+        match Disk::open(&self.image(), false).map_err(|e| e.stage("openImage")) {
+            Ok(disk) => {
+                if disk.identity()? != self.virtual_disk_id
+                    || image_info(&self.image())?.0 != self.image_id
+                {
+                    return Err(unsafe_path("虚拟磁盘 ID 不符"));
+                }
+                Ok((host, Some(disk)))
+            }
+            // 普通（非管理员）令牌无法打开已附加虚拟磁盘的底层 VHD 句柄；
+            // 此时依赖宿主 ID、镜像文件 ID、挂载入口 ID、卷 GUID 与能力核验保证日常只读/受管目录操作安全。
+            Err(e) if e.os_code == Some(5) && !is_admin() => Ok((host, None)),
+            Err(e) => Err(e),
+        }
+    }
     fn verify(&self, disk: &Disk) -> Result<Capabilities> {
+        self.verify_mounted(Some(disk))
+    }
+    fn verify_mounted(&self, disk: Option<&Disk>) -> Result<Capabilities> {
         if guid(&self.path())? != self.volume_guid {
             return Err(unsafe_path("挂载指向其他卷"));
         }
-        disk.extent(&self.volume_guid)?;
+        if let Some(d) = disk {
+            d.extent(&self.volume_guid)?;
+        }
         let caps = describe(&self.volume_guid)?;
         if !caps.can_clone() {
             return Err(Error::new(
@@ -157,10 +188,10 @@ impl Record {
         Ok(caps)
     }
     fn info(&self) -> Result<Volume> {
-        let (host, disk) = self.check(false)?;
+        let (host, disk) = self.check_readonly()?;
         let mounted = is_link(&entry(host.last())?)?;
         let caps = if mounted {
-            Some(self.verify(&disk)?)
+            Some(self.verify_mounted(disk.as_ref())?)
         } else {
             None
         };
@@ -377,8 +408,8 @@ pub(crate) fn verified_root(p: &Path, entry: &File) -> Result<File> {
     if id(entry)? != rec.entry_id || !is_link(entry)? {
         return Err(unsafe_path("挂载入口已替换或脱挂"));
     }
-    let (_host, disk) = rec.check(false)?;
-    rec.verify(&disk)?;
+    let (_host, disk) = rec.check_readonly()?;
+    rec.verify_mounted(disk.as_ref())?;
     let root = fs::OpenOptions::new()
         .read(true)
         .share_mode(3)

@@ -272,41 +272,21 @@ pub struct RecoverReport {
     pub warnings: Vec<String>,
 }
 
-pub(super) struct WorkspaceLock(windows::Win32::Foundation::HANDLE);
-
-impl Drop for WorkspaceLock {
-    fn drop(&mut self) {
-        use windows::Win32::{Foundation::CloseHandle, System::Threading::ReleaseMutex};
-        unsafe {
-            let _ = ReleaseMutex(self.0);
-            let _ = CloseHandle(self.0);
-        }
-    }
+pub(super) struct WorkspaceLock {
+    _file: File,
 }
 
 impl WorkspaceLock {
     pub(super) fn try_acquire(workspace_id: &str) -> Result<Option<Self>> {
-        use windows::{
-            Win32::{Foundation::*, System::Threading::*},
-            core::HSTRING,
-        };
-        let key = HSTRING::from(format!(r"Global\YuGFS-WS-{}", digest(workspace_id)));
-        let handle = unsafe { CreateMutexW(None, false, &key)? };
-        match unsafe { WaitForSingleObject(handle, 0) } {
-            WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(Some(Self(handle))),
-            WAIT_TIMEOUT => {
-                unsafe {
-                    let _ = CloseHandle(handle);
-                }
-                Ok(None)
-            }
-            _ => {
-                let err: Error = windows::core::Error::from_thread().into();
-                unsafe {
-                    let _ = CloseHandle(handle);
-                }
-                Err(err.stage("lock"))
-            }
+        let locks_dir = volume::registry()?.join("locks");
+        let _home = volume::ensure_dir(parent(&locks_dir)?)?;
+        let dir = volume::ensure_dir(&locks_dir)?;
+        let lock_name = format!(".ws-{}.lock", digest(workspace_id));
+        let file = open_lock_file(dir.last(), &lock_name, true).map_err(|e| e.stage("lock"))?;
+        if try_lock_file(&file, true).map_err(|e| e.stage("lock"))? {
+            Ok(Some(Self { _file: file }))
+        } else {
+            Ok(None)
         }
     }
 }

@@ -987,6 +987,7 @@ pub(super) fn create_baseline_with_layout(
                 warnings.push(format!("路径 {rel_path} 缺少受控锁文件或不受支持，已跳过"));
                 continue;
             }
+            let allow_hl = profiles::allow_cargo_internal_hardlinks(p, &rel);
             profiles::conflict(&rel_path, &repo.files)?;
             if let Some(existing) = transfers
                 .iter_mut()
@@ -997,6 +998,14 @@ pub(super) fn create_baseline_with_layout(
                         "PATH_CONFLICT",
                         "plan",
                         "同一缓存路径被多个任务指定了不同的排除规则",
+                    )
+                    .at(&rel_path));
+                }
+                if existing.allow_internal_hardlinks() != allow_hl {
+                    return Err(Error::new(
+                        "PATH_CONFLICT",
+                        "plan",
+                        "同一缓存路径被多个任务指定了冲突的硬链接策略",
                     )
                     .at(&rel_path));
                 }
@@ -1038,6 +1047,9 @@ pub(super) fn create_baseline_with_layout(
                     .internal_junctions(src.clone(), path.clone())
                     .defer_external_junctions();
             }
+            if allow_hl {
+                req = req.allow_internal_hardlinks();
+            }
             let filtered = req.filtered_detailed(filter, None)?;
             let (plan, signature) = (filtered.plan, filtered.signature);
             if plan.planned.logical_bytes == 0 {
@@ -1054,7 +1066,8 @@ pub(super) fn create_baseline_with_layout(
                 Transfer::new(vec![task.clone()], from, rel_path, plan, signature)
                     .with_pnpm_restore(p.kind == "pnpm")
                     .with_excludes(excludes.clone())
-                    .with_activities(activities.clone()),
+                    .with_activities(activities.clone())
+                    .with_internal_hardlinks(allow_hl),
             );
         }
         if !task_captured.is_empty() {
@@ -1203,6 +1216,9 @@ pub(super) fn create_baseline_with_layout(
                 req = req
                     .internal_junctions(src.clone(), bl.path.clone())
                     .defer_external_junctions();
+            }
+            if t.allow_internal_hardlinks() {
+                req = req.allow_internal_hardlinks();
             }
             let executed = req.filtered_detailed(filter, Some(t.signature()))?;
             let counts = executed.actual.clone().unwrap_or_default();
@@ -3563,5 +3579,116 @@ mod tests {
                 .join(format!("{}.json", read_locked.baseline_id))
                 .exists()
         );
+    }
+
+    #[test]
+    fn baseline_cargo_internal_hardlinks_and_tamper_rejection() {
+        let fx = Fixture::new();
+        // 在 Cargo target 内构造典型的成对硬链接产物，并在 npm node_modules 内构造树内硬链接作为对照。
+        fs::create_dir_all(fx.repo.join("target/release/deps")).unwrap();
+        let dep = fx.repo.join("target/release/deps/demo-123.exe");
+        let top = fx.repo.join("target/release/demo.exe");
+        fs::write(&dep, vec![0x33u8; 8192]).unwrap();
+        fs::hard_link(&dep, &top).unwrap();
+
+        fs::create_dir_all(fx.repo.join("node_modules/pkg")).unwrap();
+        let npm_a = fx.repo.join("node_modules/pkg/a.js");
+        let npm_b = fx.repo.join("node_modules/pkg/b.js");
+        fs::write(&npm_a, vec![0x44u8; 8192]).unwrap();
+        fs::hard_link(&npm_a, &npm_b).unwrap();
+
+        let engine = Engine::new();
+        let repo_obj = Repo::load(&Options {
+            repo: fx.repo.clone(),
+            ..Options::default()
+        })
+        .unwrap();
+
+        // 1) 非 Cargo（npm）即使树内硬链接闭环也必须继续拒绝。
+        let npm_err = create_baseline_with_layout(
+            &engine,
+            &repo_obj,
+            fx.init_info(),
+            &BaselineCreateOptions {
+                repo: fx.repo.clone(),
+                mode: Mode::CachedCopy,
+                tasks: vec![".:npm".into()],
+                source_stable: true,
+                ..BaselineCreateOptions::default()
+            },
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(npm_err.code, "UNSUPPORTED_FILE", "{npm_err:?}");
+
+        // 2) Cargo target 树内闭环硬链接成功捕获为独立单链接 Baseline。
+        let bl = create_baseline_with_layout(
+            &engine,
+            &repo_obj,
+            fx.init_info(),
+            &BaselineCreateOptions {
+                repo: fx.repo.clone(),
+                name: Some("cargo-hl".into()),
+                mode: Mode::CachedCopy,
+                tasks: vec![".:cargo".into()],
+                source_stable: true,
+                ..BaselineCreateOptions::default()
+            },
+            false,
+        )
+        .unwrap();
+        assert!(bl.ready);
+        assert!(bl.path.join("target/release/demo.exe").exists());
+        assert!(bl.path.join("target/release/deps/demo-123.exe").exists());
+
+        // 3) 正常从受管 Baseline 继承到工作空间通过。
+        let make_ws = |id_name: &str| Workspace {
+            workspace_id: id_name.into(),
+            name: id_name.into(),
+            path: fx
+                .root
+                .join("workspaces")
+                .join(&fx.project_key)
+                .join(id_name),
+            project: fx.project_key.clone(),
+            repo: fx.repo.clone(),
+            commit: repo_obj.oid.clone(),
+            branch: None,
+            management: fx.init_info(),
+            requested_mode: Mode::CachedCopy,
+            actual_mode: Mode::Standard,
+            baseline_id: None,
+            projects: vec![],
+            tasks: vec![],
+            transfers: vec![],
+            next_actions: vec![],
+            warnings: vec![],
+            directory_created: false,
+            workspace_created: false,
+            preparation_required: false,
+            source_ready: false,
+            cache_complete: false,
+        };
+        let opts = Options {
+            repo: fx.repo.clone(),
+            mode: Mode::CachedCopy,
+            tasks: vec![".:cargo".into()],
+            baseline: Some(bl.baseline_id.clone()),
+            ..Options::default()
+        };
+        let mut ws = make_ws("ws-hl-ok");
+        let src = profiles::plan(&engine, &repo_obj, &opts, &mut ws).unwrap();
+        assert!(src.is_some());
+        drop(src);
+
+        // 4) 若事后在受管 Baseline 内人为新增硬链接，严格单链接基线读取必须拒绝。
+        fs::hard_link(
+            bl.path.join("target/release/demo.exe"),
+            bl.path.join("target/release/tampered-link.exe"),
+        )
+        .unwrap();
+        let mut ws2 = make_ws("ws-hl-tamper");
+        let tamper_err = profiles::plan(&engine, &repo_obj, &opts, &mut ws2).unwrap_err();
+        assert_eq!(tamper_err.code, "UNSUPPORTED_FILE", "{tamper_err:?}");
     }
 }
