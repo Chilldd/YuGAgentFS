@@ -1,7 +1,7 @@
 # M1 存储引擎详细设计
 
 > [!NOTE]
-> 本文档为 Storage Engine 的核心设计规范（已完成落地）。在既有 M1 存储引擎基础上，后续迭代补充了**普通稀疏文件支持**、**受控 Cargo / NSH 目录树内闭环多硬链接 CoW 拆分**、**流式 SHA-256 树内容完整性校验与只读属性保护辅助**以及**编译期隔离的测试故障注入机制**（见第 7.1、7.2 节与第 8.1 节）。配套文档请结合 [总体系统架构](architecture.md)、[工作空间生命周期与安全删除](workspace-lifecycle.md)、[功能清单](../features.md) 阅读。
+> 本文档为 Storage Engine 的核心设计规范（已完成落地）。在既有 M1 存储引擎基础上，后续迭代补充了**普通稀疏文件支持**、**受控目录树内闭合多硬链接策略（`Reject` / `SplitInternal` / `PreserveInternal`）**、**进程内并发批量规划与执行（`plan_batch` / `execute_batch_restoring`，含干跑最近已有祖先卷探测与按需保护只读清理）**、**流式 SHA-256 树内容完整性校验（含前缀对齐暂存树校验 `hash_tree_at_prefix`）**以及**编译期隔离的测试故障注入机制**。配套文档请结合 [总体系统架构](architecture.md)、[工作空间生命周期与安全删除](workspace-lifecycle.md)、[功能清单](../features.md) 阅读。
 
 M1 开发基线 v0.14 · 2026-12-24 · [总体系统架构](architecture.md) · [工作卷管理](volume-manager.md) · [M1 交接清单（归档）](../archive/milestones/m1-handoff.md) · [M0 基线（归档）](../archive/milestones/m0-design-and-validation-baseline.md)
 

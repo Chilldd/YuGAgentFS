@@ -38,7 +38,7 @@
 | **M2** | 原生 Git Worktree、`init`、Project Profiles 自动识别与受控缓存继承 | 已完成 | [m2-workspace.md](work-logs/m2-workspace.md) |
 | **M3** | 工作空间生命周期与异常恢复、不可变 Baseline、完整 `.yug-workspace.toml`、稀疏文件、pnpm 联接恢复、Cargo 树内硬链接 CoW 拆分、跨权限锁、`doctor` 诊断、开机自动挂载与外部 Worktree `baseline apply` | 已完成 | [m3-baseline-and-hardening.md](work-logs/m3-baseline-and-hardening.md) |
 | **M4** | 安全加固与工程质量完善（安全删除与 Lease、受限 Git 清理、Volume Operation Journal 与恢复、双侧容量预检、Baseline 内容完整性、核心模块拆分、统一故障注入、正式 JSON Schema v1 与 Windows CI） | 已完成 | [m4-security-hardening.md](work-logs/m4-security-hardening.md) |
-| **通用 COW 重构** | 技术栈无关通用 Storage/Workspace Engine、默认 Lightweight 切换、Snapshot Engine 与共享 `immutable/`、统一 Statistics（轻量 + `FSCTL_GET_RETRIEVAL_POINTERS` 深度物理簇探针）、`volume compact-preflight`、旧 Profiles/BuildFacts 精简与全量真机验收 | 已完成 | [architecture-decision.md](experiments/architecture-decision.md) · [migration.md](guides/migration.md) |
+| **通用 COW 重构与稳定性加固** | 技术栈无关通用 Storage/Workspace Engine、默认 Lightweight 切换、Snapshot Engine 与共享 `immutable/`、统一 Statistics（含跨卷分簇换算）、`volume compact-preflight`、外部 Apply 冲突保护、统一递归过滤、来源协作 Lease 与递归指纹、故障注入与真机验收 | 已完成（原生 .NET 7/8 SDK 待对应环境补测） | [architecture-decision.md](experiments/architecture-decision.md) · [statistics-and-performance.md](design/statistics-and-performance.md) · [migration.md](guides/migration.md) |
 | **M5** | **Standard 模式与 ReFS 解耦（NTFS 支持）**：让纯 Git Worktree 的 `standard` 模式可在普通 NTFS 等常规卷运行，仅 `lightweight` 块克隆路径强依赖 ReFS | **设计已完成，待排期实现** | [storage-capability-decoupling.md](design/storage-capability-decoupling.md) |
 
 ---

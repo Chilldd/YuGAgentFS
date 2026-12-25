@@ -12,7 +12,7 @@
 
 | 维度 | 枚举与取值（JSON `kebab-case`） | 来源与含义 |
 |---|---|---|
-| **持久化记录状态**（`RecordState`） | `creating`、`ready`、`failed`、`cancelled`、`removing` | 原子写入 `<管理根>/records/<workspaceId>.json`；先落盘记录，再执行 `git worktree add` 与缓存发布 |
+| **持久化记录状态**（`RecordState`） | `creating`、`ready`、`failed`、`cancelled`、`removing` | 原子写入 `<管理根>/records/<workspaceId>.json`；统一经 `begin_workspace` 先落盘操作意图记录，再逐级创建目标父目录/目标目录并记录 `Id`，随后执行 `git worktree add` 或目录派生；外部 Apply 在写入前同样落盘 `apply-intents/<opId>.json` 并在校验完成后清理 |
 | **综合健康状态**（`WorkspaceStatus`） | `ready`、`in-progress`、`incomplete`、`missing`、`unregistered`、`identity-mismatch` | 只读巡检（`inspect_record`）综合实时锁、目录对象身份（`Id`）、`RecordState` 与 `git worktree list` 计算得出；仅 `incomplete` 与 `missing` 标记 `recoverable = true` |
 | **实时使用状态**（`UsageState`） | `creating`、`removing`、`building`、`leased`、`idle`、`unknown` | 向调用方与删除预检暴露当前工作空间是否正被占用或存在未知风险 |
 
@@ -49,7 +49,7 @@
 2. **受管路径合法性校验（`validate_removable_path`）**：拒绝叶目录名为 `yugfs.volume` 或 `.git`、与主仓 `main_repo` 存在重叠、或位于管理根内但父目录不是 `<管理根>/workspaces/<project>` 的路径。
 3. **跨工作空间嵌套/重叠防护（`check_nested_workspaces`）**：核对全部已登记记录，若目标与另一已登记工作空间存在路径重叠、目录 `Id` 冲突或目录祖先链嵌套，立即返回 `PATH_UNSAFE` 阻断。
 4. **跨进程操作互斥锁（`WorkspaceLock`）**：若目标工作空间正被另一进程创建或清理，返回 `WORKSPACE_IN_USE` 阻断。
-5. **当前工作目录保护**：若当前进程的 `current_dir` 位于目标工作空间内，返回 `FILE_IN_USE` 阻断。
+5. **当前工作目录保护**：若当前进程的 `current_dir` 位于目标工作空间内（`inside_directory`，不误拦截目标的父目录），返回 `FILE_IN_USE` 阻断。
 6. **句柄锚定防逃逸清理**：清理目录内容时始终通过 `clear_dir_verified` / `remove_tree_verified` 基于已打开父句柄逐层操作，绝不跟随树内重解析点/Junction 删除边界外目标。
 7. **被占用分支保护**：传 `--delete-branch` 时，若目标分支正被其他工作树检出，返回 `BRANCH_IN_USE` 阻断。
 

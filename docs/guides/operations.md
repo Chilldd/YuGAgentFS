@@ -12,7 +12,7 @@
 | `volume mount` | **管理员** | Windows 重启后恢复已登记受管卷的目录挂载 |
 | `volume automount enable/disable` | **管理员** | 开启或关闭受管卷的 Windows 任务计划程序开机自动挂载 |
 | `volume recover` | 普通用户可做有限只读预览；**完整核验与补登记需管理员** | 读取底层 VHD 句柄校验 `VirtualDiskId` 与磁盘区段需管理员权限 |
-| `doctor`、`volume list/info`、`volume automount status`、`clone`、`init`、`workspace *`、`baseline *` | **普通用户即可** | 卷挂载完成后，所有日常操作与状态查询无需管理员权限；跨进程协调锁已支持跨权限协同 |
+| `doctor`、`volume list/info`、`volume automount status`、`volume compact-preflight`、`clone`、`init`、`workspace *`、`snapshot *`、`stats`、`baseline *` | **普通用户即可** | 卷挂载完成后，所有日常操作与状态查询无需管理员权限；跨进程协调锁已支持跨权限协同 |
 
 > [!TIP]
 > 建议仅在首次建卷、重启重挂或执行受管卷恢复核验时打开管理员终端，日常开发与 Coding Agent 运行一律使用普通用户权限终端。
