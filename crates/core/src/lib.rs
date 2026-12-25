@@ -1,10 +1,28 @@
 //! Windows 本地存储。调用方应保证源稳定，且只在可信目录使用。
+#[cfg(any(test, feature = "fault-injection"))]
+pub mod fault;
 pub mod storage;
 pub mod volume;
 pub mod workspace;
 use serde::Serialize;
 use std::{io, path::Path};
 pub use storage::*;
+
+/// 内部便捷故障注入点：仅在测试或显式启用 `fault-injection` feature 时激活，
+/// 普通 Release 构建下编译为零成本空操作，无法通过环境变量或任意运行路径触发。
+#[cfg(any(test, feature = "fault-injection"))]
+#[allow(dead_code)]
+#[inline]
+pub(crate) fn maybe_fail(point: impl Into<fault::FaultPoint>, path: Option<&Path>) -> Result<()> {
+    fault::maybe_fail(point, path)
+}
+
+#[cfg(not(any(test, feature = "fault-injection")))]
+#[allow(dead_code)]
+#[inline(always)]
+pub(crate) fn maybe_fail(_point: &str, _path: Option<&Path>) -> Result<()> {
+    Ok(())
+}
 
 pub fn operation_id() -> String {
     format!(

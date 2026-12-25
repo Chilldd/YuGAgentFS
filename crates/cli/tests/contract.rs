@@ -1,5 +1,297 @@
-use serde_json::Value;
-use std::{fs, path::Path, process::Command};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::OnceLock,
+};
+use yugfs_core::{
+    Capabilities, Cleanup, CloneMode, Counts, Error, Plan, Probe, Report,
+    volume::{
+        AutoMount, CapacityIssue, CapacityReport, CapacityRisk, Volume, VolumeRecoverItem,
+        VolumeRecoverReport, VolumeRecoveryKind, VolumeStage,
+    },
+    workspace::{
+        Action, Baseline, BaselineApplyReport, BaselineEntry, BaselineInfo, BaselineIntegrityEntry,
+        BaselineIntegrityReport, BaselineList, BaselinePruneItem, BaselinePruneReport,
+        BaselineRecoverItem, BaselineRecoverReport, BaselineRemoveResult, BaselineStatus,
+        BuildFacts, CacheRootSemantics, FactProvenance, HeadPreservation, Initialization,
+        LeaseInfo, LeaseList, LeaseReleaseResult, Mode, Project, PrunableWorktree, PruneGitReport,
+        RecordError, RecordState, RecoverItem, RecoverReport, RemoveResult, Transfer, UsageState,
+        Workspace, WorkspaceInfo, WorkspaceList, WorkspaceStatus,
+    },
+};
+
+// ---------------------------------------------------------------------------
+// 纯 Rust JSON Schema Draft 2020-12 校验器（零新增第三方依赖，严格遵守 --locked）
+// ---------------------------------------------------------------------------
+
+fn cli_schema() -> &'static Value {
+    static SCHEMA: OnceLock<Value> = OnceLock::new();
+    SCHEMA.get_or_init(|| {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/yugfs-cli-v1.schema.json");
+        let raw = fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("无法读取正式 CLI Schema ({}): {e}", path.display()));
+        serde_json::from_str(&raw).expect("schemas/yugfs-cli-v1.schema.json 必须是合法 JSON")
+    })
+}
+
+fn resolve_ref<'a>(root: &'a Value, reference: &str) -> Result<&'a Value, String> {
+    let pointer = reference
+        .strip_prefix('#')
+        .ok_or_else(|| format!("仅支持本地 $ref，收到 {reference}"))?;
+    if pointer.is_empty() {
+        return Ok(root);
+    }
+    root.pointer(pointer)
+        .ok_or_else(|| format!("无法解析 $ref: {reference}"))
+}
+
+fn value_matches_type(val: &Value, expected: &str) -> bool {
+    match expected {
+        "null" => val.is_null(),
+        "boolean" => val.is_boolean(),
+        "integer" => match val.as_number() {
+            Some(n) => n.is_i64() || n.is_u64(),
+            None => false,
+        },
+        "number" => val.is_number(),
+        "string" => val.is_string(),
+        "array" => val.is_array(),
+        "object" => val.is_object(),
+        _ => false,
+    }
+}
+
+fn validate_against(root: &Value, schema: &Value, instance: &Value, path: &str) -> Vec<String> {
+    if let Some(b) = schema.as_bool() {
+        return if b {
+            Vec::new()
+        } else {
+            vec![format!("{path}: 被 false schema 拒绝")]
+        };
+    }
+    let Some(obj) = schema.as_object() else {
+        return vec![format!("{path}: schema 节点不是对象或布尔值")];
+    };
+
+    let mut errors = Vec::new();
+
+    if let Some(ref_str) = obj.get("$ref").and_then(Value::as_str) {
+        match resolve_ref(root, ref_str) {
+            Ok(target) => errors.extend(validate_against(root, target, instance, path)),
+            Err(e) => errors.push(format!("{path}: {e}")),
+        }
+    }
+
+    if let Some(expected_const) = obj.get("const")
+        && instance != expected_const
+    {
+        errors.push(format!(
+            "{path}: 期望常量 {expected_const}，实际为 {instance}"
+        ));
+    }
+
+    if let Some(enum_vals) = obj.get("enum").and_then(Value::as_array)
+        && !enum_vals.iter().any(|v| v == instance)
+    {
+        errors.push(format!(
+            "{path}: 值 {instance} 不在枚举集合 {:?} 中",
+            enum_vals
+        ));
+    }
+
+    if let Some(type_val) = obj.get("type") {
+        let matched = match type_val {
+            Value::String(t) => value_matches_type(instance, t),
+            Value::Array(arr) => arr
+                .iter()
+                .filter_map(Value::as_str)
+                .any(|t| value_matches_type(instance, t)),
+            _ => false,
+        };
+        if !matched {
+            errors.push(format!("{path}: 期望类型 {type_val}，实际值 {instance}"));
+            return errors;
+        }
+    }
+
+    if let Some(s) = instance.as_str()
+        && let Some(min_len) = obj.get("minLength").and_then(Value::as_u64)
+        && (s.chars().count() as u64) < min_len
+    {
+        errors.push(format!("{path}: 字符串长度小于 minLength={min_len}"));
+    }
+
+    if let Some(num) = instance.as_f64() {
+        if let Some(min) = obj.get("minimum").and_then(Value::as_f64)
+            && num < min
+        {
+            errors.push(format!("{path}: 数值 {num} 小于 minimum={min}"));
+        }
+        if let Some(max) = obj.get("maximum").and_then(Value::as_f64)
+            && num > max
+        {
+            errors.push(format!("{path}: 数值 {num} 大于 maximum={max}"));
+        }
+    }
+
+    if let Some(arr) = instance.as_array() {
+        if let Some(min_items) = obj.get("minItems").and_then(Value::as_u64)
+            && (arr.len() as u64) < min_items
+        {
+            errors.push(format!(
+                "{path}: 数组长度 {} 小于 minItems={min_items}",
+                arr.len()
+            ));
+        }
+        if let Some(max_items) = obj.get("maxItems").and_then(Value::as_u64)
+            && (arr.len() as u64) > max_items
+        {
+            errors.push(format!(
+                "{path}: 数组长度 {} 大于 maxItems={max_items}",
+                arr.len()
+            ));
+        }
+        let mut prefix_len = 0usize;
+        if let Some(prefix) = obj.get("prefixItems").and_then(Value::as_array) {
+            prefix_len = prefix.len();
+            for (idx, (sub_schema, item)) in prefix.iter().zip(arr.iter()).enumerate() {
+                errors.extend(validate_against(
+                    root,
+                    sub_schema,
+                    item,
+                    &format!("{path}[{idx}]"),
+                ));
+            }
+        }
+        if let Some(items_schema) = obj.get("items") {
+            for (idx, item) in arr.iter().enumerate().skip(prefix_len) {
+                errors.extend(validate_against(
+                    root,
+                    items_schema,
+                    item,
+                    &format!("{path}[{idx}]"),
+                ));
+            }
+        }
+    }
+
+    if let Some(map) = instance.as_object() {
+        if let Some(required) = obj.get("required").and_then(Value::as_array) {
+            for req in required.iter().filter_map(Value::as_str) {
+                if !map.contains_key(req) {
+                    errors.push(format!("{path}: 缺少必填字段 `{req}`"));
+                }
+            }
+        }
+        let props = obj.get("properties").and_then(Value::as_object);
+        if let Some(props) = props {
+            for (k, sub_schema) in props {
+                if let Some(val) = map.get(k) {
+                    errors.extend(validate_against(
+                        root,
+                        sub_schema,
+                        val,
+                        &format!("{path}.{k}"),
+                    ));
+                }
+            }
+        }
+        if let Some(addl) = obj.get("additionalProperties") {
+            for (k, val) in map {
+                let declared = props.is_some_and(|p| p.contains_key(k));
+                if !declared {
+                    match addl {
+                        Value::Bool(false) => {
+                            errors.push(format!("{path}: 存在未声明的额外字段 `{k}`"));
+                        }
+                        Value::Bool(true) => {}
+                        sub_schema => {
+                            errors.extend(validate_against(
+                                root,
+                                sub_schema,
+                                val,
+                                &format!("{path}.{k}"),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(all_of) = obj.get("allOf").and_then(Value::as_array) {
+        for sub in all_of {
+            errors.extend(validate_against(root, sub, instance, path));
+        }
+    }
+
+    if let Some(any_of) = obj.get("anyOf").and_then(Value::as_array) {
+        let mut branch_errs = Vec::new();
+        let mut ok = false;
+        for sub in any_of {
+            let e = validate_against(root, sub, instance, path);
+            if e.is_empty() {
+                ok = true;
+                break;
+            }
+            branch_errs.push(e.join("; "));
+        }
+        if !ok {
+            errors.push(format!(
+                "{path}: 未满足 anyOf 任一分支（{}）",
+                branch_errs.join(" | ")
+            ));
+        }
+    }
+
+    if let Some(one_of) = obj.get("oneOf").and_then(Value::as_array) {
+        let mut matched = 0usize;
+        let mut branch_errs = Vec::new();
+        for sub in one_of {
+            let e = validate_against(root, sub, instance, path);
+            if e.is_empty() {
+                matched += 1;
+            } else {
+                branch_errs.push(e.join("; "));
+            }
+        }
+        if matched != 1 {
+            errors.push(format!(
+                "{path}: 期望恰好满足 oneOf 1 个分支，实际命中 {matched} 个（{}）",
+                branch_errs.join(" | ")
+            ));
+        }
+    }
+
+    if let Some(if_schema) = obj.get("if") {
+        let cond_ok = validate_against(root, if_schema, instance, path).is_empty();
+        if cond_ok {
+            if let Some(then_schema) = obj.get("then") {
+                errors.extend(validate_against(root, then_schema, instance, path));
+            }
+        } else if let Some(else_schema) = obj.get("else") {
+            errors.extend(validate_against(root, else_schema, instance, path));
+        }
+    }
+
+    errors
+}
+
+fn assert_matches_schema(doc: &Value, context: &str) {
+    let schema = cli_schema();
+    let errs = validate_against(schema, schema, doc, "$");
+    assert!(
+        errs.is_empty(),
+        "JSON Schema 校验失败 [{context}]:\n{}\n实际 JSON:\n{}",
+        errs.join("\n"),
+        serde_json::to_string_pretty(doc).unwrap()
+    );
+}
+
 fn cli(root: &Path, args: &[&str], code: i32) -> Value {
     let output = Command::new(env!("CARGO_BIN_EXE_yugfs"))
         .current_dir(root)
@@ -8,23 +300,99 @@ fn cli(root: &Path, args: &[&str], code: i32) -> Value {
         .arg("--json")
         .output()
         .unwrap();
-    let v: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let v: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|e| {
+        panic!(
+            "CLI 未输出合法 JSON (args={args:?}, status={:?}): {e}\nstdout={}\nstderr={}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    });
     assert_eq!(output.status.code(), Some(code), "{v}");
     assert_eq!(v["schemaVersion"], 1);
     assert!(!v["operationId"].as_str().unwrap().is_empty());
     assert_eq!(v["success"], code == 0);
+    assert_eq!(
+        v["status"],
+        if code == 0 {
+            "completed"
+        } else if code == 130 {
+            "cancelled"
+        } else {
+            "failed"
+        }
+    );
     assert_eq!(v["error"].is_null(), code == 0);
     assert!(v["warnings"].is_array());
     if code != 0 {
-        assert!(v["error"]["stage"].is_string() && v["error"]["code"].is_string())
+        assert!(v["error"]["stage"].is_string() && v["error"]["code"].is_string());
     }
+    assert_matches_schema(&v, &format!("cli {:?} (exit {code})", args));
     v
 }
+
+#[test]
+fn schema_document_declares_all_commands_and_exit_codes() {
+    let schema = cli_schema();
+    assert_eq!(
+        schema["$schema"],
+        "https://json-schema.org/draft/2020-12/schema"
+    );
+    let expected_cmds = [
+        "init",
+        "doctor",
+        "clone",
+        "workspace create",
+        "workspace list",
+        "workspace info",
+        "workspace remove",
+        "workspace recover",
+        "workspace prune-git",
+        "workspace lease",
+        "baseline create",
+        "baseline list",
+        "baseline info",
+        "baseline remove",
+        "baseline prune",
+        "baseline recover",
+        "baseline apply",
+        "volume list",
+        "volume info",
+        "volume mount",
+        "volume create",
+        "volume recover",
+        "volume automount",
+    ];
+    let enum_list: Vec<&str> = schema["$defs"]["CommandName"]["enum"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(enum_list, expected_cmds);
+
+    for exit_code in ["0", "1", "2", "3", "4", "5", "130"] {
+        assert!(
+            schema["x-exit-codes"][exit_code].is_object(),
+            "缺少退出码 {exit_code} 文档定义"
+        );
+    }
+}
+
 #[test]
 fn six_commands() {
     let t = tempfile::tempdir().unwrap();
     let p = t.path();
     fs::write(p.join("source"), "abc").unwrap();
+
+    // 空命令与未知命令错误契约
+    let empty_cmd = cli(p, &[], 2);
+    assert_eq!(empty_cmd["command"], "");
+    assert_eq!(empty_cmd["error"]["code"], "INVALID_ARGUMENT");
+    let unknown_cmd = cli(p, &["nonexistent"], 2);
+    assert_eq!(unknown_cmd["command"], "nonexistent");
+    assert_eq!(unknown_cmd["error"]["code"], "INVALID_ARGUMENT");
+
     let doc = cli(p, &["doctor"], 0);
     assert!(doc["data"]["isAdmin"].is_boolean(), "{doc}");
     assert!(doc["data"]["git"]["available"].is_boolean(), "{doc}");
@@ -47,6 +415,27 @@ fn six_commands() {
         2,
     );
     assert!(!p.join("host").exists());
+
+    // volume recover（空目录、损坏记录与损坏日志均应满足 Schema 并安全报告）
+    let rec_home = p.join("recover-home");
+    fs::create_dir_all(rec_home.join("journals")).unwrap();
+    fs::write(rec_home.join("deadbeef.json"), "{broken json").unwrap();
+    fs::write(rec_home.join("journals").join("op-broken.json"), "bad").unwrap();
+    let rec_home_str = rec_home.to_string_lossy().to_string();
+    let vol_rec_dry = cli(
+        p,
+        &["volume", "recover", "--dry-run", "--home", &rec_home_str],
+        0,
+    );
+    assert_eq!(vol_rec_dry["command"], "volume recover");
+    assert_eq!(vol_rec_dry["data"]["dryRun"], true);
+    assert!(vol_rec_dry["data"]["manualRequired"].as_u64().unwrap() >= 2);
+    let vol_rec_live = cli(p, &["volume", "recover", "--home", &rec_home_str], 0);
+    assert_eq!(vol_rec_live["data"]["dryRun"], false);
+    assert!(vol_rec_live["data"]["manualRequired"].as_u64().unwrap() >= 2);
+    cli(p, &["volume", "recover", "--bad"], 2);
+    cli(p, &["volume", "recover", "../escape"], 5);
+
     let am_status = cli(p, &["volume", "automount", "status", "deadbeef"], 0);
     assert_eq!(am_status["command"], "volume automount");
     assert_eq!(am_status["data"]["enabled"], false);
@@ -57,20 +446,32 @@ fn six_commands() {
     cli(p, &["volume", "automount", "status", "../escape"], 5);
     cli(p, &["volume", "automount", "bad", "deadbeef"], 2);
     cli(p, &["volume", "automount", "enable"], 2);
+
     cli(p, &["clone", "source", "out", "--threads", "0"], 2);
-    cli(p, &["clone", "source", "out"], 4);
+    let clone_fail = cli(p, &["clone", "source", "out"], 4);
+    assert_eq!(clone_fail["data"]["requestedMode"], "clone");
+    assert!(clone_fail["data"]["actualMode"].is_null());
     cli(p, &["clone", "source", "SOURCE"], 5);
     cli(p, &["clone", "missing", "dst"], 1);
     let args = ["clone", "source", "dst", "--mode", "auto"];
     let plan = cli(p, &[&args[..], &["--dry-run"]].concat(), 0);
+    assert_eq!(plan["data"]["requestedMode"], "auto");
+    assert_eq!(plan["data"]["actualMode"], "copy");
     assert!(!p.join("dst").exists());
     let result = cli(p, &args, 0);
+    assert_eq!(result["data"]["requestedMode"], "auto");
+    assert_eq!(result["data"]["actualMode"], "copy");
     assert_eq!(result["data"]["actual"], plan["data"]["planned"]);
     assert_eq!(result["data"]["published"], true);
     assert_eq!(plan["data"]["published"], false);
     assert_eq!(result["warnings"].as_array().unwrap().len(), 1);
     cli(p, &args, 3);
-    assert_eq!(fs::read(p.join("dst")).unwrap(), b"abc")
+    assert_eq!(fs::read(p.join("dst")).unwrap(), b"abc");
+
+    // 显式 --mode copy
+    let copy_res = cli(p, &["clone", "source", "dst-copy", "--mode", "copy"], 0);
+    assert_eq!(copy_res["data"]["requestedMode"], "copy");
+    assert_eq!(copy_res["data"]["actualMode"], "copy");
 }
 
 #[test]
@@ -105,6 +506,15 @@ fn workspace_and_baseline_cli_contracts() {
         (&["workspace", "info"], "workspace info"),
         (&["workspace", "remove"], "workspace remove"),
         (&["workspace", "recover", "--bad"], "workspace recover"),
+        (&["workspace", "prune-git"], "workspace prune-git"),
+        (
+            &["workspace", "prune-git", "--unknown"],
+            "workspace prune-git",
+        ),
+        (&["workspace", "lease", "bad"], "workspace lease"),
+        (&["workspace", "lease", "acquire"], "workspace lease"),
+        (&["workspace", "lease", "release"], "workspace lease"),
+        (&["workspace", "lease", "list"], "workspace lease"),
         (&["baseline", "create", "--mode", "bad"], "baseline create"),
         (&["baseline", "list", "--bad"], "baseline list"),
         (&["baseline", "info"], "baseline info"),
@@ -125,7 +535,18 @@ fn workspace_and_baseline_cli_contracts() {
         assert_eq!(v["error"]["code"], "INVALID_ARGUMENT", "{v}");
     }
 
-    // NTFS 常规目录上的工作空间与基线命令均应返回结构化 JSON 契约（非 ReFS 拒绝退出码 4，或只读/目标缺失按契约返回）
+    // workspace prune-git 在普通 NTFS Git 仓库即可真机执行（Dry-Run 与 --yes）
+    let prune_dry = cli(&repo, &["workspace", "prune-git", "--dry-run"], 0);
+    assert_eq!(prune_dry["command"], "workspace prune-git");
+    assert_eq!(prune_dry["data"]["dryRun"], true);
+    assert_eq!(prune_dry["data"]["pruned"], false);
+
+    let prune_yes = cli(&repo, &["workspace", "prune-git", "--yes"], 0);
+    assert_eq!(prune_yes["command"], "workspace prune-git");
+    assert_eq!(prune_yes["data"]["dryRun"], false);
+    assert_eq!(prune_yes["data"]["pruned"], true);
+
+    // NTFS 常规目录上的工作空间与基线命令均应返回结构化 JSON 契约（非 ReFS 拒绝退出码 4）
     let init_err = cli(&repo, &["init", "--dry-run"], 4);
     assert_eq!(init_err["command"], "init");
     assert_eq!(init_err["error"]["code"], "CLONE_UNSUPPORTED");
@@ -153,6 +574,35 @@ fn workspace_and_baseline_cli_contracts() {
     let ws_recover = cli(&repo, &["workspace", "recover", "--dry-run"], 4);
     assert_eq!(ws_recover["command"], "workspace recover");
     assert_eq!(ws_recover["error"]["code"], "CLONE_UNSUPPORTED");
+
+    let ws_lease_list = cli(&repo, &["workspace", "lease", "list", "missing-id"], 4);
+    assert_eq!(ws_lease_list["command"], "workspace lease");
+    assert_eq!(ws_lease_list["error"]["code"], "CLONE_UNSUPPORTED");
+
+    let ws_lease_acq = cli(
+        &repo,
+        &[
+            "workspace",
+            "lease",
+            "acquire",
+            "missing-id",
+            "--holder",
+            "ci",
+            "--purpose",
+            "test",
+        ],
+        4,
+    );
+    assert_eq!(ws_lease_acq["command"], "workspace lease");
+    assert_eq!(ws_lease_acq["error"]["code"], "CLONE_UNSUPPORTED");
+
+    let ws_lease_rel = cli(
+        &repo,
+        &["workspace", "lease", "release", "missing-id", "lease-1"],
+        4,
+    );
+    assert_eq!(ws_lease_rel["command"], "workspace lease");
+    assert_eq!(ws_lease_rel["error"]["code"], "CLONE_UNSUPPORTED");
 
     let bl_create = cli(
         &repo,
@@ -193,4 +643,877 @@ fn workspace_and_baseline_cli_contracts() {
     let bl_apply_main = cli(&repo, &["baseline", "apply", "--dry-run"], 5);
     assert_eq!(bl_apply_main["command"], "baseline apply");
     assert_eq!(bl_apply_main["error"]["code"], "PATH_UNSAFE");
+}
+
+// ---------------------------------------------------------------------------
+// 全量核心结构体契约对齐测试：直接序列化真实 yugfs_core 类型并对照正式 JSON Schema 校验
+// 覆盖 ReFS 专有成功载荷、部分成功载荷、取消（exit=130）与 Recovery 场景，杜绝代码与 Schema 漂移
+// ---------------------------------------------------------------------------
+
+fn envelope_ok(command: &str, data: Value) -> Value {
+    let warnings = data
+        .get("warnings")
+        .or_else(|| data.get("workspace").and_then(|w| w.get("warnings")))
+        .or_else(|| data.get("baseline").and_then(|b| b.get("warnings")))
+        .cloned()
+        .unwrap_or_else(|| json!([]));
+    let op_id = data
+        .get("operationId")
+        .and_then(Value::as_str)
+        .unwrap_or("op-contract-1")
+        .to_string();
+    json!({
+        "schemaVersion": 1,
+        "operationId": op_id,
+        "command": command,
+        "success": true,
+        "status": "completed",
+        "data": data,
+        "error": Value::Null,
+        "warnings": warnings,
+    })
+}
+
+fn envelope_err(command: &str, err: &Error, data: Value) -> Value {
+    let status = if err.exit_code() == 130 {
+        "cancelled"
+    } else {
+        "failed"
+    };
+    let warnings = data
+        .get("warnings")
+        .or_else(|| data.get("workspace").and_then(|w| w.get("warnings")))
+        .or_else(|| data.get("baseline").and_then(|b| b.get("warnings")))
+        .cloned()
+        .unwrap_or_else(|| json!([]));
+    json!({
+        "schemaVersion": 1,
+        "operationId": "op-contract-err",
+        "command": command,
+        "success": false,
+        "status": status,
+        "data": data,
+        "error": err,
+        "warnings": warnings,
+    })
+}
+
+fn sample_caps() -> Capabilities {
+    Capabilities {
+        volume: r"\\?\Volume{11111111-2222-3333-4444-555555555555}\".into(),
+        file_system: "ReFS".into(),
+        cluster_bytes: 4096,
+        block_refcounting: true,
+        free_bytes: Some(80 << 30),
+    }
+}
+
+fn sample_plan() -> Plan {
+    Plan {
+        probe: Probe {
+            source: sample_caps(),
+            destination: sample_caps(),
+            same_volume: true,
+            source_type: "directory",
+            clone_verified: Some(true),
+            clone_unavailable: None,
+        },
+        requested_mode: CloneMode::Auto,
+        actual_mode: Some(CloneMode::Clone),
+        backend: "refs",
+        published: true,
+        scan_complete: true,
+        discovered: 10,
+        directories: 2,
+        planned: Counts {
+            cloned: 10,
+            logical_bytes: 40960,
+            cloned_bytes: 40960,
+            ..Default::default()
+        },
+        blockers: vec![],
+        warnings: vec![],
+        scan_ms: 4,
+        plan_bytes: 2048,
+    }
+}
+
+fn sample_init() -> Initialization {
+    Initialization {
+        volume: sample_caps().volume,
+        root: PathBuf::from(r"R:\.yug"),
+        needs_init: false,
+        initialized: true,
+    }
+}
+
+fn sample_lease() -> LeaseInfo {
+    LeaseInfo {
+        lease_id: "lease-1".into(),
+        workspace_id: "ws-1".into(),
+        holder: "agent-worker".into(),
+        purpose: "build".into(),
+        pid: 4242,
+        acquired_at_ms: 1_700_000_000_000,
+        active: true,
+        lock_backed: true,
+    }
+}
+
+fn sample_workspace_info() -> WorkspaceInfo {
+    WorkspaceInfo {
+        workspace_id: "ws-1".into(),
+        name: "feat-demo".into(),
+        path: PathBuf::from(r"R:\.yug\workspaces\demo\feat-demo"),
+        project: Some("demo-1234".into()),
+        repo: PathBuf::from(r"R:\projects\demo"),
+        main_repo: Some(PathBuf::from(r"R:\projects\demo")),
+        commit: "0123456789abcdef0123456789abcdef01234567".into(),
+        branch: Some("feat/demo".into()),
+        branch_created: true,
+        requested_mode: Some(Mode::Lightweight),
+        actual_mode: Some(Mode::Lightweight),
+        baseline_id: Some("bl-1".into()),
+        record_state: Some(RecordState::Ready),
+        status: WorkspaceStatus::Ready,
+        usage_state: UsageState::Idle,
+        active: false,
+        active_leases: vec![sample_lease()],
+        active_build_detected: Some(false),
+        directory_exists: true,
+        identity_matched: true,
+        git_registered: true,
+        git_locked: false,
+        git_prunable: false,
+        dirty: Some(false),
+        tracked_modified_count: 0,
+        untracked_count: 0,
+        unknown_ignored_count: 0,
+        unknown_ignored_sample: vec![],
+        managed_cache_paths: vec!["target".into()],
+        detached_head: false,
+        detached_commit_saved: None,
+        head_preservation: HeadPreservation::OnBranch,
+        actual_head: Some("0123456789abcdef0123456789abcdef01234567".into()),
+        actual_branch: Some("feat/demo".into()),
+        directory_created: true,
+        workspace_created: true,
+        source_ready: true,
+        cache_complete: true,
+        recoverable: false,
+        created_at_ms: Some(1_700_000_000_000),
+        updated_at_ms: Some(1_700_000_001_000),
+        last_error: Some(RecordError {
+            code: "IO_ERROR".into(),
+            stage: "transfer".into(),
+            message: "历史重试已恢复".into(),
+        }),
+        warnings: vec![],
+    }
+}
+
+fn sample_build_facts() -> BuildFacts {
+    let mut lock_files = BTreeMap::new();
+    lock_files.insert("Cargo.lock".into(), "deadbeef".into());
+    let mut cache_semantics = BTreeMap::new();
+    cache_semantics.insert("target".into(), CacheRootSemantics::BuildArtifacts);
+    BuildFacts {
+        os: "windows".into(),
+        arch: "x86_64".into(),
+        source_commit: Some("0123456789abcdef".into()),
+        stack: Some("cargo".into()),
+        tool: Some("cargo".into()),
+        tool_version: Some("1.86.0".into()),
+        tool_version_source: FactProvenance::Declared,
+        toolchain_fingerprint: Some("fp-1".into()),
+        lock_files,
+        dependency_fingerprint: Some("dep-1".into()),
+        config_digest: Some("cfg-1".into()),
+        workspace_config_digest: Some("ws-cfg-1".into()),
+        workspace_config_files: BTreeMap::new(),
+        build_configuration: Some("debug".into()),
+        build_target: Some("x86_64-pc-windows-msvc".into()),
+        cache_profile: Some("rust".into()),
+        cache_semantics,
+        key_env_vars: BTreeMap::new(),
+        env_fingerprint: None,
+        command: vec!["cargo".into(), "check".into()],
+        command_source: FactProvenance::Declared,
+        outputs: vec!["target".into()],
+    }
+}
+
+fn sample_baseline_entry() -> BaselineEntry {
+    // 通过真实 BaselineEntry Deserialize + Serialize 往返，保证与内部 pub(crate) 字段布局严格一致
+    serde_json::from_value(json!({
+        "tasks": ["cargo"],
+        "path": "target",
+        "id": [12345, [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]],
+        "signature": "sig-sha256",
+        "contentDigest": "digest-sha256",
+        "fileCount": 12,
+        "logicalBytes": 40960,
+        "clonedBytes": 40960,
+        "writtenBytes": 0,
+        "workspaceJunctions": [["node_modules/.pnpm", ".pnpm"]]
+    }))
+    .unwrap()
+}
+
+fn sample_baseline_info() -> BaselineInfo {
+    let mut build_facts = BTreeMap::new();
+    build_facts.insert("cargo".into(), sample_build_facts());
+    BaselineInfo {
+        baseline_id: "bl-1".into(),
+        name: "base-demo".into(),
+        path: PathBuf::from(r"R:\.yug\baselines\demo\bl-1"),
+        project: "demo-1234".into(),
+        repo: PathBuf::from(r"R:\projects\demo"),
+        main_repo: PathBuf::from(r"R:\projects\demo"),
+        commit: "0123456789abcdef0123456789abcdef01234567".into(),
+        tasks: vec!["cargo".into()],
+        requested_mode: Some(Mode::Lightweight),
+        actual_mode: Some(Mode::Lightweight),
+        record_state: RecordState::Ready,
+        status: BaselineStatus::Ready,
+        active: false,
+        directory_exists: true,
+        identity_matched: true,
+        entries_intact: true,
+        integrity_verified: Some(true),
+        integrity: Some(BaselineIntegrityReport {
+            baseline_id: "bl-1".into(),
+            intact: true,
+            legacy_digest_missing: false,
+            entries: vec![BaselineIntegrityEntry {
+                path: "target".into(),
+                ok: true,
+                identity_matched: true,
+                content_verified: true,
+                expected_digest: Some("digest-sha256".into()),
+                actual_digest: Some("digest-sha256".into()),
+                expected_file_count: Some(12),
+                actual_file_count: Some(12),
+                reason: None,
+            }],
+            warnings: vec![],
+        }),
+        readonly_protected: true,
+        immutability_mode: Some("logical-immutable+readonly-attribute+sha256-manifest".into()),
+        source_stability_note: Some("note".into()),
+        entries: vec![sample_baseline_entry()],
+        build_facts,
+        total_logical_bytes: 40960,
+        total_cloned_bytes: 40960,
+        total_written_bytes: 0,
+        prunable: false,
+        created_at_ms: Some(1_700_000_000_000),
+        updated_at_ms: Some(1_700_000_001_000),
+        last_error: None,
+        warnings: vec![],
+    }
+}
+
+#[test]
+fn all_core_serializable_payloads_match_formal_schema() {
+    // 1. init
+    assert_matches_schema(&envelope_ok("init", json!(sample_init())), "init");
+
+    // 2. workspace create / list / info / remove / recover / prune-git / lease
+    let ws = Workspace {
+        workspace_id: "ws-1".into(),
+        name: "feat-demo".into(),
+        path: PathBuf::from(r"R:\.yug\workspaces\demo\feat-demo"),
+        project: "demo-1234".into(),
+        repo: PathBuf::from(r"R:\projects\demo"),
+        commit: "0123456789abcdef".into(),
+        branch: Some("feat/demo".into()),
+        management: sample_init(),
+        requested_mode: Mode::Auto,
+        actual_mode: Mode::Lightweight,
+        baseline_id: Some("bl-1".into()),
+        projects: vec![Project {
+            id: "cargo".into(),
+            root: ".".into(),
+            kind: "cargo".into(),
+            evidence: "Cargo.toml".into(),
+            frameworks: vec![],
+        }],
+        tasks: vec!["cargo".into()],
+        transfers: Vec::<Transfer>::new(),
+        next_actions: vec![Action {
+            task: "cargo".into(),
+            directory: ".".into(),
+            kind: "command",
+            command: vec!["cargo".into(), "check".into()],
+            reason: "需要增量验证".into(),
+        }],
+        warnings: vec![],
+        directory_created: true,
+        workspace_created: true,
+        preparation_required: false,
+        source_ready: true,
+        cache_complete: true,
+    };
+    assert_matches_schema(
+        &envelope_ok("workspace create", json!(ws)),
+        "workspace create",
+    );
+
+    let ws_list = WorkspaceList {
+        management: Some(sample_init()),
+        project: Some("demo-1234".into()),
+        workspaces: vec![sample_workspace_info()],
+        errors: vec![],
+    };
+    assert_matches_schema(
+        &envelope_ok("workspace list", json!(ws_list)),
+        "workspace list",
+    );
+    assert_matches_schema(
+        &envelope_ok("workspace info", json!(sample_workspace_info())),
+        "workspace info",
+    );
+
+    let ws_remove = RemoveResult {
+        workspace: sample_workspace_info(),
+        dry_run: false,
+        directory_removed: true,
+        git_unregistered: true,
+        branch_deleted: Some("feat/demo".into()),
+        record_removed: true,
+        warnings: vec![],
+    };
+    assert_matches_schema(
+        &envelope_ok("workspace remove", json!(ws_remove)),
+        "workspace remove",
+    );
+
+    let ws_recover = RecoverReport {
+        management: Some(sample_init()),
+        project: Some("demo-1234".into()),
+        dry_run: false,
+        scanned: 1,
+        recovered: 1,
+        skipped: 0,
+        failed: 0,
+        items: vec![RecoverItem {
+            workspace_id: "ws-1".into(),
+            name: "feat-demo".into(),
+            path: PathBuf::from(r"R:\.yug\workspaces\demo\feat-demo"),
+            status: WorkspaceStatus::Incomplete,
+            action: "recovered",
+            directory_removed: true,
+            git_unregistered: true,
+            branch_deleted: None,
+            record_removed: true,
+            reason: Some("清理中断残留".into()),
+            warnings: vec![],
+            error: None,
+        }],
+        errors: vec![],
+        warnings: vec![],
+    };
+    assert_matches_schema(
+        &envelope_ok("workspace recover", json!(ws_recover)),
+        "workspace recover",
+    );
+
+    let prune_git = PruneGitReport {
+        repo: PathBuf::from(r"R:\projects\demo"),
+        dry_run: true,
+        pruned: false,
+        candidates: vec![PrunableWorktree {
+            path: PathBuf::from(r"R:\.yug\workspaces\demo\stale"),
+            locked: false,
+            lock_reason: None,
+            prune_reason: Some("gitdir file points to non-existent location".into()),
+            managed_by_yugfs: true,
+        }],
+        git_output: vec!["Removing worktrees/stale".into()],
+        warnings: vec![],
+    };
+    assert_matches_schema(
+        &envelope_ok("workspace prune-git", json!(prune_git)),
+        "workspace prune-git",
+    );
+
+    assert_matches_schema(
+        &envelope_ok("workspace lease", json!(sample_lease())),
+        "workspace lease acquire",
+    );
+    assert_matches_schema(
+        &envelope_ok(
+            "workspace lease",
+            json!(LeaseReleaseResult {
+                workspace_id: "ws-1".into(),
+                lease_id: "lease-1".into(),
+                released: true,
+            }),
+        ),
+        "workspace lease release",
+    );
+    assert_matches_schema(
+        &envelope_ok(
+            "workspace lease",
+            json!(LeaseList {
+                workspace_id: "ws-1".into(),
+                leases: vec![sample_lease()],
+            }),
+        ),
+        "workspace lease list",
+    );
+
+    // 3. baseline create / list / info / remove / prune / recover / apply
+    let mut build_facts = BTreeMap::new();
+    build_facts.insert("cargo".into(), sample_build_facts());
+    let bl = Baseline {
+        baseline_id: "bl-1".into(),
+        name: "base-demo".into(),
+        path: PathBuf::from(r"R:\.yug\baselines\demo\bl-1"),
+        project: "demo-1234".into(),
+        repo: PathBuf::from(r"R:\projects\demo"),
+        commit: "0123456789abcdef".into(),
+        management: sample_init(),
+        requested_mode: Mode::Auto,
+        actual_mode: Mode::Lightweight,
+        projects: vec![],
+        tasks: vec!["cargo".into()],
+        transfers: vec![],
+        entries: vec![sample_baseline_entry()],
+        build_facts,
+        readonly_protected: true,
+        immutability_mode: "logical-immutable+readonly-attribute+sha256-manifest",
+        source_stability_note: "note",
+        warnings: vec![],
+        directory_created: true,
+        ready: true,
+    };
+    assert_matches_schema(
+        &envelope_ok("baseline create", json!(bl)),
+        "baseline create",
+    );
+    assert_matches_schema(
+        &envelope_ok(
+            "baseline list",
+            json!(BaselineList {
+                management: Some(sample_init()),
+                project: Some("demo-1234".into()),
+                baselines: vec![sample_baseline_info()],
+                errors: vec![],
+            }),
+        ),
+        "baseline list",
+    );
+    assert_matches_schema(
+        &envelope_ok("baseline info", json!(sample_baseline_info())),
+        "baseline info",
+    );
+    assert_matches_schema(
+        &envelope_ok(
+            "baseline remove",
+            json!(BaselineRemoveResult {
+                baseline: sample_baseline_info(),
+                dry_run: true,
+                directory_removed: false,
+                record_removed: false,
+                warnings: vec![],
+            }),
+        ),
+        "baseline remove",
+    );
+    assert_matches_schema(
+        &envelope_ok(
+            "baseline prune",
+            json!(BaselinePruneReport {
+                management: Some(sample_init()),
+                project: Some("demo-1234".into()),
+                dry_run: false,
+                keep: Some(2),
+                scanned: 3,
+                removed: 1,
+                skipped: 2,
+                failed: 0,
+                items: vec![BaselinePruneItem {
+                    baseline_id: "bl-old".into(),
+                    name: "old".into(),
+                    path: PathBuf::from(r"R:\.yug\baselines\demo\bl-old"),
+                    status: BaselineStatus::Ready,
+                    action: "removed",
+                    directory_removed: true,
+                    record_removed: true,
+                    reason: None,
+                    warnings: vec![],
+                    error: None,
+                }],
+                errors: vec![],
+                warnings: vec![],
+            }),
+        ),
+        "baseline prune",
+    );
+    assert_matches_schema(
+        &envelope_ok(
+            "baseline recover",
+            json!(BaselineRecoverReport {
+                management: Some(sample_init()),
+                project: Some("demo-1234".into()),
+                dry_run: false,
+                scanned: 1,
+                recovered: 1,
+                skipped: 0,
+                failed: 0,
+                items: vec![BaselineRecoverItem {
+                    baseline_id: "bl-broken".into(),
+                    name: "broken".into(),
+                    path: PathBuf::from(r"R:\.yug\baselines\demo\bl-broken"),
+                    status: BaselineStatus::Incomplete,
+                    action: "recovered",
+                    reason: Some("清理未完成基线".into()),
+                    directory_removed: true,
+                    record_removed: true,
+                    warnings: vec![],
+                    error: None,
+                }],
+                errors: vec![],
+                warnings: vec![],
+            }),
+        ),
+        "baseline recover",
+    );
+    assert_matches_schema(
+        &envelope_ok(
+            "baseline apply",
+            json!(BaselineApplyReport {
+                operation_id: "op-apply-1".into(),
+                outcome: "applied",
+                reason: None,
+                repo: PathBuf::from(r"R:\projects\demo"),
+                project: "demo-1234".into(),
+                worktree: PathBuf::from(r"R:\wt-1"),
+                requested_worktree: PathBuf::from(r"C:\wt-link"),
+                commit: "0123456789abcdef".into(),
+                baseline_id: Some("bl-1".into()),
+                baseline_commit: Some("0123456789abcdef".into()),
+                matched_mode: Some("exact"),
+                requested_mode: Mode::Auto,
+                actual_mode: Mode::Lightweight,
+                management: sample_init(),
+                cache_complete: true,
+                preparation_required: false,
+                projects: vec![],
+                tasks: vec!["cargo".into()],
+                transfers: vec![],
+                next_actions: vec![],
+                warnings: vec![],
+            }),
+        ),
+        "baseline apply",
+    );
+
+    // 4. volume info / mount / create / recover
+    let managed_vol = Volume {
+        volume_id: "vol-1".into(),
+        managed: true,
+        mounted: true,
+        mounts: vec![r"D:\YuG\yugfs.volume".into()],
+        capabilities: Some(sample_caps()),
+        image: Some(PathBuf::from(r"D:\YuG\storage.vhdx")),
+        virtual_bytes: Some(52 << 30),
+        image_length: Some(52 << 30),
+        host_allocated_bytes: Some(4 << 30),
+        host_free_bytes: Some(120 << 30),
+        virtual_disk_id: Some("{aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}".into()),
+        volume_guid: sample_caps().volume,
+        auto_mount: Some(AutoMount {
+            volume_id: "vol-1".into(),
+            enabled: true,
+            task_path: r"\YuG-Agents-FS\Mount-vol-1".into(),
+            trigger: Some("boot".into()),
+            run_as: Some(r"NT AUTHORITY\SYSTEM".into()),
+            executable: Some(PathBuf::from(r"C:\bin\yugfs.exe")),
+            executable_exists: Some(true),
+            arguments: Some("volume mount vol-1".into()),
+            registry: Some(PathBuf::from(r"C:\reg")),
+            state: Some("Ready".into()),
+            last_task_result: Some(0),
+        }),
+    };
+    for cmd in ["volume info", "volume mount", "volume create"] {
+        assert_matches_schema(&envelope_ok(cmd, json!(managed_vol)), cmd);
+    }
+
+    let vol_recover = VolumeRecoverReport {
+        dry_run: false,
+        scanned: 1,
+        recovered: 1,
+        manual_required: 0,
+        skipped: 0,
+        failed: 0,
+        items: vec![VolumeRecoverItem {
+            volume_id: Some("vol-1".into()),
+            operation_id: Some("op-vol-1".into()),
+            host_root: Some(PathBuf::from(r"D:\YuG")),
+            vhdx_path: Some(PathBuf::from(r"D:\YuG\storage.vhdx")),
+            mount_path: Some(PathBuf::from(r"D:\YuG\yugfs.volume")),
+            volume_guid: Some(sample_caps().volume),
+            kind: VolumeRecoveryKind::MountedUnregistered,
+            action: "recovered",
+            stage: Some(VolumeStage::Validating),
+            reason: "已补齐登记".into(),
+            suggestion: "无需操作".into(),
+            record_written: true,
+            journal_removed: true,
+            error: None,
+        }],
+        errors: vec![],
+        warnings: vec![],
+    };
+    assert_matches_schema(
+        &envelope_ok("volume recover", json!(vol_recover)),
+        "volume recover (recovered)",
+    );
+
+    // 5. 部分成功、容量阻断、篡改校验、建卷失败与用户取消（status = "cancelled", exit = 130）场景
+    let partial_remove_err =
+        Error::new("GIT_ERROR", "remove", "工作空间已移除，但删除本地分支失败");
+    let partial_remove_data = RemoveResult {
+        workspace: sample_workspace_info(),
+        dry_run: false,
+        directory_removed: true,
+        git_unregistered: true,
+        branch_deleted: None,
+        record_removed: true,
+        warnings: vec!["分支删除失败".into()],
+    };
+    assert_matches_schema(
+        &envelope_err(
+            "workspace remove",
+            &partial_remove_err,
+            json!(partial_remove_data),
+        ),
+        "partial failure: workspace remove",
+    );
+
+    let partial_recover_err = Error::new("RECOVER_PARTIAL_FAILURE", "recover", "1 项恢复失败");
+    let partial_recover_report = RecoverReport {
+        management: Some(sample_init()),
+        project: Some("demo-1234".into()),
+        dry_run: false,
+        scanned: 2,
+        recovered: 1,
+        skipped: 0,
+        failed: 1,
+        items: vec![RecoverItem {
+            workspace_id: "ws-fail".into(),
+            name: "ws-fail".into(),
+            path: PathBuf::from(r"R:\.yug\workspaces\demo\ws-fail"),
+            status: WorkspaceStatus::Incomplete,
+            action: "failed",
+            directory_removed: false,
+            git_unregistered: false,
+            branch_deleted: None,
+            record_removed: false,
+            reason: Some("文件占用".into()),
+            warnings: vec![],
+            error: Some(Error::new("FILE_IN_USE", "recover", "占用")),
+        }],
+        errors: vec![Error::new("FILE_IN_USE", "recover", "占用")],
+        warnings: vec![],
+    };
+    assert_matches_schema(
+        &envelope_err(
+            "workspace recover",
+            &partial_recover_err,
+            json!(partial_recover_report),
+        ),
+        "partial failure: workspace recover",
+    );
+
+    let partial_ws_create_err = Error::new("IO_ERROR", "transfer", "缓存传输中断");
+    assert_matches_schema(
+        &envelope_err(
+            "workspace create",
+            &partial_ws_create_err,
+            json!({ "workspace": ws, "failure": sample_plan() }),
+        ),
+        "partial failure: workspace create",
+    );
+
+    let partial_bl_create_err = Error::new("IO_ERROR", "transfer", "基线冻结中断");
+    assert_matches_schema(
+        &envelope_err(
+            "baseline create",
+            &partial_bl_create_err,
+            json!({ "baseline": bl, "failure": Value::Null }),
+        ),
+        "partial failure: baseline create",
+    );
+
+    let cap_err = Error::new("DISK_FULL", "preflight", "宿主 NTFS 空间不足");
+    let cap_report = CapacityReport {
+        path: Some(PathBuf::from(r"D:\YuG")),
+        volume_id: Some("vol-1".into()),
+        volume_guid: Some(sample_caps().volume),
+        managed: true,
+        required_bytes: 5 << 30,
+        volume_free_bytes: Some(100 << 30),
+        volume_used_bytes: Some(20 << 30),
+        host_free_bytes: Some(500 << 20),
+        virtual_bytes: Some(120 << 30),
+        image_length: Some(120 << 30),
+        host_allocated_bytes: Some(25 << 30),
+        reclaimable_estimate_bytes: Some(5 << 30),
+        bloat_ratio: Some(1.25),
+        vhdx_bloated: false,
+        risk: CapacityRisk::Blocked,
+        blocked: true,
+        issues: vec![CapacityIssue {
+            severity: CapacityRisk::Blocked,
+            code: "HOST_SPACE_INSUFFICIENT".into(),
+            message: "宿主剩余空间不足".into(),
+            suggestion: "清理宿主空间".into(),
+        }],
+        warnings: vec!["宿主剩余空间不足".into()],
+        suggestions: vec!["清理宿主空间".into()],
+    };
+    assert_matches_schema(
+        &envelope_err("volume create", &cap_err, json!(cap_report)),
+        "capacity failure: volume create",
+    );
+
+    let vol_fail_err = Error::new("ACCESS_DENIED", "preflight", "需要管理员令牌");
+    assert_matches_schema(
+        &envelope_err(
+            "volume mount",
+            &vol_fail_err,
+            json!({
+                "volumeId": "vol-1",
+                "stage": "preflight",
+                "completed": [],
+                "image": r"D:\YuG\storage.vhdx",
+                "mount": r"D:\YuG\yugfs.volume"
+            }),
+        ),
+        "volume mount failure data",
+    );
+
+    let cancel_err = Error::new("CANCELLED", "transfer", "操作已取消");
+    assert_eq!(cancel_err.exit_code(), 130);
+    let cancelled_report = Report {
+        operation_id: "op-cancel-1".into(),
+        plan: Plan {
+            published: false,
+            ..sample_plan()
+        },
+        actual: Counts {
+            unfinished: 10,
+            ..Default::default()
+        },
+        cleanup: Cleanup {
+            attempted: true,
+            errors: vec![],
+            residual: None,
+        },
+        workers: 2,
+        first_item_ms: Some(1),
+        transfer_ms: 5,
+        total_ms: 9,
+    };
+    let cancelled_env = envelope_err("clone", &cancel_err, json!(cancelled_report));
+    assert_eq!(cancelled_env["status"], "cancelled");
+    assert_matches_schema(&cancelled_env, "cancelled clone");
+}
+
+#[test]
+fn schema_validator_rejects_contract_violations() {
+    let schema = cli_schema();
+    let assert_invalid = |doc: Value, label: &str| {
+        let errs = validate_against(schema, schema, &doc, "$");
+        assert!(
+            !errs.is_empty(),
+            "反例 [{label}] 本应被 Schema 拒绝，但却通过了校验：{doc}"
+        );
+    };
+
+    // 1. schemaVersion 错误
+    assert_invalid(
+        json!({
+            "schemaVersion": 2,
+            "operationId": "op-1",
+            "command": "init",
+            "success": true,
+            "status": "completed",
+            "data": sample_init(),
+            "error": Value::Null,
+            "warnings": []
+        }),
+        "wrong schemaVersion",
+    );
+
+    // 2. 顶层额外未声明字段
+    assert_invalid(
+        json!({
+            "schemaVersion": 1,
+            "operationId": "op-1",
+            "command": "init",
+            "success": true,
+            "status": "completed",
+            "data": sample_init(),
+            "error": Value::Null,
+            "warnings": [],
+            "extraField": true
+        }),
+        "extra top-level field",
+    );
+
+    // 3. success=true 但 error 非空
+    assert_invalid(
+        json!({
+            "schemaVersion": 1,
+            "operationId": "op-1",
+            "command": "init",
+            "success": true,
+            "status": "completed",
+            "data": sample_init(),
+            "error": Error::new("IO_ERROR", "probe", "bad"),
+            "warnings": []
+        }),
+        "success with non-null error",
+    );
+
+    // 4. status=cancelled 但 error.code 不是 CANCELLED
+    assert_invalid(
+        json!({
+            "schemaVersion": 1,
+            "operationId": "op-1",
+            "command": "clone",
+            "success": false,
+            "status": "cancelled",
+            "data": Value::Null,
+            "error": Error::new("IO_ERROR", "transfer", "not cancelled"),
+            "warnings": []
+        }),
+        "cancelled with wrong error code",
+    );
+
+    // 5. success=true 但 command 不在 23 个合法命令枚举中
+    assert_invalid(
+        json!({
+            "schemaVersion": 1,
+            "operationId": "op-1",
+            "command": "unknown cmd",
+            "success": true,
+            "status": "completed",
+            "data": {},
+            "error": Value::Null,
+            "warnings": []
+        }),
+        "unknown command on success",
+    );
+
+    // 6. clone 载荷的 requestedMode 枚举非法
+    let mut bad_plan = json!(sample_plan());
+    bad_plan["requestedMode"] = json!("turbo-invalid");
+    assert_invalid(envelope_ok("clone", bad_plan), "invalid requestedMode enum");
 }
