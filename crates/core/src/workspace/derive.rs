@@ -486,14 +486,11 @@ fn transfer_rel_entries(
         cancel: cancel.clone(),
     };
     if dry_run {
-        // 预览阶段目标目录可能尚未创建，使用已存在的父目录或源目录执行同卷能力探测。
-        let probe_dst = if dst_root.exists() {
-            dst_root
-        } else if let Some(p) = dst_root.parent().filter(|p| p.exists()) {
-            p
-        } else {
-            src_root
-        };
+        // 预览阶段目标目录或其项目子目录可能尚未创建，沿目标祖先链寻找首个已存在且不与源重叠的目录做同卷探测。
+        let probe_dst = dst_root
+            .ancestors()
+            .find(|anc| anc.exists() && !overlaps(anc, src_root))
+            .ok_or_else(|| unsafe_path("无法找到与来源不重叠的目标卷探测路径").at(dst_root))?;
         let plan = engine.plan_batch(src_root, probe_dst, &batch_entries, &opts)?;
         merge_counts(counts, &plan.planned);
         for sk in plan.skipped {
