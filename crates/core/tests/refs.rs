@@ -142,7 +142,9 @@ fn refs_segments() {
 #[ignore = "需要明确授权的 ReFS 隔离镜像"]
 fn refs_cross_volume() {
     let t = tempfile::tempdir_in(root()).unwrap();
-    let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/storage/mod.rs");
+    let ntfs = tempfile::tempdir().unwrap();
+    let input = ntfs.path().join("input");
+    fs::write(&input, vec![0x5a; 65536]).unwrap();
     let dst = t.path().join("copy");
     let e = Engine::new();
     assert!(!e.probe(&input, &dst).unwrap().same_volume);

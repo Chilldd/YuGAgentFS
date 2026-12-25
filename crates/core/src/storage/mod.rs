@@ -161,7 +161,7 @@ pub struct Plan {
     pub scan_ms: u128,
     pub plan_bytes: usize,
 }
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Clone)]
 struct Meta {
     id: Id,
     dir: bool,

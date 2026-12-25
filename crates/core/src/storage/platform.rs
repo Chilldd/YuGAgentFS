@@ -969,6 +969,27 @@ pub(crate) fn hash_tree_contents_with_hardlinks(
     allow_internal_hardlinks: bool,
     cancel: &super::CancelToken,
 ) -> Result<TreeContentDigest> {
+    hash_tree_at_prefix(
+        dir,
+        expected,
+        junction_boundary_final,
+        allow_internal_junctions,
+        allow_internal_hardlinks,
+        cancel,
+        "",
+    )
+}
+
+/// 物化暂存目录时沿用清单中的相对前缀，避免移动前后同一棵树得到不同摘要。
+pub(crate) fn hash_tree_at_prefix(
+    dir: &File,
+    expected: &Id,
+    junction_boundary_final: Option<&str>,
+    allow_internal_junctions: bool,
+    allow_internal_hardlinks: bool,
+    cancel: &super::CancelToken,
+    prefix: &str,
+) -> Result<TreeContentDigest> {
     use sha2::{Digest, Sha256};
     use std::collections::HashMap;
 
@@ -996,7 +1017,7 @@ pub(crate) fn hash_tree_contents_with_hardlinks(
     let mut buf = vec![0u8; 64 * 1024];
 
     // 先处理根目录自身的子项，再通过显式栈深度遍历子目录（克隆句柄无需额外路径解析）。
-    let mut stack: Vec<(String, Option<File>)> = vec![(String::new(), None)];
+    let mut stack: Vec<(String, Option<File>)> = vec![(prefix.to_owned(), None)];
     while let Some((rel_prefix, owned_dir)) = stack.pop() {
         cancel.check()?;
         let cur_dir = owned_dir.as_ref().unwrap_or(dir);
@@ -1047,6 +1068,12 @@ pub(crate) fn hash_tree_contents_with_hardlinks(
                 h.update(b"junction\0");
                 h.update(rel.as_bytes());
                 h.update(b"\0");
+                if !prefix.is_empty() {
+                    h.update(prefix.as_bytes());
+                    if !target_rel.is_empty() {
+                        h.update(b"/");
+                    }
+                }
                 h.update(target_rel.to_lowercase().as_bytes());
                 entry_digests.push(h.finalize().into());
                 continue;

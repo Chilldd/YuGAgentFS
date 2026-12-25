@@ -155,11 +155,24 @@ fn ensure_rel_parent_dir(root: &File, segs: &[String]) -> Result<Option<File>> {
     Ok(cur)
 }
 
-fn probe_batch_roots(src_root: &Path, dst_root: &Path) -> Result<(Chain, Chain, Probe)> {
+fn probe_batch_roots(
+    src_root: &Path,
+    dst_root: &Path,
+    planning: bool,
+) -> Result<(Chain, Chain, Probe)> {
     let src_local = local(src_root)?;
     let dst_local = local(dst_root)?;
     let src_chain = Chain::open(&src_local).map_err(|e| e.at(&src_local))?;
-    let dst_chain = Chain::open(&dst_local).map_err(|e| e.at(&dst_local))?;
+    let mut existing = dst_local.as_path();
+    let dst_chain = loop {
+        match Chain::open(existing) {
+            Ok(pin) => break pin,
+            Err(e) if planning && matches!(e.os_code, Some(2 | 3)) => {
+                existing = existing.parent().ok_or(e)?;
+            }
+            Err(e) => return Err(e.at(existing)),
+        }
+    };
     if !src_chain.last().metadata()?.is_dir() {
         return Err(unsafe_path("批量源根路径不是目录").at(&src_local));
     }
@@ -168,7 +181,7 @@ fn probe_batch_roots(src_root: &Path, dst_root: &Path) -> Result<(Chain, Chain, 
     }
     let src_id = src_chain.ids.last().unwrap();
     let dst_id = dst_chain.ids.last().unwrap();
-    if dst_chain.ids.contains(src_id) || src_chain.ids.contains(dst_id) {
+    if dst_chain.ids.contains(src_id) || (existing == dst_local && src_chain.ids.contains(dst_id)) {
         return Err(unsafe_path("批量源目录与目标目录存在嵌套或相同身份").at(&dst_local));
     }
     let a = capabilities(src_chain.last())?;
@@ -218,6 +231,7 @@ struct PlannedFile {
     dst_rel: PathBuf,
     meta: super::Meta,
     aligned: u64,
+    clear_readonly: bool,
     hardlink_primary: Option<usize>,
 }
 
@@ -397,13 +411,20 @@ fn transfer_single_planned_file(
         if inspect_with_hardlinks(&source, allow_hl)? != pf.meta {
             return Err(super::changed(&pf.dst_rel));
         }
-        finish(&dest, &pf.meta)?;
+        let mut target = pf.meta.clone();
+        if pf.clear_readonly {
+            target.attrs &= !1;
+            if target.attrs == 0 {
+                target.attrs = 0x80;
+            }
+        }
+        finish(&dest, &target)?;
         publish(&dest, parent_dir, leaf_name)?;
         Ok((actual_cloned, actual_written))
     })();
 
     if let Err(e) = res {
-        let _ = remove(&dest);
+        remove(&dest).map_err(|cleanup| cleanup.stage("cleanup").at(&pf.dst_rel))?;
         return Err(e.stage("transfer").at(&pf.dst_rel));
     }
     res
@@ -420,7 +441,7 @@ impl Engine {
     ) -> Result<BatchPlan> {
         let scan_start = Instant::now();
         opts.cancel.check()?;
-        let (src_chain, _dst_chain, probe) = probe_batch_roots(src_root, dst_root)?;
+        let (src_chain, _dst_chain, probe) = probe_batch_roots(src_root, dst_root, true)?;
         let cluster = probe.source.cluster_bytes;
         let eff_min_clone = opts.min_clone_bytes.unwrap_or(cluster).max(cluster);
         let allow_copy = opts.mode == CloneMode::Copy
@@ -477,6 +498,7 @@ impl Engine {
                         dst_rel: entry.dst_rel.clone(),
                         meta,
                         aligned,
+                        clear_readonly: false,
                         hardlink_primary: None,
                     });
                     planned_sparse.push(sparse_ranges);
@@ -563,9 +585,19 @@ impl Engine {
         entries: &[BatchEntry],
         opts: &BatchOptions,
     ) -> Result<BatchReport> {
+        self.execute_batch_restoring(src_root, dst_root, entries, opts, None)
+    }
+    pub(crate) fn execute_batch_restoring(
+        &self,
+        src_root: &Path,
+        dst_root: &Path,
+        entries: &[BatchEntry],
+        opts: &BatchOptions,
+        original_readonly: Option<&std::collections::BTreeSet<String>>,
+    ) -> Result<BatchReport> {
         let scan_start = Instant::now();
         opts.cancel.check()?;
-        let (src_chain, dst_chain, mut probe) = probe_batch_roots(src_root, dst_root)?;
+        let (src_chain, dst_chain, mut probe) = probe_batch_roots(src_root, dst_root, false)?;
         let cluster = probe.source.cluster_bytes;
         let eff_min_clone = opts.min_clone_bytes.unwrap_or(cluster).max(cluster);
         let allow_copy = opts.mode == CloneMode::Copy
@@ -617,8 +649,18 @@ impl Engine {
                         src_segs,
                         dst_segs,
                         dst_rel: entry.dst_rel.clone(),
-                        meta,
+                        meta: meta.clone(),
                         aligned,
+                        clear_readonly: original_readonly.is_some_and(|set| {
+                            meta.attrs & 1 != 0
+                                && !set.contains(
+                                    &entry
+                                        .dst_rel
+                                        .to_string_lossy()
+                                        .replace('\\', "/")
+                                        .to_ascii_lowercase(),
+                                )
+                        }),
                         hardlink_primary: None,
                     });
                 }
@@ -631,6 +673,7 @@ impl Engine {
         let scan_ms = scan_start.elapsed().as_millis();
 
         let transfer_start = Instant::now();
+        crate::maybe_fail("batch.before_transfer", Some(dst_root))?;
         let mut actual = Counts::default();
         let mut cloned_any = false;
 
@@ -757,10 +800,6 @@ impl Engine {
                         .map_err(|e| e.stage("transfer").at(&pf.dst_rel))?;
                     let link_id = id(&link_verify)?;
                     if link_id != primary_dst_id || link_id == pf.meta.id {
-                        drop(link_verify);
-                        if let Ok(del) = reopen_owned(parent_dir, leaf_name) {
-                            let _ = remove(&del);
-                        }
                         return Err(unsafe_path("批量重建的内部硬链接身份不匹配")
                             .stage("transfer")
                             .at(&pf.dst_rel));
