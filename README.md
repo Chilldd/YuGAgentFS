@@ -2,7 +2,7 @@
 
 面向 Coding Agent 和本地开发者的轻量化工作空间引擎。Git 检出源码，操作系统提供写时复制，构建工具判断缓存有效性。引擎管理工作卷、独立副本、缓存继承与生命周期。
 
-**当前进度 · 2026-12-25**　已完成 M1 存储与工作卷、M2 工作空间与完整 Project Profiles、M3 工作空间生命周期/恢复与不可变 Baseline、以及稀疏文件与 pnpm 依赖树恢复。仅用于可信、可丢弃的本地项目。见 [M2 验证记录](docs/work-logs/m2-workspace.md)和 [M1 存储与卷验收](docs/work-logs/m1-final.md)。
+**当前进度 · 2026-12-25**　已完成 M1 存储与工作卷、M2 工作空间与完整 Project Profiles、M3 工作空间生命周期/恢复与不可变 Baseline、以及稀疏文件、Cargo 树内闭环多硬链接 CoW 拆分与 pnpm 依赖树恢复。仅用于可信、可丢弃的本地项目。详细选型结论、官方 Cargo / `huacnlee/cargo` 实测对照与完整 CLI 速查见 [使用指南与实测结论](docs/usage-and-benchmarks.md)；历史记录见 [M2 验证记录](docs/work-logs/m2-workspace.md)和 [M1 存储与卷验收](docs/work-logs/m1-final.md)。
 
 ## 创建工作空间
 
@@ -23,7 +23,7 @@ yugfs workspace create --branch feature/existing --path R:\Agents\login
 yugfs workspace create --mode lightweight --task cargo --source . --source-stable --dry-run --json
 ```
 
-继承要求同一仓库、同一提交、来源工作树干净，缓存通常应已被 Git 忽略。支持重复指定 `--task`。显式读写用 `--mode cached-copy`。Auto 没有整簇时允许放弃可选缓存，另加 `--allow-copy` 可整批复制。遇安全冲突、来源变化或执行错误直接失败。遇到多硬链接时拒绝继承，包括部分 Cargo 生成的 .rlib。此时可用 Standard 创建并重新构建。
+继承要求同一仓库、同一提交、来源工作树干净，缓存通常应已被 Git 忽略。支持重复指定 `--task`。显式读写用 `--mode cached-copy`。Auto 没有整簇时允许放弃可选缓存，另加 `--allow-copy` 可整批复制。遇安全冲突、来源变化或执行错误直接失败。对于受控的 Cargo 构建目录（含 `--target-dir`）与 NSH `target`，引擎会自动验证树内闭环的多硬链接产物（如 `.exe`/`.rlib`/`build-script-build.exe`）并在目标侧按写时复制拆分为各自独立的单链接文件；指向缓存树外部的硬链接、其他缓存及独立 `yugfs clone` 仍严格拒绝多硬链接。
 
 创建后查看 nextActions，kind 为 command 时提供建议命令，manual 时请根据 reason 核实。继承 node_modules 后仍需确认依赖完整性。预检禁用外部 clean/process 过滤器，转换过的文件可能被保守判为有修改，不检查子模块内部未提交内容。正式检出仍使用本机 Git 过滤器，仅对可信仓库和配置运行。
 
@@ -84,6 +84,13 @@ fn preview() -> Result<()> {
 ```
 
 工作卷通过 `volume create <宿主目录> --size 52GiB` 显式新建。该命令需要管理员权限，会初始化、分区并格式化本次新建的动态镜像。仅在获授权的隔离目录执行。容量参数 GB 和 GiB 均按 2³⁰ B 解释。挂载入口为宿主下的 `yugfs.volume`，该名称保留给受管卷。登记目录默认为 `%LOCALAPPDATA%\YuG-Agents-FS`，可通过进程环境变量 `YUGFS_HOME` 指定独立目录，后续查询及使用须沿用同一登记目录。用 `volume info <ID>` 查询，`volume mount <ID>` 恢复挂载。错误时先检查阶段与残留，不要重新格式化或直接分离。
+
+## 团队日常运维指南
+
+1. **权限边界**：仅 `volume create` 和系统重启后的 `volume mount` 需要管理员权限；受管卷挂载完成后，日常 `doctor`、`volume list/info`、`clone`、`init`、`workspace *` 与 `baseline *` 均可在普通（非管理员）用户终端正常运行。
+2. **重启后恢复**：Windows 重启后动态 VHDX 默认处于未挂载状态。先运行 `yugfs doctor` 或 `yugfs volume list` 确认卷 ID，再由管理员执行 `yugfs volume mount <volume-id>` 恢复目录入口（不会重新格式化，原有项目与基线数据完好保留）。
+3. **动态 VHDX 空间监测与压缩**：删除工作空间或基线后，ReFS 卷内空间可立即复用，但宿主 VHDX 文件大小不会自动缩小。定期运行 `yugfs doctor` 或 `yugfs volume info <volume-id>` 核对 `hostAllocatedBytes` 与 `hostFreeBytes`；当宿主分配明显膨胀且确认无任何进程占用该卷后，先安全卸载再使用管理员 PowerShell 的 `Optimize-VHD -Path <storage.vhdx> -Mode Full` 回收宿主空间，切勿在挂载中强行压缩或直接删除镜像文件。
+4. **中断与故障恢复**：若传输或创建中途被 `Ctrl+C` / 进程异常中断，先运行 `yugfs workspace recover --dry-run` 与 `yugfs baseline recover --dry-run` 确认残留范围，再去掉 `--dry-run` 执行安全清理；已处于 `Ready` 状态、持锁中或含未提交修改的工作空间默认受到保护，不会被自动删除。
 
 构建目录随 `CARGO_TARGET_DIR` 改变。测试镜像与构建输出应分开，避免清理构建目录时删除镜像。
 
