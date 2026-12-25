@@ -1,0 +1,12 @@
+[
+  {
+    "Algorithm": "SHA256",
+    "Hash": "ACB81EB6086D587B3C41F5C560A1629F5189B20D49E5447933D90A65A2F77F22",
+    "Path": "D:\\reclaim-normal-325427f3\\host\\yugfs.volume\\seed"
+  },
+  {
+    "Algorithm": "SHA256",
+    "Hash": "EC628F1F68CF5F67F59B0FFE1F0F299D29A90660F81B424EC8CD801BFA14794D",
+    "Path": "D:\\reclaim-normal-325427f3\\host\\yugfs.volume\\clone"
+  }
+]

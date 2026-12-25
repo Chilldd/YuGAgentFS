@@ -1,0 +1,3 @@
+select vdisk file="D:\reclaim-normal-4ba5a984\host\storage.vhdx"
+compact vdisk
+exit
