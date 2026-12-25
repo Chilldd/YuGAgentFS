@@ -1,6 +1,6 @@
 # 团队日常运维与故障恢复手册
 
-本手册面向在团队或个人长期开发环境中维护 `YuG-Agents-FS` 受管工作卷与工作空间的运维与开发人员。
+本手册面向在团队或个人长期开发环境中维护 `YuG-Agents-FS` 受管工作卷、工作空间与不可变 Baseline 的运维与开发人员。
 
 ---
 
@@ -11,18 +11,19 @@
 | `volume create` | **管理员** | 创建动态 VHDX、初始化 GPT、格式化 ReFS 并建立目录挂载点（加 `--auto-mount` 可同步注册开机自动挂载） |
 | `volume mount` | **管理员** | Windows 重启后恢复已登记受管卷的目录挂载 |
 | `volume automount enable/disable` | **管理员** | 开启或关闭受管卷的 Windows 任务计划程序开机自动挂载 |
+| `volume recover` | 普通用户可做有限只读预览；**完整核验与补登记需管理员** | 读取底层 VHD 句柄校验 `VirtualDiskId` 与磁盘区段需管理员权限 |
 | `doctor`、`volume list/info`、`volume automount status`、`clone`、`init`、`workspace *`、`baseline *` | **普通用户即可** | 卷挂载完成后，所有日常操作与状态查询无需管理员权限；跨进程协调锁已支持跨权限协同 |
 
 > [!TIP]
-> 建议仅在首次初始化机器或系统重启后打开一次管理员终端完成挂载，日常开发与 Coding Agent 运行一律使用普通用户权限终端。
+> 建议仅在首次建卷、重启重挂或执行受管卷恢复核验时打开管理员终端，日常开发与 Coding Agent 运行一律使用普通用户权限终端。
 
 ---
 
 ## 2. 登记目录一致性（`YUGFS_HOME`）
 
-- 默认登记目录：`%LOCALAPPDATA%\YuG-Agents-FS`（记录受管卷身份、管理根映射等元数据）。
-- 若通过环境变量 `YUGFS_HOME` 指定了自定义登记目录，**后续所有查询、重挂、工作空间与基线命令都必须沿用同一 `YUGFS_HOME`**，否则会找不到对应卷或工作空间登记。
-- **构建产物与测试卷隔离**：若你在源码仓库内测试受管卷，请将受管镜像与登记目录放在独立的持久化目录（不要放在 `target/` 下），避免执行 `cargo clean` 时误删镜像或登记记录。
+- 默认登记目录：`%LOCALAPPDATA%\YuG-Agents-FS`（记录受管卷正式登记 `<volume_id>.json`、建卷操作日志 `journals/`、宿主建卷锁 `locks/` 与工作空间租约 `leases/`）。
+- 若通过环境变量 `YUGFS_HOME` 指定了自定义登记目录，**后续所有查询、重挂、恢复、工作空间与基线命令都必须沿用同一 `YUGFS_HOME`**（`volume mount` / `volume recover` 也支持通过 `--home` 显式传入）。
+- **构建产物与测试卷隔离**：若在源码仓库内测试受管卷，请将受管镜像与登记目录放在独立的持久化目录（不要放在 `target/` 下），避免执行 `cargo clean` 时误删镜像或登记记录。
 
 ---
 
@@ -40,11 +41,12 @@ yugfs volume automount enable <volume-id>
 
 该命令通过 Windows Task Scheduler 2.0 原生接口在 `\YuG-Agents-FS\Mount-<volume-id>` 注册系统启动任务：
 - 以 `NT AUTHORITY\SYSTEM` 最高权限静默运行，直接调用当前 `yugfs.exe volume mount <volume-id> --home <登记目录>`（不经过外部 shell）；
-- 允许电池供电开机运行，失败最多自动重试 3 次，不影响普通用户查看任务状态（`yugfs volume automount status <volume-id>`）。
-- 若之后移动或替换了 `yugfs.exe` 位置，`yugfs doctor` 会发出提醒，管理员重新执行一次 `yugfs volume automount enable <volume-id>` 即可更新路径。
+- 允许电池供电开机运行，失败最多自动重试 3 次，普通用户可通过 `yugfs volume automount status <volume-id>` 查看任务状态；
+- 若之后移动或替换了 `yugfs.exe` 位置，`yugfs doctor` 会发出提醒，管理员重新执行一次 `yugfs volume automount enable <volume-id>` 即可更新路径；
 - 如需关闭，管理员执行 `yugfs volume automount disable <volume-id>`。
 
 ### 3.2 手动恢复挂载步骤
+
 1. 普通或管理员终端运行诊断，确认未挂载的受管卷 ID：
    ```powershell
    yugfs doctor
@@ -54,25 +56,39 @@ yugfs volume automount enable <volume-id>
    ```powershell
    yugfs volume mount <volume-id> --json
    ```
-3. 核对返回结果中 `mounted: true` 且 `blockRefcounting: true`。此操作仅核验 `VirtualDiskId` 与卷 GUID 并恢复目录映射，**绝不会重新格式化**，原有项目、基线与工作空间数据完好保留。
+3. 核对返回结果中 `mounted: true` 且 `blockRefcounting: true`。此操作仅核验 `VirtualDiskId`、磁盘区段与卷 GUID 并恢复目录映射，**绝不会重新格式化**，原有项目、基线与工作空间数据完好保留。
 
 ---
 
-## 4. 动态 VHDX 空间监测与手动压缩
+## 4. 双侧容量预警与动态 VHDX 膨胀监控
 
-### 4.1 为什么删除工作空间后宿主磁盘空间没立刻变小？
+### 4.1 为什么必须同时监控 ReFS 卷内与宿主 NTFS 双侧空间？
 - 删除工作空间或旧基线后，失去最后引用的数据块会在 **ReFS 卷内部立即释放并可复用**。
-- 但动态 VHDX 文件（`storage.vhdx`）的长度在宿主 NTFS 分区上**不会自动收缩**。因此必须分别关注：
-  - `freeBytes`（ReFS 卷内可用空间）
-  - `hostAllocatedBytes`（VHDX 文件在宿主盘的实际占用）
-  - `hostFreeBytes`（宿主 NTFS 分区剩余空间）
+- 但动态 VHDX 文件（`storage.vhdx`）在宿主 NTFS 分区上的实际分配空间**不会自动收缩**。
+- 即使 ReFS 卷内仍显示有上百 GiB 剩余空间，一旦底层宿主 NTFS 分区剩余空间耗尽，动态 VHDX 扩容仍会写入失败甚至导致卷脱机。
 
-### 4.2 日常监测
-定期执行 `yugfs doctor` 或 `yugfs volume info <volume-id>`。当宿主剩余空间低于 10 GiB 或 VHDX 分配明显膨胀时，`doctor` 会在 `warnings` 中给出明确提示。
+### 4.2 内置双侧容量阈值与预检行为
+`yugfs` 已将双侧容量评估接入 `doctor`、`volume create`、`workspace create`、`baseline create` 与 `baseline apply`：
 
-### 4.3 安全压缩步骤（仅在确需回收宿主盘空间时执行）
+| 检查维度 | 告警阈值（`risk: "warning"`） | 硬阻断阈值（`risk: "blocked"` → `DISK_FULL`） | 典型 `issues[].code` |
+|---|---|---|---|
+| **ReFS / 目标卷内剩余空间** | 操作后剩余 `< 5 GiB` | 剩余 `< 512 MiB` 或 `< 需求 + 512 MiB` | `VOLUME_SPACE_LOW` / `VOLUME_SPACE_INSUFFICIENT` |
+| **宿主 NTFS 剩余空间（受管 VHDX）** | 操作后剩余 `< 10 GiB` | 剩余 `< 1 GiB` 或 `< 需求 + 1 GiB` | `HOST_SPACE_LOW` / `HOST_SPACE_INSUFFICIENT` |
+| **动态 VHDX 分配膨胀** | 宿主分配 `≥ 4 GiB`、大于卷内实际占用 `2x` 且估算可回收 `≥ 2 GiB` | 仅告警不硬阻断 | `VHDX_BLOAT` |
+
+触发硬阻断时，命令会拒绝写入并返回 `error.code: "DISK_FULL"`，同时在 JSON `data` 中附带完整 `CapacityReport` 供运维或编排脚本判断具体瓶颈在卷内还是宿主盘。
+
+### 4.3 日常巡检与离线安全压缩
+定期执行：
+```powershell
+yugfs doctor --json
+yugfs volume info <volume-id> --json
+```
+重点关注 `managedVolumes[].capacity` 中的 `risk`、`volumeFreeBytes`、`hostFreeBytes`、`bloatRatio`、`reclaimableEstimateBytes` 与 `suggestions`。
+
+当确认需要回收宿主盘 VHDX 膨胀空间时，严格按以下顺序手工操作：
 1. **先清理卷内冗余数据**：移除不再使用的工作空间（`yugfs workspace remove`）与过期基线（`yugfs baseline prune --keep N`）。
-2. **确认零占用**：关闭所有正在访问该卷的 IDE、终端、构建进程与 Agent，确认没有任何程序持有卷内文件句柄。
+2. **确认零占用**：关闭所有正在访问该卷的 IDE、终端、构建进程与 Agent，确认无任何程序持有卷内文件句柄，并确认无活跃工作空间租约。
 3. **安全卸载镜像**（管理员 PowerShell）：确认安全分离 VHDX（`Dismount-VHD -Path <storage.vhdx>`），切勿在仍有写入或挂载异常时强行断开。
 4. **执行离线压缩**（管理员 PowerShell）：
    ```powershell
@@ -84,11 +100,128 @@ yugfs volume automount enable <volume-id>
    ```
 
 > [!CAUTION]
-> **严禁在挂载状态下强行压缩、移动或直接删除 `storage.vhdx` 镜像文件！** 直接强行分离可能导致重挂后文件系统数据损坏（详见 [原生卷实验反例](../archive/experiments/native-volume.md)）。若机器条件允许，长期高强度使用推荐直接划分物理分区作为 Windows Dev Drive（ReFS），可彻底避免动态 VHDX 膨胀。
+> **严禁在挂载状态下强行压缩、移动或直接删除 `storage.vhdx` 镜像文件！** 强制分离可能导致重挂后文件系统数据损坏（详见 [原生卷实验反例](../archive/experiments/native-volume.md)）。若机器条件允许，长期高强度使用推荐直接划分物理分区作为 Windows Dev Drive（ReFS），可彻底避免动态 VHDX 膨胀。
 
 ---
 
-## 5. 中断与故障恢复流程
+## 5. 工作空间安全删除故障处置
+
+非 `--force` 模式下，`yugfs workspace remove` 会执行多项数据保护拦截。遇到拒绝时，请先用只读详情定位具体原因，**不要习惯性直接加 `--force`**：
+
+```powershell
+yugfs workspace info <目标> --json
+```
+
+### 5.1 未保存的 detached HEAD 提交（`UNSAVED_COMMITS`）
+- **原因**：`headPreservation` 为 `unsaved-detached`（或 `unknown`），表示工作空间处于游离头指针状态且当前提交未被任何本地分支、标签或远程引用指向，直接删除会导致提交变成悬空对象并在后续 GC 中永久丢失。
+- **处置步骤**：
+  1. 在工作空间内核实提交内容：
+     ```powershell
+     git -C "<工作空间路径>" log -n 5 --oneline
+     ```
+  2. 需要保留成果时，创建本地分支保存该提交：
+     ```powershell
+     git -C "<工作空间路径>" switch -c <新分支名>
+     # 或在主仓直接按 commit OID 建分支：
+     git -C "<主仓路径>" branch <新分支名> <actualHead>
+     ```
+  3. 建分支后再重新执行 `yugfs workspace remove <目标>`（注意不要加 `--delete-branch`）。
+  4. 若明确确认要放弃该提交，再显式执行 `yugfs workspace remove <目标> --force`。
+
+### 5.2 未知忽略文件或敏感文件拦截（`UNKNOWN_IGNORED_FILES`）
+- **原因**：工作空间存在被 `.gitignore` 忽略、但**未登记为受管缓存路径**的文件（例如 `.env`、本地密钥、手工调试数据或用户自行生成的非受管构建目录），或受管缓存目录内检测到敏感文件。
+- **处置步骤**：
+  1. 查看 `yugfs workspace info <目标> --json` 中的 `unknownIgnoredCount`、`unknownIgnoredSample` 与 `managedCachePaths`。
+  2. 检查对应目录，将 `.env`、凭据、手工数据或日志移走备份；若是临时垃圾文件可自行清理。
+  3. 再次执行 `yugfs workspace remove <目标>`；若已人工确认整目录均可丢弃，可显式使用 `--force`。
+  4. 若遇到 `DIRTY_WORKSPACE`（`trackedModifiedCount > 0` 或 `untrackedCount > 0`），先在工作空间执行 `git status` 提交、储藏或移走改动后再删除。
+
+### 5.3 活跃租约、构建锁与 Git 锁处置（`WORKSPACE_IN_USE` / `FILE_IN_USE` / `WORKSPACE_LOCKED`）
+- **原因**：
+  - 存在活跃协作式外部租约（`activeLeases` 非空，`usageState: "leased"`）；
+  - 检测到活跃构建锁（如 `target/.cargo-lock` 或子 profile 锁，`activeBuildDetected: true`、`usageState: "building"`）；
+  - 当前终端工作目录正位于目标工作空间内（`FILE_IN_USE`）；
+  - Git Worktree 被 `git worktree lock` 锁定（`WORKSPACE_LOCKED`）。
+- **处置步骤**：
+  1. 查看当前活跃租约：
+     ```powershell
+     yugfs workspace lease list <目标> --json
+     ```
+  2. 核对 `holder`、`purpose`、`pid` 与 `active` 字段：等待对应任务结束并自然释放；若确认持有方已不再需要占用，由持有方或运维执行释放：
+     ```powershell
+     yugfs workspace lease release <目标> <租约ID>
+     ```
+  3. 若为活跃构建锁，请等待 `cargo` 等构建进程退出；若为终端目录占用，先 `cd` 切出目标目录；若为 Git 锁定，核实后执行 `git -C "<主仓>" worktree unlock "<路径>"`。
+  4. **边界说明**：协作式 Lease 与构建锁探测仅覆盖接入 `yugfs` 的调用方及已知构建锁文件，**无法拦截任意未接入外部进程**（如后台打开文件的编辑器或自定义脚本）。清理前仍需确认无外部任务仍在写入。
+
+---
+
+## 6. 受限 Git 全局清理运维流程（`workspace prune-git`）
+
+为避免误删其他工具（如 T3 Code、IDE）创建或位于离线/未挂载卷上的 Git Worktree，`workspace remove` 与 `workspace recover` 仅定向注销目标记录，**绝不静默调用仓库级 `git worktree prune`**。
+
+当需要清理仓库中残留的失效 Git Worktree 元数据时，严格遵循两步流程：
+
+1. **先只读预览并核查归属**：
+   ```powershell
+   yugfs workspace prune-git --repo "<主仓路径>" --dry-run --json
+   ```
+   逐条检查 `data.candidates[]`：
+   - `managedByYugfs: true`：属于 YuGFS 登记记录对应的工作树；
+   - `managedByYugfs: false`：属于**外部工具创建或当前离线/未挂载卷**上的工作树（此时 `warnings` 会发出高风险提醒）。
+2. **确认不会误伤外部或离线 Worktree 后显式执行**：
+   - 若列表中存在未挂载受管卷上的 Worktree，应先恢复挂载对应受管卷，而不是执行 prune；
+   - 确认所有候选均可安全修剪后，显式传入 `--yes` 执行：
+     ```powershell
+     yugfs workspace prune-git --repo "<主仓路径>" --yes --json
+     ```
+
+---
+
+## 7. Volume Operation Journal 故障恢复流程（`volume recover`）
+
+每次执行 `yugfs volume create` 前，引擎都会先持有宿主目录互斥锁（`<YUGFS_HOME>/locks/`）并在 `<YUGFS_HOME>/journals/<operationId>.json` 持久化阶段操作日志。若建卷过程中遭遇进程强杀、异常中断或 `doctor` 提示存在未清理的建卷日志，请按以下流程恢复：
+
+### 7.1 标准恢复步骤
+
+1. **只读预览诊断结果**（完整虚拟磁盘核验请使用管理员终端）：
+   ```powershell
+   yugfs volume recover --dry-run --json
+   # 若使用非默认登记目录，可显式指定 --home：
+   yugfs volume recover --dry-run --home "<登记目录>" --json
+   ```
+2. **按分项 `action` 与 `kind` 核对现场**：
+   - `action: "skipped"`（`healthy` / `in-progress`）：健康受管卷或正有并发建卷锁持有中，自动跳过；
+   - `action: "would_recover"`：满足严格安全条件，可由命令自动幂等修复（见下表）；
+   - `action: "manual_required"`：存在风险或身份不确定，必须先人工核查（见 7.2）。
+3. **执行安全自动恢复**（确认预览结果无误后移除 `--dry-run`）：
+   ```powershell
+   yugfs volume recover --json
+   # 如需仅针对单个卷或操作日志恢复，可追加 ID：
+   yugfs volume recover <volume-id|operation-id> --json
+   ```
+
+仅以下两类场景会被自动恢复：
+- `incomplete-before-vhdx`：中断发生在创建 VHDX 之前、磁盘无残留镜像且挂载目录无用户数据 → 仅清理过期操作日志，不删除任何目录。
+- `mounted-unregistered`：已挂载未登记卷经实时交叉核验，确认宿主目录 ID、镜像文件 ID、挂载入口 ID、`VirtualDiskId`、`BusType == 15`、GPT 分区表、卷 GUID、磁盘区段及 ReFS 块克隆能力全部与日志匹配，且不违反用户数据保护规则 → 原子补写正式登记 `<volume_id>.json` 并清理操作日志。
+
+### 7.2 各类 `manual_required` 场景的安全处置原则
+
+> [!CAUTION]
+> **核心铁律**：`volume recover` 绝不自动删除 `storage.vhdx`、绝不重新格式化或重新分区、绝不强制卸载、绝不自动删除或覆盖损坏的登记记录与操作日志。人工处置时同样必须先确认数据归属，严禁盲目覆盖或强删。
+
+| `kind` | 现场含义 | 安全人工处置原则 |
+|---|---|---|
+| `unregistered-vhdx` | 存在未登记且未附加的 `storage.vhdx`（多见于刚建镜像即中断或重启残留） | 核实镜像是否为空或无有效业务数据；确认无需保留后再手工删除 `storage.vhdx` 与对应操作日志，然后重新 `volume create` |
+| `attached-unmounted-disk` | 虚拟磁盘已附加（可能处于 RAW / 已初始化 / 已分区 / 已格式化阶段），但未挂载且未登记 | 在磁盘管理或管理员 PowerShell 中核查盘号、分区与内容，确认无有效数据后安全分离虚拟磁盘（`Dismount-VHD`）并清理残留文件，再重建 |
+| `unregistered-volume` | 发现无正式登记且无操作日志的受管布局挂载卷（末级目录为 `yugfs.volume`，卷内为空） | 缺少对象身份基线，不可盲目补登记；核实来源是否属于其他 `YUGFS_HOME` 登记目录，确认后再决定切回原 `YUGFS_HOME` 或手工安全卸载 |
+| `unregistered-with-user-data` | 未登记挂载点或空挂载目录中检测到非系统用户文件 | **最高优先级保护用户数据**：严禁删除、格式化或强制卸载，先完整备份并核实目录内用户文件归属后再手工处理 |
+| `corrupted-record` / `corrupted-journal` | `<volume_id>.json` 或 `journals/<op_id>.json` JSON 损坏或校验失败 | 保留原损坏文件作为排查依据，对照宿主目录与当前磁盘状态人工修复或重建登记，切勿直接删除 VHDX |
+| `identity-mismatch` | 宿主目录、VHDX 镜像、挂载入口、`VirtualDiskId`、卷 GUID、磁盘区段或总线类型与记录不一致 | 疑似目录/镜像被替换或指向非预期卷/物理盘；立即停止自动化操作，逐项核实路径与磁盘归属，绝不强行覆盖登记 |
+
+---
+
+## 8. 工作空间与基线中断恢复流程
 
 当 `workspace create`、`baseline create` 或大目录传输因 `Ctrl+C`、`Ctrl+Break` 或进程崩溃中断时：
 
@@ -97,7 +230,7 @@ yugfs volume automount enable <volume-id>
    yugfs workspace recover --dry-run --json
    yugfs baseline recover --dry-run --json
    ```
-2. **核对输出**：确认待清理项仅包含未完成（`Creating` / `Cloning` / `Failed`）的残缺对象与孤立暂存目录。
+2. **核对输出**：确认待清理项仅包含未完成（`Creating` / `Incomplete` / `Failed`）的残缺对象与孤立暂存目录。
 3. **执行安全清理**：
    ```powershell
    yugfs workspace recover --json
@@ -105,6 +238,36 @@ yugfs volume automount enable <volume-id>
    ```
 
 ### 恢复安全保护机制
-- **默认保护用户成果**：已处于 `Ready` 状态、持活跃锁中、或包含未提交修改的工作空间不会被自动删除。
+- **默认保护用户成果**：已处于 `Ready` 状态、持活跃锁或活跃租约中、含未提交修改/未知忽略文件/未保存 detached 提交的工作空间不会被自动删除。
 - **损坏记录保护**：若检测到登记记录文件损坏，引擎会自动暂停孤立临时目录清理并明确报错，防止误删归属不明的数据。
 - **创建失败现场核对**：若 `workspace create` 失败，请检查返回 JSON 中 `data.workspace` 下的 `directoryCreated`、`workspaceCreated`、`sourceReady`、`cacheComplete` 以及 `transfers[].plan.published` 和 `data.failure`，确认 Git 登记与清理状态后再重试。
+
+---
+
+## 9. Baseline 完整性校验与篡改处置
+
+### 9.1 不可变性保证边界
+受管 Baseline 发布后标记为 `immutabilityMode: "logical-immutable+readonly-attribute+sha256-manifest"`：
+- **逻辑不可变**：`yugfs` 约定基线仅用于只读派生与注入，严禁在基线目录内原地构建；
+- **OS 只读属性保护**：发布时对基线内普通文件设置 `FILE_ATTRIBUTE_READONLY`（`readonlyProtected: true`），防止普通外部工具误写（但不替代同权限用户的 OS 权限隔离）；
+- **流式 SHA-256 内容摘要**：发布时记录每个缓存条目的 `contentDigest` 与 `fileCount`，后续派生、注入及主动核查时均在共享读锁下复核。
+
+### 9.2 主动完整性巡检
+```powershell
+yugfs baseline info <基线ID或名称> --verify --json
+```
+核查三种可能结果：
+1. **完整通过**：返回退出码 `0`，`integrityVerified: true` 且 `integrity.intact: true`。
+2. **旧版基线兼容告警**：若基线创建于早期版本（记录缺少 `contentDigest`），返回退出码 `0`，`integrity.legacyDigestMissing: true` 并在 `warnings` 中提示“仅完成目录身份与元数据核验”。建议尽快在干净源码与构建树上重新发布新版 Baseline，以获得完整内容哈希与只读保护。
+3. **检测到篡改（`BASELINE_TAMPERED`）**：返回退出码 `1`，`error.code: "BASELINE_TAMPERED"`，且 `data`（`BaselineIntegrityReport`）指明具体被修改的条目路径、预期与实际摘要或文件数差异。
+
+### 9.3 篡改后的安全处置步骤
+1. **停止复用**：被篡改的 Baseline 已被自动阻断（`workspace create --baseline` 与 `baseline apply` 均会返回 `BASELINE_TAMPERED` 拒绝使用），切勿手工修改登记 JSON 绕过校验。
+2. **排查外部写入来源**：确认是否有构建命令、IDE 索引或脚本误指向了 `.yug/baselines/...` 目录。
+3. **移除损坏基线并重建**：
+   ```powershell
+   yugfs baseline remove <基线ID或名称> --dry-run --json
+   yugfs baseline remove <基线ID或名称> --json
+   # 从已验证且停写的干净工作树重新发布：
+   yugfs baseline create --source "<干净工作树>" --source-stable --name "<名称>" --json
+   ```
