@@ -736,6 +736,12 @@ pub fn query_history(cfg: &StatsConfig, filter: &HistoryFilter) -> Result<Histor
     page_params.push(SqlValue::from(i64::try_from(limit).unwrap_or(50)));
     page_params.push(SqlValue::from(i64::try_from(filter.offset).unwrap_or(0)));
 
+    let db_schema_ver = read_schema_version(store.conn()).unwrap_or(1);
+    let runtime_col = if db_schema_ver >= 3 {
+        "e.runtime_env"
+    } else {
+        "NULL"
+    };
     let select_sql = format!(
         "SELECT e.operation_id, e.build_id, b.version, b.git_commit, b.build_profile,
                 e.project_id, p.display_name, e.workspace_id, e.volume_id, e.kind,
@@ -743,7 +749,7 @@ pub fn query_history(cfg: &StatsConfig, filter: &HistoryFilter) -> Result<Histor
                 e.requested_mode, e.actual_mode, e.clone_supported, e.clone_verified,
                 e.scanned_files, e.logical_bytes, e.cloned_bytes, e.written_bytes, e.partial_bytes,
                 e.recovered_items, e.counts_json, e.timings_json, e.error_code, e.error_stage,
-                e.data_complete, e.event_schema_version
+                {runtime_col}, e.data_complete, e.event_schema_version
          FROM operation_events e
          JOIN builds b ON b.build_id = e.build_id
          LEFT JOIN projects p ON p.project_id = e.project_id
@@ -1036,18 +1042,24 @@ pub fn export_events_stream(
         return Ok(0);
     };
 
-    let mut sql = String::from(
+    let db_schema_ver = read_schema_version(store.conn()).unwrap_or(1);
+    let runtime_col = if db_schema_ver >= 3 {
+        "e.runtime_env"
+    } else {
+        "NULL"
+    };
+    let mut sql = format!(
         "SELECT e.operation_id, e.build_id, b.version, b.git_commit, b.build_profile,
                 e.project_id, p.display_name, e.workspace_id, e.volume_id, e.kind,
                 e.started_at_utc_ms, e.finished_at_utc_ms, e.status, e.duration_ms,
                 e.requested_mode, e.actual_mode, e.clone_supported, e.clone_verified,
                 e.scanned_files, e.logical_bytes, e.cloned_bytes, e.written_bytes, e.partial_bytes,
                 e.recovered_items, e.counts_json, e.timings_json, e.error_code, e.error_stage,
-                e.data_complete, e.event_schema_version
+                {runtime_col}, e.data_complete, e.event_schema_version
          FROM operation_events e
          JOIN builds b ON b.build_id = e.build_id
          LEFT JOIN projects p ON p.project_id = e.project_id
-         WHERE 1=1",
+         WHERE 1=1"
     );
     let mut params_vec: Vec<SqlValue> = Vec::new();
     append_event_filters(
@@ -1272,8 +1284,9 @@ fn map_operation_event_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Operatio
         timings_json: row.get(25)?,
         error_code: row.get(26)?,
         error_stage: row.get(27)?,
-        data_complete: row.get::<_, i64>(28)? != 0,
-        event_schema_version: u32::try_from(row.get::<_, i64>(29)?).unwrap_or(1),
+        runtime_env: row.get(28)?,
+        data_complete: row.get::<_, i64>(29)? != 0,
+        event_schema_version: u32::try_from(row.get::<_, i64>(30)?).unwrap_or(1),
     })
 }
 

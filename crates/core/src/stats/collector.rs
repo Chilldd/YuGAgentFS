@@ -4,7 +4,7 @@ use super::{
     OperationStats,
     event::{
         DeepSample, OperationEvent, OperationStatus, PersistenceStatus, STATS_SCHEMA_VERSION,
-        VolumeSample, current_build_identity, project_identity_from_key,
+        VolumeSample, current_build_identity, current_runtime_env, project_identity_from_key,
     },
     store::{StatsConfig, StatsStore, record_diagnostic_for},
 };
@@ -438,6 +438,7 @@ impl OperationCollector {
             timings_json: self.timings_json.clone(),
             error_code,
             error_stage,
+            runtime_env: Some(current_runtime_env().to_owned()),
             data_complete: self.data_complete,
             event_schema_version: STATS_SCHEMA_VERSION,
         };

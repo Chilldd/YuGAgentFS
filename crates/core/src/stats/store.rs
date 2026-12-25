@@ -566,14 +566,14 @@ impl StatsStore {
                     requested_mode, actual_mode, clone_supported, clone_verified,
                     scanned_files, logical_bytes, cloned_bytes, written_bytes, partial_bytes,
                     recovered_items, counts_json, timings_json, error_code, error_stage,
-                    data_complete, event_schema_version
+                    runtime_env, data_complete, event_schema_version
                 ) VALUES (
                     ?1, ?2, ?3, ?4, ?5, ?6,
                     ?7, ?8, ?9, ?10,
                     ?11, ?12, ?13, ?14,
                     ?15, ?16, ?17, ?18, ?19,
                     ?20, ?21, ?22, ?23, ?24,
-                    ?25, ?26
+                    ?25, ?26, ?27
                 )",
                 params![
                     ev.operation_id,
@@ -600,6 +600,7 @@ impl StatsStore {
                     ev.timings_json,
                     ev.error_code,
                     ev.error_stage,
+                    ev.runtime_env,
                     i64::from(complete),
                     i64::from(ev.event_schema_version),
                 ],
@@ -880,7 +881,7 @@ fn migrate_if_needed(conn: &Connection) -> Result<()> {
         let tx = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
         let mut current_ver: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
         if current_ver == 0 {
-            tx.execute_batch(SCHEMA_V2_SQL)?;
+            tx.execute_batch(SCHEMA_V3_SQL)?;
             tx.pragma_update(None, "user_version", STATS_SCHEMA_VERSION)?;
             current_ver = i64::from(STATS_SCHEMA_VERSION);
         }
@@ -895,6 +896,19 @@ fn migrate_if_needed(conn: &Connection) -> Result<()> {
                 tx.execute("ALTER TABLE deep_samples ADD COLUMN volume_id TEXT", [])?;
             }
             tx.execute_batch(MIGRATE_V1_TO_V2_INDEXES_SQL)?;
+            tx.pragma_update(None, "user_version", 2i64)?;
+            current_ver = 2;
+        }
+        if current_ver == 2 {
+            if !table_has_column(&tx, "builds", "source_fingerprint")? {
+                tx.execute("ALTER TABLE builds ADD COLUMN source_fingerprint TEXT", [])?;
+            }
+            if !table_has_column(&tx, "operation_events", "runtime_env")? {
+                tx.execute(
+                    "ALTER TABLE operation_events ADD COLUMN runtime_env TEXT",
+                    [],
+                )?;
+            }
             tx.pragma_update(None, "user_version", STATS_SCHEMA_VERSION)?;
         }
         tx.commit()
@@ -909,14 +923,15 @@ fn upsert_build_sql(
 ) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT OR IGNORE INTO builds (
-            build_id, version, git_commit, git_dirty, build_profile,
+            build_id, version, git_commit, git_dirty, source_fingerprint, build_profile,
             target_triple, stats_schema_version, first_seen_utc_ms
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             build.build_id,
             build.version,
             build.git_commit,
             build.git_dirty.map(i64::from),
+            build.source_fingerprint,
             build.build_profile,
             build.target_triple,
             i64::from(build.stats_schema_version),
@@ -964,12 +979,13 @@ CREATE INDEX IF NOT EXISTS idx_deep_samples_volume_time
     ON deep_samples(volume_id, sampled_at_utc_ms);
 "#;
 
-const SCHEMA_V2_SQL: &str = r#"
+const SCHEMA_V3_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS builds (
     build_id TEXT PRIMARY KEY,
     version TEXT NOT NULL,
     git_commit TEXT,
     git_dirty INTEGER,
+    source_fingerprint TEXT,
     build_profile TEXT NOT NULL,
     target_triple TEXT NOT NULL,
     stats_schema_version INTEGER NOT NULL,
@@ -1008,6 +1024,7 @@ CREATE TABLE IF NOT EXISTS operation_events (
     timings_json TEXT,
     error_code TEXT,
     error_stage TEXT,
+    runtime_env TEXT,
     data_complete INTEGER NOT NULL,
     event_schema_version INTEGER NOT NULL
 );

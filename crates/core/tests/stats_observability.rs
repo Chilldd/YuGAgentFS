@@ -7,9 +7,9 @@ use yugfs_core::{
         BuildIdentity, CapacityQueryFilter, CompareFilter, ExportFormat, HistoryFilter,
         OperationCollector, OperationEvent, OperationStatus, PruneOptions, STATS_SCHEMA_VERSION,
         StatsConfig, StatsStore, SummaryFilter, SummaryGroupBy, TimeRange, VolumeSample,
-        compare_versions, compute_latency_summary, current_build_identity, export_events_stream,
-        nearest_rank, parse_timestamp_utc_ms, prune_stats, query_capacity, query_history,
-        query_summary, query_versions, stats_status,
+        compare_versions, compute_build_id, compute_latency_summary, current_build_identity,
+        export_events_stream, nearest_rank, parse_timestamp_utc_ms, prune_stats, query_capacity,
+        query_history, query_summary, query_versions, stats_status,
     },
 };
 
@@ -18,6 +18,7 @@ fn sample_build(version: &str, commit: &str, profile: &str) -> BuildIdentity {
         version: version.into(),
         git_commit: Some(commit.into()),
         git_dirty: Some(false),
+        source_fingerprint: Some(format!("fp-{commit}")),
         build_profile: profile.into(),
         target_triple: "x86_64-pc-windows-msvc".into(),
         build_id: format!("{version}-{commit}-{profile}"),
@@ -73,6 +74,7 @@ fn sample_event(
         } else {
             None
         },
+        runtime_env: Some("windows-x86_64-cpu16".into()),
         data_complete: true,
         event_schema_version: STATS_SCHEMA_VERSION,
     }
@@ -86,6 +88,58 @@ fn build_identity_populates_version_profile_and_schema() {
     assert!(!id.build_id.is_empty());
     assert!(!id.build_profile.is_empty());
     assert!(!id.target_triple.is_empty());
+    assert!(
+        id.source_fingerprint
+            .as_deref()
+            .is_some_and(|fp| fp.len() == 16 && fp.bytes().all(|b| b.is_ascii_hexdigit())),
+        "expected 16-hex source fingerprint, got {:?}",
+        id.source_fingerprint
+    );
+    assert!(
+        id.git_dirty.is_some(),
+        "expected automatic git dirty detection inside git repo"
+    );
+
+    // 同一 Git Commit 下两次不同的未提交源码修改，必须生成不同的 Build ID
+    let clean = compute_build_id(
+        "0.1.0",
+        Some("e4254de880d0"),
+        Some(false),
+        Some("1111111111111111"),
+        "release",
+        "x86_64-pc-windows-msvc",
+        "default",
+    );
+    let dirty_a = compute_build_id(
+        "0.1.0",
+        Some("e4254de880d0"),
+        Some(true),
+        Some("2222222222222222"),
+        "release",
+        "x86_64-pc-windows-msvc",
+        "default",
+    );
+    let dirty_b = compute_build_id(
+        "0.1.0",
+        Some("e4254de880d0"),
+        Some(true),
+        Some("3333333333333333"),
+        "release",
+        "x86_64-pc-windows-msvc",
+        "default",
+    );
+    let dirty_a_again = compute_build_id(
+        "0.1.0",
+        Some("e4254de880d0"),
+        Some(true),
+        Some("2222222222222222"),
+        "release",
+        "x86_64-pc-windows-msvc",
+        "default",
+    );
+    assert_ne!(clean, dirty_a);
+    assert_ne!(dirty_a, dirty_b);
+    assert_eq!(dirty_a, dirty_a_again);
 }
 
 #[test]
@@ -896,4 +950,146 @@ fn schema_v1_database_upgrades_seamlessly_to_current_version_and_remains_readabl
     let upgraded = stats_status(&cfg).unwrap();
     assert_eq!(upgraded.db_schema_version, Some(STATS_SCHEMA_VERSION));
     assert_eq!(upgraded.deep_sample_count, 1);
+}
+
+#[test]
+fn version_comparison_detects_workload_storage_and_runtime_env_mismatch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = StatsConfig::with_home(tmp.path()).unwrap();
+    let mut store = StatsStore::open_write(&cfg).unwrap();
+
+    let b1 = sample_build("0.1.0", "1111aaaa1111aaaa", "release");
+    let b2 = sample_build("0.1.1", "2222bbbb2222bbbb", "release");
+    let mut b3 = sample_build("0.1.2", "3333cccc3333cccc", "release");
+    b3.git_dirty = Some(true);
+
+    // b1: 20 次操作，每次 10 文件、10 KiB、ReFS clone_supported=true、cpu16
+    for i in 0..20u64 {
+        let mut ev = sample_event(
+            &format!("cmp-b1-{i}"),
+            &b1,
+            "workspace.derive",
+            1_700_000_000_000 + i * 1000,
+            100,
+            OperationStatus::Succeeded,
+            Some(10 * 1024),
+            Some(0),
+        );
+        ev.scanned_files = Some(10);
+        ev.logical_bytes = Some(10 * 1024);
+        ev.clone_supported = Some(true);
+        ev.runtime_env = Some("windows-x86_64-cpu16".into());
+        store.record_operation(&b1, &ev).unwrap();
+    }
+
+    // b2: 20 次操作，但每次 500 文件、50 MiB（工作量相差 50x / 5000x！）且 clone_supported=false
+    for i in 0..20u64 {
+        let mut ev = sample_event(
+            &format!("cmp-b2-{i}"),
+            &b2,
+            "workspace.derive",
+            1_700_100_000_000 + i * 1000,
+            800,
+            OperationStatus::Succeeded,
+            Some(0),
+            Some(50 * 1024 * 1024),
+        );
+        ev.scanned_files = Some(500);
+        ev.logical_bytes = Some(50 * 1024 * 1024);
+        ev.clone_supported = Some(false);
+        ev.runtime_env = Some("windows-x86_64-cpu16".into());
+        store.record_operation(&b2, &ev).unwrap();
+    }
+
+    // b3: 20 次操作，同工作量同模式，但不同运行环境 cpu8 + dirty build
+    for i in 0..20u64 {
+        let mut ev = sample_event(
+            &format!("cmp-b3-{i}"),
+            &b3,
+            "workspace.derive",
+            1_700_200_000_000 + i * 1000,
+            120,
+            OperationStatus::Succeeded,
+            Some(10 * 1024),
+            Some(0),
+        );
+        ev.scanned_files = Some(10);
+        ev.logical_bytes = Some(10 * 1024);
+        ev.clone_supported = Some(true);
+        ev.runtime_env = Some("windows-x86_64-cpu8".into());
+        store.record_operation(&b3, &ev).unwrap();
+    }
+    drop(store);
+
+    // 1. b1 vs b2: 工作量与块克隆能力差异巨大 -> 必须判为 incomparable，避免误导性结论
+    let cmp_incomp = compare_versions(
+        &cfg,
+        &CompareFilter {
+            before_version: "0.1.0".into(),
+            after_version: "0.1.1".into(),
+            from_commit: None,
+            to_commit: None,
+            operation_kind: Some("workspace.derive".into()),
+            repo: None,
+            project_id: Some("proj-demo-0001".into()),
+            actual_mode: Some("lightweight".into()),
+            build_profile: Some("release".into()),
+            range: TimeRange::default(),
+        },
+    )
+    .unwrap();
+    assert_eq!(cmp_incomp.comparability, "incomparable");
+    assert!(
+        cmp_incomp.caveats.iter().any(|c| c.contains("文件数相差")),
+        "{:?}",
+        cmp_incomp.caveats
+    );
+    assert!(
+        cmp_incomp
+            .caveats
+            .iter()
+            .any(|c| c.contains("逻辑字节数相差")),
+        "{:?}",
+        cmp_incomp.caveats
+    );
+    assert!(
+        cmp_incomp.caveats.iter().any(|c| c.contains("块克隆能力")),
+        "{:?}",
+        cmp_incomp.caveats
+    );
+
+    // 2. b1 vs b3: 工作量与存储模式一致，但运行环境不同 + dirty 构建 -> 降级为 partial 并明确提示
+    let cmp_partial = compare_versions(
+        &cfg,
+        &CompareFilter {
+            before_version: "0.1.0".into(),
+            after_version: "0.1.2".into(),
+            from_commit: None,
+            to_commit: None,
+            operation_kind: Some("workspace.derive".into()),
+            repo: None,
+            project_id: Some("proj-demo-0001".into()),
+            actual_mode: Some("lightweight".into()),
+            build_profile: Some("release".into()),
+            range: TimeRange::default(),
+        },
+    )
+    .unwrap();
+    assert_eq!(cmp_partial.comparability, "partial");
+    assert!(
+        cmp_partial
+            .caveats
+            .iter()
+            .any(|c| c.contains("运行环境标识存在差异")),
+        "{:?}",
+        cmp_partial.caveats
+    );
+    assert!(
+        cmp_partial
+            .caveats
+            .iter()
+            .any(|c| c.contains("gitDirty=true")),
+        "{:?}",
+        cmp_partial.caveats
+    );
 }

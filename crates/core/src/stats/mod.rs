@@ -21,7 +21,7 @@ pub use collector::{
 };
 pub use compare::{
     CompareDelta, CompareFilter, CompareReport, LatencySummary, MIN_RECOMMENDED_SAMPLES,
-    VersionSliceMetrics, compare_versions, compute_latency_summary, nearest_rank,
+    VersionSliceMetrics, WorkloadSummary, compare_versions, compute_latency_summary, nearest_rank,
 };
 pub use deep::{
     DeepProbeOptions, FileExtentSummary, probe_deep_clusters, probe_deep_clusters_multi,
@@ -29,8 +29,8 @@ pub use deep::{
 };
 pub use event::{
     BuildIdentity, DeepSample, OperationEvent, OperationStatus, PersistenceStatus,
-    STATS_SCHEMA_VERSION, StatsDiagnosticEntry, StatsStatus, VolumeSample, current_build_identity,
-    project_identity_from_key,
+    STATS_SCHEMA_VERSION, StatsDiagnosticEntry, StatsStatus, VolumeSample, compute_build_id,
+    current_build_identity, current_runtime_env, project_identity_from_key,
 };
 pub use query::{
     CapacityHistoryReport, CapacityPeriodSummary, CapacityQueryFilter, DEFAULT_HISTORY_LIMIT,

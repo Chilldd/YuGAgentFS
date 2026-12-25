@@ -567,7 +567,10 @@ pub fn show(cmd: &str, v: &Value) {
             };
             let profile = v["buildProfile"].as_str().unwrap_or("unknown");
             let target = v["targetTriple"].as_str().unwrap_or("unknown");
-            println!("yugfs {ver} (commit {commit}{dirty}, profile {profile}, target {target})");
+            let build_id = v["buildId"].as_str().unwrap_or("unknown");
+            println!(
+                "yugfs {ver} (build {build_id}, commit {commit}{dirty}, profile {profile}, target {target})"
+            );
         }
         "stats summary" => {
             if v["hasRecords"] != Value::Bool(true) {
@@ -729,16 +732,24 @@ pub fn show(cmd: &str, v: &Value) {
                 v["comparability"].as_str().unwrap_or("")
             );
             println!(
-                "  before: 样本 {}  P50 {:?} ms  P95 {:?} ms",
+                "  before: 样本 {}  P50 {:?} ms  P95 {:?} ms  中位文件 {:?}  中位字节 {:?}",
                 v["before"]["latency"]["sampleCount"],
                 v["before"]["latency"]["p50Ms"].as_u64(),
-                v["before"]["latency"]["p95Ms"].as_u64()
+                v["before"]["latency"]["p95Ms"].as_u64(),
+                v["before"]["workload"]["medianScannedFiles"].as_u64(),
+                v["before"]["workload"]["medianLogicalBytes"]
+                    .as_u64()
+                    .map(fmt_bytes)
             );
             println!(
-                "  after:  样本 {}  P50 {:?} ms  P95 {:?} ms",
+                "  after:  样本 {}  P50 {:?} ms  P95 {:?} ms  中位文件 {:?}  中位字节 {:?}",
                 v["after"]["latency"]["sampleCount"],
                 v["after"]["latency"]["p50Ms"].as_u64(),
-                v["after"]["latency"]["p95Ms"].as_u64()
+                v["after"]["latency"]["p95Ms"].as_u64(),
+                v["after"]["workload"]["medianScannedFiles"].as_u64(),
+                v["after"]["workload"]["medianLogicalBytes"]
+                    .as_u64()
+                    .map(fmt_bytes)
             );
             if let Some(p50_pct) = v["delta"]["p50ChangePct"].as_f64() {
                 println!("  P50 变化：{p50_pct:+.2}%");

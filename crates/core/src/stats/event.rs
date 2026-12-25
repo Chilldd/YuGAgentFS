@@ -2,9 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::sync::OnceLock;
 
 /// 统计数据库与事件契约的 schema 版本（独立于软件版本号）。
-pub const STATS_SCHEMA_VERSION: u32 = 2;
+pub const STATS_SCHEMA_VERSION: u32 = 3;
 
 /// 编译期注入的二进制构建身份。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -15,10 +16,65 @@ pub struct BuildIdentity {
     pub git_commit: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git_dirty: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_fingerprint: Option<String>,
     pub build_profile: String,
     pub target_triple: String,
     pub build_id: String,
     pub stats_schema_version: u32,
+}
+
+/// 根据版本号、Git 提交、Dirty 状态、源码树指纹、Profile、目标平台与编译特性生成确定性 `build_id`。
+///
+/// 同一 Git Commit 下若修改源码重新构建，`source_fingerprint` 必然变化，从而生成不同的 `build_id`。
+pub fn compute_build_id(
+    version: &str,
+    git_commit: Option<&str>,
+    git_dirty: Option<bool>,
+    source_fingerprint: Option<&str>,
+    build_profile: &str,
+    target_triple: &str,
+    features: &str,
+) -> String {
+    let mut h = Sha256::new();
+    h.update(version.as_bytes());
+    h.update(b"|");
+    h.update(git_commit.unwrap_or("none").as_bytes());
+    h.update(b"|");
+    h.update(
+        match git_dirty {
+            Some(true) => "dirty",
+            Some(false) => "clean",
+            None => "unknown",
+        }
+        .as_bytes(),
+    );
+    h.update(b"|");
+    h.update(source_fingerprint.unwrap_or("none").as_bytes());
+    h.update(b"|");
+    h.update(build_profile.as_bytes());
+    h.update(b"|");
+    h.update(target_triple.as_bytes());
+    h.update(b"|");
+    h.update(features.as_bytes());
+    let digest = format!("{:x}", h.finalize());
+    format!("{version}-{}", &digest[..12])
+}
+
+/// 返回轻量级运行环境标识（进程内缓存一次，用于版本性能对比时识别跨机器/跨硬件环境差异）。
+pub fn current_runtime_env() -> &'static str {
+    static ENV_SIG: OnceLock<String> = OnceLock::new();
+    ENV_SIG.get_or_init(|| {
+        let cpus = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(0);
+        format!(
+            "{}-{}-cpu{}",
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            cpus
+        )
+    })
 }
 
 /// 返回当前运行二进制的构建身份。
@@ -33,6 +89,14 @@ pub fn current_build_identity() -> BuildIdentity {
         "false" => Some(false),
         _ => None,
     });
+    let source_fingerprint = option_env!("YUGFS_BUILD_SOURCE_FINGERPRINT")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let features = option_env!("YUGFS_BUILD_FEATURES")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("default");
     let build_profile = option_env!("YUGFS_BUILD_PROFILE")
         .filter(|s| !s.is_empty())
         .unwrap_or("unknown")
@@ -46,31 +110,22 @@ pub fn current_build_identity() -> BuildIdentity {
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
     let build_id = explicit_id.unwrap_or_else(|| {
-        let mut h = Sha256::new();
-        h.update(version.as_bytes());
-        h.update(b"|");
-        h.update(git_commit.as_deref().unwrap_or("none").as_bytes());
-        h.update(b"|");
-        h.update(
-            match git_dirty {
-                Some(true) => "dirty",
-                Some(false) => "clean",
-                None => "unknown",
-            }
-            .as_bytes(),
-        );
-        h.update(b"|");
-        h.update(build_profile.as_bytes());
-        h.update(b"|");
-        h.update(target_triple.as_bytes());
-        let digest = format!("{:x}", h.finalize());
-        format!("{version}-{}", &digest[..12])
+        compute_build_id(
+            &version,
+            git_commit.as_deref(),
+            git_dirty,
+            source_fingerprint.as_deref(),
+            &build_profile,
+            &target_triple,
+            features,
+        )
     });
 
     BuildIdentity {
         version,
         git_commit,
         git_dirty,
+        source_fingerprint,
         build_profile,
         target_triple,
         build_id,
@@ -178,6 +233,8 @@ pub struct OperationEvent {
     pub error_code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_stage: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_env: Option<String>,
     pub data_complete: bool,
     pub event_schema_version: u32,
 }
