@@ -1,7 +1,7 @@
 //! 技术栈无关、无配置、无 Baseline 前置条件的通用工作空间派生引擎。
 //!
 //! 支持：
-//! - Git 仓库按指定版本派生（`DeriveSource::Ref`，原生 Git 检出 + 严格等价大文件 COW 优化）
+//! - Git 仓库按指定版本派生（`DeriveSource::Ref`，原生 Git 检出）
 //! - Git 仓库按当前工作树状态派生（`DeriveSource::Current`，冲突/暂存区显式检查 + 源稳定性复核）
 //! - 普通非 Git 目录直接 COW 派生（`is_git_repo: false`）
 //! - 从 Snapshot 派生工作空间（`DeriveSource::Snapshot`，共享读锁 + 完整性校验 + 原始只读属性恢复）
@@ -295,91 +295,6 @@ fn record_skip_reason(reasons: &mut Vec<ReasonCount>, reason: &str, rel: &str) {
     }
 }
 
-/// 筛选严格证明等价的 Git 跟踪大文件候选集合。
-///
-/// 必须同时满足：
-/// 1. 仓库未启用 sparse-checkout；
-/// 2. 目标提交与源工作树 HEAD 中该路径的 mode（仅 100644/100755）与 blob OID 完全一致；
-/// 3. 源工作树该路径无任何未提交修改/冲突/删除；
-/// 4. Index 标志为正常 'H'（排除 assume-unchanged / skip-worktree / unmerged）；
-/// 5. `git check-attr` 证明无 filter/LFS/text/eol/ident/encoding 内容转换；
-/// 6. 源磁盘文件为普通单文件、非链接、长度 `>= threshold`。
-fn select_strict_git_cow_candidates(
-    repo_ref: &RepoRef,
-    target_oid: &str,
-    threshold: u64,
-    cancel: &CancelToken,
-) -> Result<Vec<String>> {
-    cancel.check()?;
-    if threshold == u64::MAX || git::is_sparse_checkout(&repo_ref.path)? {
-        return Ok(vec![]);
-    }
-    let src_head = git::resolve(&repo_ref.path, "HEAD")?;
-    let target_entries = git::list_tree_entries(&repo_ref.path, target_oid)?;
-    let src_entries = if src_head == target_oid {
-        target_entries.clone()
-    } else {
-        git::list_tree_entries(&repo_ref.path, &src_head)?
-    };
-    let src_map: BTreeMap<&str, (&str, &str)> = src_entries
-        .iter()
-        .map(|e| (e.path.as_str(), (e.mode.as_str(), e.oid.as_str())))
-        .collect();
-
-    let status = git::preflight_detailed_status(&repo_ref.path)?;
-    if status.has_conflicts() {
-        return Ok(vec![]);
-    }
-    let normal_index = git::list_normal_index_paths(&repo_ref.path)?;
-
-    let mut pre_candidates = vec![];
-    for entry in &target_entries {
-        cancel.check()?;
-        if entry.mode != "100644" && entry.mode != "100755" {
-            continue;
-        }
-        let Some(&(src_mode, src_oid)) = src_map.get(entry.path.as_str()) else {
-            continue;
-        };
-        if src_mode != entry.mode || src_oid != entry.oid {
-            continue;
-        }
-        if status.is_tracked_dirty(&entry.path) || !normal_index.contains(&entry.path) {
-            continue;
-        }
-        if is_sensitive_path(Path::new(&entry.path)) {
-            continue;
-        }
-        let disk_path = repo_ref.path.join(&entry.path);
-        let Ok(chain) = Chain::open(&disk_path) else {
-            continue;
-        };
-        let Ok(meta) = chain.last().metadata() else {
-            continue;
-        };
-        if meta.is_file() && meta.len() >= threshold && is_single_link_regular_file(chain.last()) {
-            pre_candidates.push(entry.path.clone());
-        }
-    }
-
-    if pre_candidates.is_empty() {
-        return Ok(vec![]);
-    }
-
-    let autocrlf = git::is_autocrlf_enabled(&repo_ref.path)?;
-    let attrs_map = git::check_attrs_batch(&repo_ref.path, &pre_candidates)?;
-    let mut verified = vec![];
-    for path in pre_candidates {
-        let verbatim = attrs_map
-            .get(&path)
-            .is_some_and(|a| a.is_binary_verbatim(autocrlf));
-        if verbatim {
-            verified.push(path);
-        }
-    }
-    Ok(verified)
-}
-
 /// 在目标工作空间内安全删除单个相对路径（用于同步 `--current` 下的工作树未提交删除）。
 fn safe_remove_rel_file(dst_root: &Path, rel: &str) -> Result<()> {
     let norm = normalize_rel_path(rel);
@@ -514,23 +429,6 @@ fn transfer_rel_entries(
     Ok(transferred)
 }
 
-fn is_single_link_regular_file(f: &File) -> bool {
-    use std::os::windows::io::AsRawHandle;
-    use windows::Win32::Foundation::HANDLE;
-    use windows::Win32::Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
-        FILE_ATTRIBUTE_SPARSE_FILE, GetFileInformationByHandle,
-    };
-    let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    let ok = unsafe { GetFileInformationByHandle(HANDLE(f.as_raw_handle()), &mut info).is_ok() };
-    if !ok {
-        return false;
-    }
-    let bad_attrs =
-        FILE_ATTRIBUTE_DIRECTORY.0 | FILE_ATTRIBUTE_REPARSE_POINT.0 | FILE_ATTRIBUTE_SPARSE_FILE.0;
-    info.nNumberOfLinks == 1 && (info.dwFileAttributes & bad_attrs) == 0
-}
-
 fn merge_counts(acc: &mut Counts, delta: &Counts) {
     acc.merge(delta);
 }
@@ -606,7 +504,7 @@ pub fn derive_workspace(engine: &Engine, opts: &DeriveOptions) -> Result<DeriveR
     let mut timings = StageTimings::default();
     let mut counts = Counts::default();
     let mut skip_reasons = vec![];
-    let mut fallback_reasons = vec![];
+    let fallback_reasons = vec![];
     let mut warnings = vec![];
 
     let src_norm = local(&opts.repo)?;
@@ -836,16 +734,7 @@ pub fn derive_workspace(engine: &Engine, opts: &DeriveOptions) -> Result<DeriveR
         DeriveSource::Snapshot { .. } => unreachable!(),
     };
 
-    // 筛选严格证明等价的大文件 COW 候选
-    let cow_candidates = select_strict_git_cow_candidates(
-        &repo_ref,
-        &target_oid,
-        opts.large_file_cow_threshold,
-        &opts.cancel,
-    )?;
-
-    let mut sig_paths = pre_sig_paths;
-    sig_paths.extend(cow_candidates.iter().cloned());
+    let sig_paths = pre_sig_paths;
     let pre_signature = fingerprint_rel_paths(&repo_ref.path, &sig_paths, &opts.cancel)?;
     let pre_head_oid = git::resolve(&repo_ref.path, "HEAD")?;
     timings.scan_ms = scan_start.elapsed().as_millis();
@@ -853,21 +742,7 @@ pub fn derive_workspace(engine: &Engine, opts: &DeriveOptions) -> Result<DeriveR
     let requested_strategy = format!("generic-cow-{derive_kind_str}");
     if opts.dry_run {
         let storage_start = Instant::now();
-        let mut planned_entries = vec![];
-        planned_entries.extend(transfer_rel_entries(
-            engine,
-            &repo_ref.path,
-            &dst_path,
-            &cow_candidates,
-            opts.hardlink_policy,
-            opts.allow_copy,
-            true,
-            &opts.cancel,
-            &mut counts,
-            &mut skip_reasons,
-            &mut warnings,
-        )?);
-        planned_entries.extend(transfer_rel_entries(
+        let planned_entries = transfer_rel_entries(
             engine,
             &repo_ref.path,
             &dst_path,
@@ -879,7 +754,7 @@ pub fn derive_workspace(engine: &Engine, opts: &DeriveOptions) -> Result<DeriveR
             &mut counts,
             &mut skip_reasons,
             &mut warnings,
-        )?);
+        )?;
         timings.storage_ms = storage_start.elapsed().as_millis();
         timings.total_ms = total_start.elapsed().as_millis();
         let stats = OperationStats {
@@ -887,8 +762,12 @@ pub fn derive_workspace(engine: &Engine, opts: &DeriveOptions) -> Result<DeriveR
             target_path: Some(dst_path.clone()),
             workspace_id: Some(uid.clone()),
             requested_strategy: requested_strategy.clone(),
-            actual_strategy: requested_strategy,
-            scanned_files: (cow_candidates.len() + overlay_files.len()) as u64,
+            actual_strategy: if overlay_files.is_empty() {
+                "git-worktree".into()
+            } else {
+                requested_strategy
+            },
+            scanned_files: overlay_files.len() as u64,
             counts,
             timings,
             skip_reasons,
@@ -910,7 +789,7 @@ pub fn derive_workspace(engine: &Engine, opts: &DeriveOptions) -> Result<DeriveR
             directory_created: false,
             workspace_created: false,
             source_ready: false,
-            git_cow_files: cow_candidates.len() as u64,
+            git_cow_files: 0 as u64,
             inherited_entries: planned_entries,
             stats,
             warnings,
@@ -925,7 +804,7 @@ pub fn derive_workspace(engine: &Engine, opts: &DeriveOptions) -> Result<DeriveR
     let mut directory_created = false;
     let mut workspace_created = false;
     let mut source_ready = false;
-    let mut git_cow_files = 0u64;
+    let git_cow_files = 0u64;
     let mut inherited_entries = vec![];
 
     let exec_result = (|| -> Result<()> {
@@ -975,9 +854,9 @@ pub fn derive_workspace(engine: &Engine, opts: &DeriveOptions) -> Result<DeriveR
         records_pin = Some(records);
         saved_record = Some(rec.clone());
 
-        // Step 1: Git Worktree 检出（有严格等价大文件时走 --no-checkout + COW + checkout-index）
+        // 跟踪文件始终由 Git 按目标提交检出。
         let git_start = Instant::now();
-        if cow_candidates.is_empty() {
+        {
             let mut args = vec!["worktree", "add"];
             if let Some(b) = &opts.new_branch {
                 args.extend(["-b", b]);
@@ -992,32 +871,6 @@ pub fn derive_workspace(engine: &Engine, opts: &DeriveOptions) -> Result<DeriveR
                 opts.branch.as_deref().unwrap_or(&target_oid),
             ]);
             git::git(&repo_ref.path, &args)?;
-        } else {
-            git::worktree_add_no_checkout(
-                &repo_ref.main,
-                &dst_path,
-                &target_oid,
-                opts.branch.as_deref(),
-                opts.new_branch.as_deref(),
-            )?;
-            let storage_part = Instant::now();
-            let done = transfer_rel_entries(
-                engine,
-                &repo_ref.path,
-                &dst_path,
-                &cow_candidates,
-                opts.hardlink_policy,
-                opts.allow_copy,
-                false,
-                &opts.cancel,
-                &mut counts,
-                &mut skip_reasons,
-                &mut warnings,
-            )?;
-            git_cow_files = done.len() as u64;
-            timings.storage_ms += storage_part.elapsed().as_millis();
-            git::checkout_index_missing(&dst_path, &done)?;
-            git::refresh_index(&dst_path)?;
         }
         workspace_created = true;
         if git::resolve(&dst_path, "HEAD")? != target_oid {
@@ -1072,26 +925,22 @@ pub fn derive_workspace(engine: &Engine, opts: &DeriveOptions) -> Result<DeriveR
         let post_signature = fingerprint_rel_paths(&repo_ref.path, &sig_paths, &opts.cancel)?;
         timings.verify_ms = verify_start.elapsed().as_millis();
         if post_head_oid != pre_head_oid || post_signature != pre_signature {
-            if derive_kind_str == "current" {
-                return Err(Error::new(
-                    "SOURCE_CHANGED",
-                    "verify",
-                    "派生当前状态过程中来源工作树发生变化，已拒绝将多时间点混合结果标记为成功",
-                )
-                .at(&repo_ref.path));
-            }
-            fallback_reasons.push("来源目录在派生期间变化，部分非跟踪继承数据可能不一致".into());
-            warnings.push("来源目录在派生期间发生变化，建议复核非跟踪继承内容".into());
+            return Err(
+                Error::new("SOURCE_CHANGED", "verify", "派生期间来源发生变化").at(&repo_ref.path),
+            );
         }
-
         timings.total_ms = total_start.elapsed().as_millis();
         let stats_summary = OperationStats {
             source_path: Some(repo_ref.path.clone()),
             target_path: Some(dst_path.clone()),
             workspace_id: Some(uid.clone()),
             requested_strategy: requested_strategy.clone(),
-            actual_strategy: requested_strategy.clone(),
-            scanned_files: (cow_candidates.len() + overlay_files.len()) as u64,
+            actual_strategy: if overlay_files.is_empty() {
+                "git-worktree".into()
+            } else {
+                requested_strategy.clone()
+            },
+            scanned_files: overlay_files.len() as u64,
             counts: counts.clone(),
             timings: timings.clone(),
             skip_reasons: skip_reasons.clone(),
@@ -1136,8 +985,12 @@ pub fn derive_workspace(engine: &Engine, opts: &DeriveOptions) -> Result<DeriveR
         target_path: Some(dst_path.clone()),
         workspace_id: Some(uid.clone()),
         requested_strategy: requested_strategy.clone(),
-        actual_strategy: requested_strategy,
-        scanned_files: (cow_candidates.len() + overlay_files.len()) as u64,
+        actual_strategy: if overlay_files.is_empty() {
+            "git-worktree".into()
+        } else {
+            requested_strategy
+        },
+        scanned_files: overlay_files.len() as u64,
         counts,
         timings,
         skip_reasons,

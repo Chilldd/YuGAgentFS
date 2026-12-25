@@ -140,14 +140,6 @@ impl DetailedStatus {
     pub(crate) fn has_staged(&self) -> bool {
         !self.staged.is_empty() || !self.staged_deleted.is_empty()
     }
-    pub(crate) fn is_tracked_dirty(&self, rel: &str) -> bool {
-        let cmp = |p: &String| p.eq_ignore_ascii_case(rel);
-        self.conflicted.iter().any(cmp)
-            || self.staged.iter().any(cmp)
-            || self.staged_deleted.iter().any(cmp)
-            || self.unstaged_modified.iter().any(cmp)
-            || self.unstaged_deleted.iter().any(cmp)
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -155,54 +147,6 @@ pub(crate) struct TreeFileEntry {
     pub mode: String,
     pub oid: String,
     pub path: String,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct FileGitAttrs {
-    pub filter: Option<String>,
-    pub text: Option<String>,
-    pub eol: Option<String>,
-    pub ident: Option<String>,
-    pub working_tree_encoding: Option<String>,
-}
-
-impl FileGitAttrs {
-    /// 严格判断该文件是否存在任何可能改变工作树字节内容的 Git 属性转换。
-    /// 只有当 filter/eol/ident/working-tree-encoding 均未启用，且
-    /// (text 显式 unset 或 (text 未指定 且 autocrlf == false)) 时，才判定无内容转换。
-    pub(crate) fn is_binary_verbatim(&self, autocrlf_enabled: bool) -> bool {
-        let is_none_or_unset =
-            |v: &Option<String>| matches!(v.as_deref(), None | Some("unspecified") | Some("unset"));
-        if !is_none_or_unset(&self.filter)
-            || !is_none_or_unset(&self.eol)
-            || !is_none_or_unset(&self.ident)
-            || !is_none_or_unset(&self.working_tree_encoding)
-        {
-            return false;
-        }
-        match self.text.as_deref() {
-            Some("unset") => true,
-            None | Some("unspecified") => !autocrlf_enabled,
-            _ => false,
-        }
-    }
-}
-
-fn command_without_filters(repo: &Path) -> Result<Command> {
-    let names = git(repo, &["config", "--null", "--name-only", "--list"])?;
-    let mut cmd = command(repo);
-    let mut drivers = std::collections::BTreeSet::new();
-    for key in names.split_terminator('\0') {
-        if let Some((driver, "clean" | "process")) = key.rsplit_once('.')
-            && driver.starts_with("filter.")
-            && drivers.insert(driver)
-        {
-            for setting in ["clean=", "process=", "required=false"] {
-                cmd.arg("-c").arg(format!("{driver}.{setting}"));
-            }
-        }
-    }
-    Ok(cmd)
 }
 
 fn parse_porcelain_status(raw: &str) -> WorktreeStatus {
@@ -296,7 +240,7 @@ fn parse_detailed_status(raw: &str) -> DetailedStatus {
 }
 
 pub(crate) fn preflight_detailed_status(repo: &Path) -> Result<DetailedStatus> {
-    let cmd = command_without_filters(repo)?;
+    let cmd = command(repo);
     let raw = run_raw(
         cmd,
         repo,
@@ -310,108 +254,6 @@ pub(crate) fn preflight_detailed_status(repo: &Path) -> Result<DetailedStatus> {
         ],
     )?;
     Ok(parse_detailed_status(&raw))
-}
-
-pub(crate) fn is_sparse_checkout(repo: &Path) -> Result<bool> {
-    let out = command(repo)
-        .args(["config", "--bool", "core.sparseCheckout"])
-        .output()
-        .map_err(|e| Error::from(e).stage("git"))?;
-    if !out.status.success() {
-        return Ok(false);
-    }
-    Ok(String::from_utf8_lossy(&out.stdout)
-        .trim()
-        .eq_ignore_ascii_case("true"))
-}
-
-pub(crate) fn is_autocrlf_enabled(repo: &Path) -> Result<bool> {
-    let out = command(repo)
-        .args(["config", "core.autocrlf"])
-        .output()
-        .map_err(|e| Error::from(e).stage("git"))?;
-    if !out.status.success() {
-        return Ok(false);
-    }
-    let val = String::from_utf8_lossy(&out.stdout)
-        .trim()
-        .to_ascii_lowercase();
-    Ok(val == "true" || val == "input")
-}
-
-/// 批量查询候选路径的 Git attributes（一次子进程调用）。
-pub(crate) fn check_attrs_batch(
-    repo: &Path,
-    paths: &[String],
-) -> Result<std::collections::BTreeMap<String, FileGitAttrs>> {
-    use std::io::Write;
-    use std::process::Stdio;
-    let mut map = std::collections::BTreeMap::new();
-    if paths.is_empty() {
-        return Ok(map);
-    }
-    let mut cmd = command(repo);
-    cmd.args([
-        "check-attr",
-        "--stdin",
-        "-z",
-        "filter",
-        "text",
-        "eol",
-        "ident",
-        "working-tree-encoding",
-        "--",
-    ])
-    .stdin(Stdio::piped())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|e| Error::from(e).stage("git"))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        for p in paths {
-            stdin
-                .write_all(p.as_bytes())
-                .and_then(|_| stdin.write_all(&[0]))
-                .map_err(|e| Error::from(e).stage("git"))?;
-        }
-    }
-    let out = child
-        .wait_with_output()
-        .map_err(|e| Error::from(e).stage("git"))?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-        return Err(failure(format!("git check-attr 失败：{stderr}")).at(repo));
-    }
-    let raw = String::from_utf8(out.stdout).map_err(|_| failure("git check-attr 输出编码无效"))?;
-    let mut parts = raw.split('\0');
-    while let (Some(path), Some(attr), Some(info)) = (parts.next(), parts.next(), parts.next()) {
-        if path.is_empty() {
-            break;
-        }
-        let entry = map
-            .entry(path.to_owned())
-            .or_insert_with(FileGitAttrs::default);
-        match attr {
-            "filter" => entry.filter = Some(info.to_owned()),
-            "text" => entry.text = Some(info.to_owned()),
-            "eol" => entry.eol = Some(info.to_owned()),
-            "ident" => entry.ident = Some(info.to_owned()),
-            "working-tree-encoding" => entry.working_tree_encoding = Some(info.to_owned()),
-            _ => {}
-        }
-    }
-    Ok(map)
-}
-
-/// 返回 Index 中所有状态为正常 'H'（排除 assume-unchanged 'h'、skip-worktree 'S'、unmerged 'M' 等）的路径集合。
-pub(crate) fn list_normal_index_paths(repo: &Path) -> Result<std::collections::HashSet<String>> {
-    let raw = run_raw(command(repo), repo, &["ls-files", "-v", "-z"])?;
-    let mut normal = std::collections::HashSet::new();
-    for entry in raw.split_terminator('\0') {
-        if entry.len() >= 2 && entry.as_bytes()[0] == b'H' && entry.as_bytes()[1] == b' ' {
-            normal.insert(entry[2..].to_owned());
-        }
-    }
-    Ok(normal)
 }
 
 /// 解析指定 commit 的完整树条目（mode + blob oid + path）。
@@ -486,6 +328,7 @@ pub(crate) fn worktree_add_no_checkout(
 
 /// 仅检出 Index 中除 `already_placed` 之外的其余跟踪文件（不覆盖已通过 COW 落盘的等价大文件）。
 /// 通过单次 `git checkout-index --stdin -z` 精确检出缺失集合，任何检出失败都会返回明确错误。
+#[cfg(test)]
 pub(crate) fn checkout_index_missing(dst: &Path, already_placed: &[String]) -> Result<()> {
     use std::io::Write;
     use std::process::Stdio;
@@ -536,7 +379,7 @@ pub(crate) fn refresh_index(dst: &Path) -> Result<()> {
 // status 在时间戳变化时也可能启动 clean/process。预检按原始内容保守判断，
 // 不进入子模块执行其自己的过滤器。正式检出和检出后的校验保留 Git 转换。
 pub(crate) fn preflight_status(repo: &Path) -> Result<WorktreeStatus> {
-    let cmd = command_without_filters(repo)?;
+    let cmd = command(repo);
     let raw = run_raw(
         cmd,
         repo,
@@ -945,33 +788,6 @@ fn detailed_status_distinguishes_conflicts_staged_unstaged_and_deletions() {
     assert_eq!(st.ignored, vec!["build/"]);
     assert!(st.has_conflicts());
     assert!(st.has_staged());
-}
-
-#[test]
-fn git_attrs_verbatim_requires_no_transforms() {
-    let clean = FileGitAttrs::default();
-    assert!(clean.is_binary_verbatim(false));
-    assert!(!clean.is_binary_verbatim(true));
-
-    let binary = FileGitAttrs {
-        text: Some("unset".into()),
-        ..FileGitAttrs::default()
-    };
-    assert!(binary.is_binary_verbatim(true));
-    assert!(binary.is_binary_verbatim(false));
-
-    let lfs = FileGitAttrs {
-        filter: Some("lfs".into()),
-        text: Some("unset".into()),
-        ..FileGitAttrs::default()
-    };
-    assert!(!lfs.is_binary_verbatim(false));
-
-    let with_eol = FileGitAttrs {
-        eol: Some("lf".into()),
-        ..FileGitAttrs::default()
-    };
-    assert!(!with_eol.is_binary_verbatim(false));
 }
 
 #[test]
