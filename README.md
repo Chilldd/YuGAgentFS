@@ -105,5 +105,6 @@ fn preview() -> Result<()> {
 | **使用说明** | [快速上手与选型指南](docs/guides/getting-started.md) · [CLI 命令参考](docs/guides/cli-reference.md) · [配置与 Rust 集成](docs/guides/configuration.md) · [日常运维与恢复](docs/guides/operations.md) | 从上手、全命令参数、`.yug-workspace.toml` 到重启重挂、VHDX 压缩与恢复 |
 | **功能与规划** | [功能清单](docs/features.md) · [产品需求文档](docs/requirements.md) · [待开发与路线图](docs/roadmap.md) | 全量已实现能力、技术栈矩阵、业务需求与 M4 待办清单 |
 | **架构设计** | [总体系统架构](docs/design/architecture.md) · [存储引擎](docs/design/storage-engine.md) · [受管工作卷](docs/design/volume-manager.md) · [Project Profiles](docs/design/project-profiles.md) | 分层架构、代码布局与核心模块详细设计 |
+| **Agent Skill** | [skills/yugfs/SKILL.md](skills/yugfs/SKILL.md) | 面向 Coding Agent 的自包含 `yugfs` 操作指南与错误码速查 |
 | **开发日志** | [开发日志总索引](docs/work-logs/README.md) | M1、M2、M3 实现落地与真机验收记录 |
 | **历史测试归档** | [历史归档总说明](docs/archive/README.md) · [实测数据汇总](docs/archive/benchmarks-summary.md) · [实验脚本与原始数据](benchmarks/README.md) | 产品实测对照、M0 实验报告与原始 PoC 批次归档 |
