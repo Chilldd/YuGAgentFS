@@ -32,6 +32,7 @@ pub(in crate::workspace) fn create_baseline(
     let res = create_baseline_inner(engine, o);
     collector.finish_result(&res, |c, bl| {
         c.set_project_key(&bl.project);
+        c.set_sample_volume_path(&bl.path, false);
         c.set_modes(
             Some(bl.requested_mode.as_str()),
             Some(bl.actual_mode.as_str()),

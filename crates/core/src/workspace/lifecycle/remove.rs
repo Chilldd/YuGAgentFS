@@ -334,6 +334,7 @@ pub fn remove(opts: &RemoveOptions) -> Result<RemoveResult> {
             c.set_project_key(proj);
         }
         c.set_workspace_id(&rep.workspace.workspace_id);
+        c.set_sample_volume_path(&opts.repo, true);
         c.set_modes(
             rep.workspace.requested_mode.map(Mode::as_str),
             rep.workspace.actual_mode.map(Mode::as_str),

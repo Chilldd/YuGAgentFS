@@ -2,6 +2,7 @@
 mod apply;
 mod baseline;
 pub mod derive;
+mod external;
 mod git;
 pub(crate) mod immutable;
 mod lifecycle;
@@ -21,6 +22,11 @@ pub use derive::{
     DEFAULT_LARGE_FILE_COW_THRESHOLD, DeriveOptions, DeriveReport, DeriveSource,
     ExternalApplyOptions, ExternalApplyReport, InheritIgnoredPolicy, apply_state_to_worktree,
     derive_workspace, plan_derive,
+};
+pub use external::{
+    ExternalWorktreeSettleOptions, ExternalWorktreeSettleReport, ExternalWorktreeStats,
+    discover_repo_same_volume_worktrees, discover_same_volume_peer_worktrees, external_worktree_id,
+    inspect_external_worktree_stats, settle_external_worktree,
 };
 use git::Repo;
 pub use git::git_version;
@@ -477,6 +483,7 @@ impl Engine {
         collector.finish_result(&res, |c, ws| {
             c.set_project_key(&ws.project);
             c.set_workspace_id(&ws.workspace_id);
+            c.set_sample_volume_path(&ws.path, false);
             c.set_modes(
                 Some(ws.requested_mode.as_str()),
                 Some(ws.actual_mode.as_str()),

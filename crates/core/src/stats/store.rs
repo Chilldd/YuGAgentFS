@@ -247,6 +247,19 @@ impl StatsStore {
         &self.conn
     }
 
+    /// 查询指定卷最近一次容量采样时间（毫秒），用于多进程协作限频。
+    pub fn latest_volume_sample_time(&self, volume_id: &str) -> Option<u64> {
+        self.conn
+            .query_row(
+                "SELECT MAX(sampled_at_utc_ms) FROM volume_samples WHERE volume_id = ?1",
+                params![volume_id],
+                |r| r.get::<_, Option<i64>>(0),
+            )
+            .ok()
+            .flatten()
+            .and_then(i64_to_u64)
+    }
+
     /// 单次短事务写入终态操作事件（幂等：`operation_id` 冲突时忽略，不重复计数）。
     pub fn record_operation(&mut self, build: &BuildIdentity, ev: &OperationEvent) -> Result<()> {
         let tx = self

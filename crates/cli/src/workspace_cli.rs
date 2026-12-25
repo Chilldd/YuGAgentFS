@@ -16,7 +16,8 @@ const USAGE_INIT: &str = "用法：yugfs init [--repo 路径] [--root 目录] [-
 const USAGE_CREATE: &str = "用法：yugfs workspace create [--repo 路径] [--name 名称] [--path 路径] [--branch 名称 | --new-branch 名称] [--ref 版本 | --current | --snapshot 目标] [--include-untracked | --no-untracked] [--allow-staged-flatten] [--inherit-ignored none|safe|paths] [--inherit 相对路径] [--hardlink reject|split|preserve] [--allow-copy] [--dry-run] | 兼容模式：--mode standard|lightweight|cached-copy|auto [--from 版本] [--task ID] [--baseline 目标 | --source 工作树 --source-stable] [--trust-config]";
 const USAGE_DERIVE: &str = "用法（兼容别名，推荐使用 workspace create）：yugfs workspace derive [--repo 路径] [--name 名称] [--path 路径] [--branch 名称 | --new-branch 名称] [--ref 版本 | --current | --snapshot 目标] [--include-untracked | --no-untracked] [--allow-staged-flatten] [--inherit-ignored none|safe|paths] [--inherit 相对路径] [--hardlink reject|split|preserve] [--allow-copy] [--dry-run]";
 const USAGE_APPLY: &str = "用法：yugfs workspace apply [--worktree 路径] (--source 路径 | --snapshot 目标) [--include-untracked] [--inherit-ignored none|safe|paths] [--inherit 相对路径] [--allow-copy] [--dry-run]";
-const USAGE_STATS: &str = "用法：yugfs workspace stats <目标> [--repo 路径] [--all] [--deep]";
+const USAGE_SETTLE: &str = "用法：yugfs workspace settle [--worktree 路径] [--deep]";
+const USAGE_STATS: &str = "用法：yugfs workspace stats <目标|路径> [--repo 路径] [--all] [--deep]";
 const USAGE_LIST: &str = "用法：yugfs workspace list [--repo 路径] [--all]";
 const USAGE_INFO: &str = "用法：yugfs workspace info <目标> [--repo 路径] [--all]";
 const USAGE_REMOVE: &str = "用法：yugfs workspace remove <目标> [--repo 路径] [--all] [--force] [--delete-branch] [--dry-run]";
@@ -281,6 +282,36 @@ pub fn apply(engine: &Engine, args: &[String]) -> Result<Value> {
     Ok(json!(engine.apply_state_to_worktree(&o)?))
 }
 
+pub fn settle(args: &[String]) -> Result<Value> {
+    let mut worktree = PathBuf::from(".");
+    let mut deep = false;
+    let mut seen = std::collections::HashSet::new();
+    let mut it = args.iter();
+    while let Some(flag) = it.next() {
+        if !seen.insert(flag.as_str()) {
+            return Err(invalid_usage(USAGE_SETTLE));
+        }
+        match flag.as_str() {
+            "--worktree" => {
+                let v = it
+                    .next()
+                    .filter(|s| !s.is_empty() && !s.starts_with("--"))
+                    .ok_or_else(|| invalid_usage(USAGE_SETTLE))?;
+                worktree = v.into();
+            }
+            "--deep" => deep = true,
+            _ => return Err(invalid_usage(USAGE_SETTLE)),
+        }
+    }
+    let cancel = super::cancellation()?;
+    let report = workspace::settle_external_worktree(&workspace::ExternalWorktreeSettleOptions {
+        worktree,
+        deep,
+        cancel,
+    })?;
+    Ok(json!(report))
+}
+
 pub fn stats(engine: &Engine, args: &[String]) -> Result<Value> {
     let mut repo: PathBuf = ".".into();
     let mut target: Option<String> = None;
@@ -312,35 +343,68 @@ pub fn stats(engine: &Engine, args: &[String]) -> Result<Value> {
         }
     }
     let target = target.ok_or_else(|| invalid_usage(USAGE_STATS))?;
-    let info = engine.workspace_info(&InfoOptions { repo, target, all })?;
-    let deep_stats = if deep && info.directory_exists && info.identity_matched {
-        let cancel = super::cancellation()?;
-        let cloned_reported = info.stats_summary.as_ref().map(|s| s.counts.cloned_bytes);
-        Some(stats::probe_deep_clusters(
-            &info.path,
-            &DeepProbeOptions {
-                measurement_scope: format!("workspace:{}", info.workspace_id),
-                cloned_bytes_reported: cloned_reported,
-                cancel,
-            },
-        )?)
-    } else {
-        None
-    };
-    Ok(json!({
-        "workspaceId": info.workspace_id,
-        "name": info.name,
-        "path": info.path,
-        "status": info.status,
-        "requestedMode": info.requested_mode,
-        "actualMode": info.actual_mode,
-        "cloneSupported": info.clone_supported,
-        "cloneVerified": info.clone_verified,
-        "clonedBytes": info.cloned_bytes,
-        "copiedBytes": info.copied_bytes,
-        "operationStats": info.stats_summary,
-        "deep": deep_stats,
-    }))
+    match engine.workspace_info(&InfoOptions {
+        repo,
+        target: target.clone(),
+        all,
+    }) {
+        Ok(info) => {
+            let deep_stats = if deep && info.directory_exists && info.identity_matched {
+                let cancel = super::cancellation()?;
+                let cloned_reported = info.stats_summary.as_ref().map(|s| s.counts.cloned_bytes);
+                let (real_path, peers) = workspace::discover_same_volume_peer_worktrees(&info.path)
+                    .unwrap_or_else(|_| (info.path.clone(), vec![]));
+                let peer_refs: Vec<&std::path::Path> = peers.iter().map(PathBuf::as_path).collect();
+                Some(stats::probe_deep_clusters_vs_peers(
+                    &real_path,
+                    &peer_refs,
+                    &DeepProbeOptions {
+                        measurement_scope: format!("workspace:{}", info.workspace_id),
+                        cloned_bytes_reported: cloned_reported,
+                        cancel,
+                    },
+                )?)
+            } else {
+                None
+            };
+            Ok(json!({
+                "workspaceId": info.workspace_id,
+                "name": info.name,
+                "path": info.path,
+                "status": info.status,
+                "requestedMode": info.requested_mode,
+                "actualMode": info.actual_mode,
+                "cloneSupported": info.clone_supported,
+                "cloneVerified": info.clone_verified,
+                "clonedBytes": info.cloned_bytes,
+                "copiedBytes": info.copied_bytes,
+                "operationStats": info.stats_summary,
+                "deep": deep_stats,
+            }))
+        }
+        Err(err) => {
+            let target_path = PathBuf::from(&target);
+            if target_path.is_dir() {
+                let cancel = super::cancellation()?;
+                let ext = workspace::inspect_external_worktree_stats(&target_path, deep, cancel)?;
+                return Ok(json!({
+                    "workspaceId": ext.workspace_id,
+                    "name": ext.name,
+                    "path": ext.path,
+                    "status": "ready",
+                    "requestedMode": Value::Null,
+                    "actualMode": Value::Null,
+                    "cloneSupported": ext.clone_supported,
+                    "cloneVerified": Value::Null,
+                    "clonedBytes": 0u64,
+                    "copiedBytes": 0u64,
+                    "operationStats": Value::Null,
+                    "deep": ext.deep,
+                }));
+            }
+            Err(err)
+        }
+    }
 }
 struct LifecycleArgs {
     repo: PathBuf,
@@ -589,6 +653,7 @@ pub fn show(cmd: &str, data: &Value) {
         "workspace derive" => show_derive(data),
         "workspace apply" => show_apply_state(data),
         "workspace stats" => show_ws_stats(data),
+        "workspace settle" => show_ws_settle(data),
         "workspace list" => show_list(data),
         "workspace info" => show_info(data),
         "workspace remove" => show_remove(data),
@@ -649,6 +714,76 @@ fn show_apply_state(v: &Value) {
         );
     }
 }
+fn fmt_human_bytes(b: u64) -> String {
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    const MIB: f64 = 1024.0 * 1024.0;
+    const KIB: f64 = 1024.0;
+    let f = b as f64;
+    if f >= GIB {
+        format!("{:.2} GiB", f / GIB)
+    } else if f >= MIB {
+        format!("{:.2} MiB", f / MIB)
+    } else if f >= KIB {
+        format!("{:.1} KiB", f / KIB)
+    } else {
+        format!("{b} B")
+    }
+}
+
+fn show_ws_settle(v: &Value) {
+    println!(
+        "工作树收尾统计  {}  项目 {}  已持久化 {}\n路径  {}",
+        v["workspaceId"].as_str().unwrap_or(""),
+        v["project"].as_str().unwrap_or(""),
+        v["persisted"],
+        v["worktree"].as_str().unwrap_or("")
+    );
+    if let Some(d) = v["deep"].as_object() {
+        show_deep_block(d);
+    }
+    if let (Some(used), Some(host)) = (
+        v["volumeUsedBytes"].as_u64(),
+        v["hostAllocatedBytes"].as_u64(),
+    ) {
+        println!(
+            "当前卷容量  卷内已用 {}  VHDX 宿主分配 {}",
+            fmt_human_bytes(used),
+            fmt_human_bytes(host)
+        );
+    }
+}
+
+fn show_deep_block(d: &serde_json::Map<String, Value>) {
+    let logical = d["logicalBytes"].as_u64().unwrap_or(0);
+    let dedup = d["dedupedTotalPhysicalBytes"].as_u64().unwrap_or(0);
+    let probe_ms = d["probeMs"].as_u64().unwrap_or(0);
+    if let (Some(excl), Some(shared_peers)) = (
+        d.get("exclusivePhysicalClusterBytes")
+            .and_then(Value::as_u64),
+        d.get("sharedWithPeersBytes").and_then(Value::as_u64),
+    ) {
+        let peers = d.get("peerCount").and_then(Value::as_u64).unwrap_or(0);
+        println!(
+            "物理簇占用（对比同卷 {peers} 个主仓/兄弟工作树，耗时 {probe_ms} ms）\n  逻辑大小 {}  ·  与主仓/兄弟共享 {}  ·  本工作树独占 {}  ·  自身去重物理 {}",
+            fmt_human_bytes(logical),
+            fmt_human_bytes(shared_peers),
+            fmt_human_bytes(excl),
+            fmt_human_bytes(dedup)
+        );
+    } else {
+        println!(
+            "深度物理簇分析  逻辑 {}  分配 {}  独享簇 {}  共享簇 {}  去重总物理 {}  未落盘/空洞 {}  耗时 {} ms",
+            fmt_human_bytes(logical),
+            fmt_human_bytes(d["allocatedBytes"].as_u64().unwrap_or(0)),
+            fmt_human_bytes(d["uniquePhysicalClusterBytes"].as_u64().unwrap_or(0)),
+            fmt_human_bytes(d["sharedPhysicalClusterBytes"].as_u64().unwrap_or(0)),
+            fmt_human_bytes(dedup),
+            fmt_human_bytes(d["unallocatedOrDelayedBytes"].as_u64().unwrap_or(0)),
+            probe_ms
+        );
+    }
+}
+
 fn show_ws_stats(v: &Value) {
     println!(
         "工作空间统计  {}  {}  [{}]\n路径  {}",
@@ -669,16 +804,7 @@ fn show_ws_stats(v: &Value) {
         );
     }
     if let Some(d) = v["deep"].as_object() {
-        println!(
-            "深度物理簇分析  逻辑 {} B  分配 {} B  独享簇 {} B  共享簇 {} B  去重总物理 {} B  未落盘/空洞 {} B  耗时 {} ms",
-            d["logicalBytes"],
-            d["allocatedBytes"],
-            d["uniquePhysicalClusterBytes"],
-            d["sharedPhysicalClusterBytes"],
-            d["dedupedTotalPhysicalBytes"],
-            d["unallocatedOrDelayedBytes"],
-            d["probeMs"]
-        );
+        show_deep_block(d);
     }
 }
 fn show_list(data: &Value) {

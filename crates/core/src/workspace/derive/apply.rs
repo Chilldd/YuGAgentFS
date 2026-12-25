@@ -557,6 +557,10 @@ pub fn apply_state_to_worktree(
         if let Ok(key) = super::super::resolve_project_key(&rep.worktree) {
             c.set_project_key(key);
         }
+        if let Ok(ws_id) = super::super::external_worktree_id(&rep.worktree) {
+            c.set_workspace_id(ws_id);
+        }
+        c.set_sample_volume_path(&rep.worktree, false);
         c.set_clone_flags(Some(rep.clone_supported), rep.clone_verified);
         c.set_operation_stats(&rep.stats);
     });

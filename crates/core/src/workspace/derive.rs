@@ -380,6 +380,7 @@ pub fn derive_workspace(engine: &Engine, opts: &DeriveOptions) -> Result<DeriveR
     collector.finish_result(&res, |c, rep| {
         c.set_project_key(&rep.project);
         c.set_workspace_id(&rep.workspace_id);
+        c.set_sample_volume_path(&rep.path, false);
         c.set_modes(Some(rep.requested_mode.as_str()), Some(rep.actual_mode));
         c.set_clone_flags(Some(rep.clone_supported), rep.clone_verified);
         c.set_operation_stats(&rep.stats);

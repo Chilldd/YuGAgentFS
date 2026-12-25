@@ -30,6 +30,7 @@ pub fn remove_snapshot(opts: &SnapshotRemoveOptions) -> Result<SnapshotRemoveRes
     let res = remove_snapshot_inner(opts);
     collector.finish_result(&res, |c, rep| {
         c.set_project_key(&rep.snapshot.project);
+        c.set_sample_volume_path(&opts.repo, true);
     });
     res
 }

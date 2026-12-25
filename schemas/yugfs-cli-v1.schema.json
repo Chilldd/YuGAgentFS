@@ -199,6 +199,13 @@
     },
     {
       "if": {
+        "properties": { "success": { "const": true }, "command": { "const": "workspace settle" } },
+        "required": ["success", "command"]
+      },
+      "then": { "properties": { "data": { "$ref": "#/$defs/ExternalWorktreeSettleReport" } } }
+    },
+    {
+      "if": {
         "properties": { "success": { "const": true }, "command": { "const": "workspace stats" } },
         "required": ["success", "command"]
       },
@@ -412,6 +419,7 @@
         "workspace derive",
         "workspace apply",
         "workspace stats",
+        "workspace settle",
         "workspace list",
         "workspace info",
         "workspace remove",
@@ -2119,6 +2127,7 @@
         "byOperation": { "type": "array" },
         "groups": { "type": "array" },
         "latestVolumeSample": { "type": ["object", "null"] },
+        "volumeCapacityPeriod": { "type": ["object", "null"] },
         "latestDeepSample": { "type": ["object", "null"] },
         "notes": { "type": "array", "items": { "type": "string" } }
       }
@@ -2234,6 +2243,33 @@
         "operationEventsAffected": { "type": "integer", "minimum": 0 },
         "volumeSamplesAffected": { "type": "integer", "minimum": 0 },
         "deepSamplesAffected": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "ExternalWorktreeSettleReport": {
+      "type": "object",
+      "required": [
+        "operationId",
+        "workspaceId",
+        "project",
+        "worktree",
+        "settledAtUtcMs",
+        "peerCount",
+        "persisted"
+      ],
+      "properties": {
+        "operationId": { "type": "string" },
+        "workspaceId": { "type": "string" },
+        "project": { "type": "string" },
+        "worktree": { "type": "string" },
+        "settledAtUtcMs": { "type": "integer", "minimum": 0 },
+        "peerCount": { "type": "integer", "minimum": 0 },
+        "volumeUsedBytes": { "$ref": "#/$defs/NullableUInt" },
+        "volumeFreeBytes": { "$ref": "#/$defs/NullableUInt" },
+        "hostAllocatedBytes": { "$ref": "#/$defs/NullableUInt" },
+        "hostFreeBytes": { "$ref": "#/$defs/NullableUInt" },
+        "deep": { "type": ["object", "null"] },
+        "persisted": { "type": "boolean" },
+        "warnings": { "type": "array", "items": { "type": "string" } }
       }
     },
     "FailureData": {

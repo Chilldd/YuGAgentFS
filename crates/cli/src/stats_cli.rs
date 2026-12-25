@@ -599,6 +599,32 @@ pub fn show(cmd: &str, v: &Value) {
                 util,
                 fmt_bytes(v["partialTransferBytes"].as_u64().unwrap_or(0))
             );
+            if let Some(cp) = v["volumeCapacityPeriod"].as_object() {
+                let samples = cp["sampleCount"].as_u64().unwrap_or(0);
+                let used_peak = cp
+                    .get("peakVolumeUsedBytes")
+                    .and_then(Value::as_u64)
+                    .map(fmt_bytes)
+                    .unwrap_or_else(|| "-".into());
+                let used_now = cp
+                    .get("latestVolumeUsedBytes")
+                    .and_then(Value::as_u64)
+                    .map(fmt_bytes)
+                    .unwrap_or_else(|| "-".into());
+                let host_peak = cp
+                    .get("peakHostAllocatedBytes")
+                    .and_then(Value::as_u64)
+                    .map(fmt_bytes)
+                    .unwrap_or_else(|| "-".into());
+                let host_now = cp
+                    .get("latestHostAllocatedBytes")
+                    .and_then(Value::as_u64)
+                    .map(fmt_bytes)
+                    .unwrap_or_else(|| "-".into());
+                println!(
+                    "卷容量水位（周期内 {samples} 次采样）  卷已用峰值 {used_peak} / 当前 {used_now}  ·  VHDX 宿主峰值 {host_peak} / 当前 {host_now}"
+                );
+            }
             for op in v["byOperation"].as_array().into_iter().flatten() {
                 let p50 = op["latency"]["p50Ms"]
                     .as_u64()

@@ -34,6 +34,7 @@ pub fn remove_baseline(opts: &BaselineRemoveOptions) -> Result<BaselineRemoveRes
     let res = remove_baseline_inner(opts);
     collector.finish_result(&res, |c, rep| {
         c.set_project_key(&rep.baseline.project);
+        c.set_sample_volume_path(&opts.repo, true);
     });
     res
 }

@@ -3,16 +3,20 @@
 use super::{
     OperationStats,
     event::{
-        OperationEvent, OperationStatus, STATS_SCHEMA_VERSION, current_build_identity,
-        project_identity_from_key,
+        OperationEvent, OperationStatus, STATS_SCHEMA_VERSION, VolumeSample,
+        current_build_identity, project_identity_from_key,
     },
     store::{StatsConfig, StatsStore, record_diagnostic},
 };
-use crate::{Result, storage::Counts};
+use crate::{Result, storage::Counts, volume};
 use std::{
     cell::{Cell, RefCell},
+    path::PathBuf,
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
+
+/// 操作结束后自动卷容量采样的最小限频间隔（60 秒）。
+const AUTO_VOLUME_SAMPLE_MIN_INTERVAL_MS: u64 = 60_000;
 
 thread_local! {
     static ACTIVE_DEPTH: Cell<usize> = const { Cell::new(0) };
@@ -99,6 +103,8 @@ pub struct OperationCollector {
     counts_json: Option<String>,
     timings_json: Option<String>,
     data_complete: bool,
+    sample_volume_path: Option<PathBuf>,
+    force_volume_sample: bool,
 }
 
 impl OperationCollector {
@@ -140,6 +146,8 @@ impl OperationCollector {
             counts_json: None,
             timings_json: None,
             data_complete: true,
+            sample_volume_path: None,
+            force_volume_sample: false,
         }
     }
 
@@ -246,6 +254,12 @@ impl OperationCollector {
         self.data_complete = complete;
     }
 
+    /// 指定操作成功后顺手自动记录卷容量样本的路径；`force = true` 绕过 60 秒节流（如删除/结算）。
+    pub fn set_sample_volume_path(&mut self, path: impl Into<PathBuf>, force: bool) {
+        self.sample_volume_path = Some(path.into());
+        self.force_volume_sample = force;
+    }
+
     /// 根据业务返回值完成终态采集（单次短事务写入，失败仅记诊断、不影响业务结果）。
     pub fn finish_result<T>(mut self, res: &Result<T>, on_ok: impl FnOnce(&mut Self, &T)) {
         self.finished = true;
@@ -347,12 +361,71 @@ impl OperationCollector {
             Ok(mut store) => {
                 if let Err(e) = store.record_operation(&build, &event) {
                     record_diagnostic(format!("写入统计事件失败：{}", e.message));
+                    return;
+                }
+                if status == OperationStatus::Succeeded
+                    && let Some(ref vol_path) = self.sample_volume_path
+                {
+                    try_record_auto_volume_sample(
+                        &mut store,
+                        &build,
+                        vol_path,
+                        &self.operation_id,
+                        finished_at_utc_ms,
+                        self.force_volume_sample,
+                    );
                 }
             }
             Err(e) => {
                 record_diagnostic(format!("打开统计数据库失败：{}", e.message));
             }
         }
+    }
+}
+
+fn try_record_auto_volume_sample(
+    store: &mut StatsStore,
+    build: &super::event::BuildIdentity,
+    path: &std::path::Path,
+    operation_id: &str,
+    now_ms: u64,
+    force: bool,
+) {
+    let Ok(cap) = volume::check_volume_capacity(path, 0) else {
+        return;
+    };
+    let vid = cap
+        .volume_id
+        .clone()
+        .or_else(|| cap.volume_guid.clone())
+        .unwrap_or_else(|| "unknown-volume".into());
+    if !force
+        && let Some(prev) = store.latest_volume_sample_time(&vid)
+        && now_ms.saturating_sub(prev) < AUTO_VOLUME_SAMPLE_MIN_INTERVAL_MS
+    {
+        return;
+    }
+    let sample = VolumeSample {
+        sample_id: crate::operation_id(),
+        volume_id: vid,
+        image_generation: cap.volume_guid,
+        build_id: build.build_id.clone(),
+        operation_id: Some(operation_id.to_owned()),
+        sampled_at_utc_ms: now_ms,
+        managed: cap.managed,
+        is_physical_dev_drive: cap.is_physical_dev_drive,
+        virtual_bytes: cap.virtual_bytes,
+        volume_used_bytes: cap.volume_used_bytes,
+        volume_free_bytes: cap.volume_free_bytes,
+        image_length: cap.image_length,
+        host_allocated_bytes: cap.host_allocated_bytes,
+        host_free_bytes: cap.host_free_bytes,
+        image_sparse: cap.image_sparse,
+        sample_status: "ok".into(),
+        trigger: "operation".into(),
+    };
+    if let Err(e) = store.record_volume_sample(build, &sample) {
+        record_diagnostic(format!("自动记录卷容量样本失败：{}", e.message));
     }
 }
 

@@ -44,6 +44,9 @@ fn execute(args: &[String]) -> Result<Value> {
         [cmd, sub, opts @ ..] if cmd == "workspace" && sub == "stats" => {
             workspace_cli::stats(&engine, opts)
         }
+        [cmd, sub, opts @ ..] if cmd == "workspace" && sub == "settle" => {
+            workspace_cli::settle(opts)
+        }
         [cmd, sub, opts @ ..] if cmd == "workspace" && sub == "list" => {
             workspace_cli::list(&engine, opts)
         }
@@ -339,6 +342,7 @@ fn show(cmd: &str, v: &Value) {
             | "workspace derive"
             | "workspace apply"
             | "workspace stats"
+            | "workspace settle"
             | "workspace list"
             | "workspace info"
             | "workspace remove"
@@ -690,20 +694,35 @@ fn global_stats(engine: &Engine, args: &[String]) -> Result<Value> {
     }
 
     let cap = volume::check_volume_capacity(&repo, 0).ok();
-    let deep_stats = if deep && !active_paths.is_empty() {
-        let cancel = cancellation()?;
-        let refs: Vec<&std::path::Path> = active_paths
-            .iter()
-            .map(std::path::PathBuf::as_path)
-            .collect();
-        Some(stats::probe_deep_clusters_multi(
-            &refs,
-            &stats::DeepProbeOptions {
-                measurement_scope: "global-workspaces".into(),
-                cloned_bytes_reported: Some(total_cloned),
-                cancel,
-            },
-        )?)
+    let deep_stats = if deep {
+        // 同时纳入当前仓库的同卷 Git worktree（含 T3 外部 worktree），按规范路径去重
+        if let Ok(git_wts) = workspace::discover_repo_same_volume_worktrees(&repo) {
+            for wt in git_wts {
+                if !active_paths.iter().any(|p| {
+                    p.to_string_lossy()
+                        .eq_ignore_ascii_case(&wt.to_string_lossy())
+                }) {
+                    active_paths.push(wt);
+                }
+            }
+        }
+        if !active_paths.is_empty() {
+            let cancel = cancellation()?;
+            let refs: Vec<&std::path::Path> = active_paths
+                .iter()
+                .map(std::path::PathBuf::as_path)
+                .collect();
+            Some(stats::probe_deep_clusters_multi(
+                &refs,
+                &stats::DeepProbeOptions {
+                    measurement_scope: "global-workspaces".into(),
+                    cloned_bytes_reported: Some(total_cloned),
+                    cancel,
+                },
+            )?)
+        } else {
+            None
+        }
     } else {
         None
     };

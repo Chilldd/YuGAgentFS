@@ -347,6 +347,7 @@ fn schema_document_declares_all_commands_and_exit_codes() {
         "workspace derive",
         "workspace apply",
         "workspace stats",
+        "workspace settle",
         "workspace list",
         "workspace info",
         "workspace remove",
@@ -1909,4 +1910,56 @@ fn cli_stats_observability_end_to_end_and_fault_isolation() {
     assert_eq!(code, 0);
     let st: Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(st["data"]["operationEventCount"], 10);
+
+    // 10. 外部目录 workspace stats --deep 与 workspace settle --deep 契约与自动容量采样验证
+    let ext_dir = tmp.path().join("ext-worktree");
+    fs::create_dir_all(&ext_dir).unwrap();
+    fs::write(ext_dir.join("a.bin"), vec![0x7Au8; 16 * 1024]).unwrap();
+
+    let (code, stdout, stderr) = run_cli_in(
+        &home,
+        &[
+            "workspace",
+            "stats",
+            ext_dir.to_str().unwrap(),
+            "--deep",
+            "--json",
+        ],
+        &[],
+    );
+    assert_eq!(code, 0, "external workspace stats 失败: {stderr} {stdout}");
+    let ws_v: Value = serde_json::from_str(&stdout).unwrap();
+    assert_matches_schema(&ws_v, "external workspace stats");
+    assert!(ws_v["data"]["deep"]["exclusivePhysicalClusterBytes"].is_u64());
+    assert_eq!(ws_v["data"]["deep"]["sharedWithPeersBytes"], 0);
+
+    let (code, stdout, stderr) = run_cli_in(
+        &home,
+        &[
+            "workspace",
+            "settle",
+            "--worktree",
+            ext_dir.to_str().unwrap(),
+            "--deep",
+            "--json",
+        ],
+        &[],
+    );
+    assert_eq!(code, 0, "workspace settle 失败: {stderr} {stdout}");
+    let settle_v: Value = serde_json::from_str(&stdout).unwrap();
+    assert_matches_schema(&settle_v, "workspace settle");
+    assert_eq!(settle_v["data"]["persisted"], true);
+
+    // settle 之后自动记录了 volume_samples 和 deep_samples，summary 中能看到周期容量摘要
+    let (code, stdout, _) = run_cli_in(&home, &["stats", "status", "--json"], &[]);
+    assert_eq!(code, 0);
+    let st2: Value = serde_json::from_str(&stdout).unwrap();
+    assert!(st2["data"]["volumeSampleCount"].as_u64().unwrap() >= 1);
+    assert!(st2["data"]["deepSampleCount"].as_u64().unwrap() >= 1);
+
+    let (code, stdout, _) = run_cli_in(&home, &["stats", "summary", "--days", "1", "--json"], &[]);
+    assert_eq!(code, 0);
+    let sum2: Value = serde_json::from_str(&stdout).unwrap();
+    assert_matches_schema(&sum2, "summary with volumeCapacityPeriod");
+    assert!(sum2["data"]["volumeCapacityPeriod"].is_object());
 }

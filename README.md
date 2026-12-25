@@ -75,10 +75,14 @@ yugfs workspace create --name agent-d --snapshot v1
 yugfs snapshot info v1 --verify --json
 yugfs snapshot prune --keep 5 --dry-run
 
-# 查看整体存储统计与深度物理簇共享（只读）
+# 查看整体存储统计与深度物理簇共享（只读，同时支持外部 Git worktree 共享/独占对比）
 yugfs stats --json
 yugfs stats --deep --json
 yugfs workspace stats agent-a --deep --json
+yugfs workspace stats . --deep --json
+
+# 外部 Worktree 结算前归档最终物理簇与容量快照（可配到 T3 runOnSettle）
+yugfs workspace settle --worktree . --deep --json
 
 # 本地历史统计、显式容量/深度采样、版本对比与流式导出
 yugfs stats status --json

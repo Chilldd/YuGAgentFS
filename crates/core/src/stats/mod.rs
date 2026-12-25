@@ -23,19 +23,19 @@ pub use compare::{
 };
 pub use deep::{
     DeepProbeOptions, FileExtentSummary, probe_deep_clusters, probe_deep_clusters_multi,
-    query_file_extents,
+    probe_deep_clusters_vs_peers, query_file_extents,
 };
 pub use event::{
     BuildIdentity, DeepSample, OperationEvent, OperationStatus, STATS_SCHEMA_VERSION, StatsStatus,
     VolumeSample, current_build_identity, project_identity_from_key,
 };
 pub use query::{
-    CapacityHistoryReport, CapacityQueryFilter, DEFAULT_HISTORY_LIMIT, ErrorCodeCount,
-    ExportFormat, HistoryFilter, HistoryPage, MAX_HISTORY_LIMIT, OperationKindStats, PruneOptions,
-    PruneReport, SummaryFilter, SummaryGroupBy, SummaryGroupRow, SummaryReport, TimeRange,
-    VersionRow, VersionsReport, VolumeGenerationDelta, export_events_stream,
-    parse_timestamp_utc_ms, prune_stats, query_capacity, query_history, query_summary,
-    query_versions,
+    CapacityHistoryReport, CapacityPeriodSummary, CapacityQueryFilter, DEFAULT_HISTORY_LIMIT,
+    ErrorCodeCount, ExportFormat, HistoryFilter, HistoryPage, MAX_HISTORY_LIMIT,
+    OperationKindStats, PruneOptions, PruneReport, SummaryFilter, SummaryGroupBy, SummaryGroupRow,
+    SummaryReport, TimeRange, VersionRow, VersionsReport, VolumeGenerationDelta,
+    export_events_stream, parse_timestamp_utc_ms, prune_stats, query_capacity, query_history,
+    query_summary, query_versions,
 };
 pub use sample::{
     SampleOptions, SampleReport, collect_and_record_sample, collect_and_record_sample_with_config,
@@ -131,6 +131,12 @@ pub struct DeepClusterStats {
     pub skipped_links: u64,
     #[serde(default)]
     pub measurement_complete: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclusive_physical_cluster_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_with_peers_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_count: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub caveats: Vec<String>,
 }

@@ -230,59 +230,92 @@ fn sweep_cluster_sharing(per_volume_ranges: &HashMap<u64, Vec<(u64, u64)>>) -> (
     (unique_clusters, shared_clusters)
 }
 
-/// 探测单个目录或文件的深度物理簇占用。
-pub fn probe_deep_clusters(root: &Path, opts: &DeepProbeOptions) -> Result<DeepClusterStats> {
-    probe_deep_clusters_multi(&[root], opts)
+/// 合并后的不相交区间总长度。
+fn ranges_len(merged: &[(u64, u64)]) -> u64 {
+    merged
+        .iter()
+        .fold(0u64, |acc, &(s, e)| acc.saturating_add(e.saturating_sub(s)))
 }
 
-/// 探测多个目录或文件（如多个工作空间或工作空间+基线）的联合深度物理簇共享与占用情况。
-pub fn probe_deep_clusters_multi(
-    roots: &[&Path],
-    opts: &DeepProbeOptions,
-) -> Result<DeepClusterStats> {
-    let start = Instant::now();
+/// 两个有序不相交区间集合的交集总长度（双指针 O(|a| + |b|)）。
+fn ranges_intersection_len(a: &[(u64, u64)], b: &[(u64, u64)]) -> u64 {
+    let mut i = 0usize;
+    let mut j = 0usize;
+    let mut total = 0u64;
+    while i < a.len() && j < b.len() {
+        let start = a[i].0.max(b[j].0);
+        let end = a[i].1.min(b[j].1);
+        if end > start {
+            total = total.saturating_add(end - start);
+        }
+        if a[i].1 <= b[j].1 {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    total
+}
+
+/// 扫描一组路径的物理簇字节区间与汇总计数（纯只读，跳过重解析点）。
+struct ScanAccum {
+    per_volume_ranges: HashMap<u64, Vec<(u64, u64)>>,
+    logical_bytes: u64,
+    allocated_bytes: u64,
+    unallocated_or_delayed_bytes: u64,
+    hardlink_deduped_files: u64,
+    cluster_bytes: u64,
+    mixed_cluster_sizes: bool,
+    file_count: u64,
+    skipped_links: u64,
+    unreadable_files: u64,
+    non_refs_detected: bool,
+}
+
+fn scan_roots_extents(roots: &[&Path], cancel: &CancelToken) -> Result<ScanAccum> {
     let mut seen_ids: HashSet<Id> = HashSet::new();
-    let mut per_volume_ranges: HashMap<u64, Vec<(u64, u64)>> = HashMap::new();
-    let mut logical_bytes = 0u64;
-    let mut allocated_bytes = 0u64;
-    let mut unallocated_or_delayed_bytes = 0u64;
-    let mut hardlink_deduped_files = 0u64;
-    let mut cluster_bytes: u64 = 0;
-    let mut mixed_cluster_sizes = false;
-    let mut file_count = 0u64;
-    let mut skipped_links = 0u64;
-    let mut unreadable_files = 0u64;
-    let mut non_refs_detected = false;
+    let mut acc = ScanAccum {
+        per_volume_ranges: HashMap::new(),
+        logical_bytes: 0,
+        allocated_bytes: 0,
+        unallocated_or_delayed_bytes: 0,
+        hardlink_deduped_files: 0,
+        cluster_bytes: 0,
+        mixed_cluster_sizes: false,
+        file_count: 0,
+        skipped_links: 0,
+        unreadable_files: 0,
+        non_refs_detected: false,
+    };
 
     for &root_path in roots {
-        opts.cancel.check()?;
+        cancel.check()?;
         let normalized = local(root_path)?;
         let chain = Chain::open(&normalized)?;
         let caps = capabilities(chain.last())?;
-        if cluster_bytes == 0 {
-            cluster_bytes = caps.cluster_bytes;
-        } else if cluster_bytes != caps.cluster_bytes {
-            mixed_cluster_sizes = true;
+        if acc.cluster_bytes == 0 {
+            acc.cluster_bytes = caps.cluster_bytes;
+        } else if acc.cluster_bytes != caps.cluster_bytes {
+            acc.mixed_cluster_sizes = true;
         }
         if caps.file_system != "ReFS" {
-            non_refs_detected = true;
+            acc.non_refs_detected = true;
         }
 
         let root_file = chain.last();
         if !root_file.metadata()?.is_dir() {
             let file_id = id(root_file)?;
             if !seen_ids.insert(file_id.clone()) {
-                hardlink_deduped_files += 1;
+                acc.hardlink_deduped_files += 1;
                 continue;
             }
-            // 重新以只读数据权限打开单文件以调用 FSCTL_GET_RETRIEVAL_POINTERS
             let Some(parent) = chain
                 .nodes
                 .len()
                 .checked_sub(2)
                 .and_then(|idx| chain.nodes.get(idx))
             else {
-                unreadable_files += 1;
+                acc.unreadable_files += 1;
                 continue;
             };
             let leaf_name = normalized
@@ -291,49 +324,49 @@ pub fn probe_deep_clusters_multi(
                 .ok_or_else(|| crate::unsafe_path("必须指定非根路径"))?;
             match child(parent, leaf_name, None, true).and_then(|f| query_file_extents(&f)) {
                 Ok(ext) => {
-                    file_count += 1;
-                    logical_bytes = logical_bytes.saturating_add(ext.logical_bytes);
-                    allocated_bytes = allocated_bytes.saturating_add(ext.allocated_bytes);
-                    unallocated_or_delayed_bytes = unallocated_or_delayed_bytes.saturating_add(
-                        ext.unallocated_or_delayed_clusters
-                            .saturating_mul(caps.cluster_bytes),
-                    );
+                    acc.file_count += 1;
+                    acc.logical_bytes = acc.logical_bytes.saturating_add(ext.logical_bytes);
+                    acc.allocated_bytes = acc.allocated_bytes.saturating_add(ext.allocated_bytes);
+                    acc.unallocated_or_delayed_bytes =
+                        acc.unallocated_or_delayed_bytes.saturating_add(
+                            ext.unallocated_or_delayed_clusters
+                                .saturating_mul(caps.cluster_bytes),
+                        );
                     if !ext.physical_ranges.is_empty() {
-                        per_volume_ranges.entry(file_id.0).or_default().extend(
+                        acc.per_volume_ranges.entry(file_id.0).or_default().extend(
                             ext.physical_ranges
                                 .into_iter()
                                 .map(|range| byte_range(range, caps.cluster_bytes)),
                         );
                     }
                 }
-                Err(_) => unreadable_files += 1,
+                Err(_) => acc.unreadable_files += 1,
             }
             continue;
         }
 
-        // 目录深度遍历：仅使用相对父句柄打开子项，跳过所有重解析点，绝不逃逸边界。
         let mut stack: Vec<Option<File>> = vec![None];
         while let Some(owned_dir) = stack.pop() {
-            opts.cancel.check()?;
+            cancel.check()?;
             let cur_dir = owned_dir.as_ref().unwrap_or(root_file);
-            let entries = match names(cur_dir, &opts.cancel) {
+            let entries = match names(cur_dir, cancel) {
                 Ok(v) => v,
                 Err(_) => {
-                    unreadable_files += 1;
+                    acc.unreadable_files += 1;
                     continue;
                 }
             };
             for entry in entries {
-                opts.cancel.check()?;
+                cancel.check()?;
                 let item = match child(cur_dir, &entry, None, true) {
                     Ok(f) => f,
                     Err(_) => {
-                        unreadable_files += 1;
+                        acc.unreadable_files += 1;
                         continue;
                     }
                 };
                 if is_link(&item).unwrap_or(true) {
-                    skipped_links += 1;
+                    acc.skipped_links += 1;
                     continue;
                 }
                 if item.metadata().is_ok_and(|m| m.is_dir()) {
@@ -343,73 +376,173 @@ pub fn probe_deep_clusters_multi(
                 let file_id = match id(&item) {
                     Ok(fid) => fid,
                     Err(_) => {
-                        unreadable_files += 1;
+                        acc.unreadable_files += 1;
                         continue;
                     }
                 };
                 if !seen_ids.insert(file_id.clone()) {
-                    hardlink_deduped_files += 1;
+                    acc.hardlink_deduped_files += 1;
                     continue;
                 }
                 match query_file_extents(&item) {
                     Ok(ext) => {
-                        file_count += 1;
-                        logical_bytes = logical_bytes.saturating_add(ext.logical_bytes);
-                        allocated_bytes = allocated_bytes.saturating_add(ext.allocated_bytes);
-                        unallocated_or_delayed_bytes = unallocated_or_delayed_bytes.saturating_add(
-                            ext.unallocated_or_delayed_clusters
-                                .saturating_mul(caps.cluster_bytes),
-                        );
+                        acc.file_count += 1;
+                        acc.logical_bytes = acc.logical_bytes.saturating_add(ext.logical_bytes);
+                        acc.allocated_bytes =
+                            acc.allocated_bytes.saturating_add(ext.allocated_bytes);
+                        acc.unallocated_or_delayed_bytes =
+                            acc.unallocated_or_delayed_bytes.saturating_add(
+                                ext.unallocated_or_delayed_clusters
+                                    .saturating_mul(caps.cluster_bytes),
+                            );
                         if !ext.physical_ranges.is_empty() {
-                            per_volume_ranges.entry(file_id.0).or_default().extend(
+                            acc.per_volume_ranges.entry(file_id.0).or_default().extend(
                                 ext.physical_ranges
                                     .into_iter()
                                     .map(|range| byte_range(range, caps.cluster_bytes)),
                             );
                         }
                     }
-                    Err(_) => unreadable_files += 1,
+                    Err(_) => acc.unreadable_files += 1,
                 }
             }
         }
     }
 
+    Ok(acc)
+}
+
+/// 探测单个目录或文件的深度物理簇占用。
+pub fn probe_deep_clusters(root: &Path, opts: &DeepProbeOptions) -> Result<DeepClusterStats> {
+    probe_deep_clusters_multi(&[root], opts)
+}
+
+/// 探测单个目标目录相对于同卷主仓/兄弟工作空间的精确物理占用：
+/// - `sharedWithPeersBytes`：目标与任一对照目录共同引用的物理数据簇字节；
+/// - `exclusivePhysicalClusterBytes`：仅被目标独占的物理数据簇字节（删除目标后对应可释放的数据簇）。
+pub fn probe_deep_clusters_vs_peers(
+    target: &Path,
+    peers: &[&Path],
+    opts: &DeepProbeOptions,
+) -> Result<DeepClusterStats> {
+    let start = Instant::now();
+    let target_acc = scan_roots_extents(&[target], &opts.cancel)?;
     let (unique_physical_cluster_bytes, shared_physical_cluster_bytes) =
-        sweep_cluster_sharing(&per_volume_ranges);
-    let eff_cluster = if mixed_cluster_sizes {
-        0
-    } else {
-        cluster_bytes
-    };
+        sweep_cluster_sharing(&target_acc.per_volume_ranges);
     let deduped_total_physical_bytes =
         unique_physical_cluster_bytes.saturating_add(shared_physical_cluster_bytes);
 
+    let mut caveats = build_deep_caveats(&target_acc);
+    let (exclusive_bytes, shared_with_peers_bytes) = if peers.is_empty() {
+        (deduped_total_physical_bytes, 0u64)
+    } else {
+        let peer_acc = scan_roots_extents(peers, &opts.cancel)?;
+        let mut excl = 0u64;
+        let mut shared = 0u64;
+        for (vol, mut t_ranges) in target_acc.per_volume_ranges {
+            merge_ranges(&mut t_ranges);
+            let t_len = ranges_len(&t_ranges);
+            if let Some(mut p_ranges) = peer_acc.per_volume_ranges.get(&vol).cloned() {
+                merge_ranges(&mut p_ranges);
+                let inter = ranges_intersection_len(&t_ranges, &p_ranges);
+                shared = shared.saturating_add(inter);
+                excl = excl.saturating_add(t_len.saturating_sub(inter));
+            } else {
+                excl = excl.saturating_add(t_len);
+            }
+        }
+        (excl, shared)
+    };
+    if peers.is_empty() {
+        caveats.push("当前卷内无其他同仓库对照工作树，独占物理簇等于目标自身去重物理簇".into());
+    } else {
+        caveats.push(format!(
+            "已与同卷 {} 个主仓/兄弟工作树对比：exclusivePhysicalClusterBytes 表示仅被当前目标独占的数据簇（删除后 ReFS 卷内可释放的对应数据簇；稀疏 VHDX 宿主空间异步回收）",
+            peers.len()
+        ));
+    }
+    let scope = if opts.measurement_scope.is_empty() {
+        format!("target-vs-{}-peers", peers.len())
+    } else {
+        opts.measurement_scope.clone()
+    };
+
+    Ok(DeepClusterStats {
+        logical_bytes: target_acc.logical_bytes,
+        allocated_bytes: target_acc.allocated_bytes,
+        cloned_bytes_reported: opts.cloned_bytes_reported,
+        unique_physical_cluster_bytes,
+        shared_physical_cluster_bytes,
+        deduped_total_physical_bytes,
+        unallocated_or_delayed_bytes: target_acc.unallocated_or_delayed_bytes,
+        hardlink_deduped_files: target_acc.hardlink_deduped_files,
+        cluster_bytes: if target_acc.mixed_cluster_sizes {
+            0
+        } else {
+            target_acc.cluster_bytes
+        },
+        measurement_scope: scope,
+        probe_ms: start.elapsed().as_millis(),
+        file_count: target_acc.file_count,
+        failed_count: target_acc.unreadable_files,
+        skipped_links: target_acc.skipped_links,
+        measurement_complete: target_acc.unreadable_files == 0,
+        exclusive_physical_cluster_bytes: Some(exclusive_bytes),
+        shared_with_peers_bytes: Some(shared_with_peers_bytes),
+        peer_count: Some(peers.len() as u64),
+        caveats,
+    })
+}
+
+fn build_deep_caveats(acc: &ScanAccum) -> Vec<String> {
     let mut caveats = vec![
         "仅统计指定范围内普通文件已落盘的数据簇（LCN >= 0），不含文件系统元数据、目录索引、MFT 与外部全局缓存".into(),
         "clonedBytesReported 为操作期块克隆逻辑字节，不等同于实际物理磁盘节省（savedBytes）".into(),
     ];
-    if unallocated_or_delayed_bytes > 0 {
+    if acc.unallocated_or_delayed_bytes > 0 {
         caveats.push(format!(
             "检测到 {} 字节未分配/稀疏空洞或尚未落盘的延迟分配簇（LCN < 0），未计入物理簇共享",
-            unallocated_or_delayed_bytes
+            acc.unallocated_or_delayed_bytes
         ));
     }
-    if skipped_links > 0 {
+    if acc.skipped_links > 0 {
         caveats.push(format!(
-            "已跳过 {skipped_links} 个重解析点/符号链接/Junction"
+            "已跳过 {} 个重解析点/符号链接/Junction",
+            acc.skipped_links
         ));
     }
-    if unreadable_files > 0 {
+    if acc.unreadable_files > 0 {
         caveats.push(format!(
-            "有 {unreadable_files} 个条目因权限或占用未能读取物理簇映射"
+            "有 {} 个条目因权限或占用未能读取物理簇映射",
+            acc.unreadable_files
         ));
     }
-    if mixed_cluster_sizes {
+    if acc.mixed_cluster_sizes {
         caveats.push("探测目标跨越不同簇大小的卷，按各卷簇大小换算，clusterBytes 为 0".into());
     }
-    if non_refs_detected {
+    if acc.non_refs_detected {
         caveats.push("部分或全部目标不在 ReFS 卷上，不具备块级引用计数共享能力".into());
     }
+    caveats
+}
+
+/// 探测多个目录或文件（如多个工作空间或工作空间+基线）的联合深度物理簇共享与占用情况。
+pub fn probe_deep_clusters_multi(
+    roots: &[&Path],
+    opts: &DeepProbeOptions,
+) -> Result<DeepClusterStats> {
+    let start = Instant::now();
+    let acc = scan_roots_extents(roots, &opts.cancel)?;
+    let (unique_physical_cluster_bytes, shared_physical_cluster_bytes) =
+        sweep_cluster_sharing(&acc.per_volume_ranges);
+    let eff_cluster = if acc.mixed_cluster_sizes {
+        0
+    } else {
+        acc.cluster_bytes
+    };
+    let deduped_total_physical_bytes =
+        unique_physical_cluster_bytes.saturating_add(shared_physical_cluster_bytes);
+    let caveats = build_deep_caveats(&acc);
 
     let scope = if opts.measurement_scope.is_empty() {
         format!("{} path(s)", roots.len())
@@ -418,21 +551,24 @@ pub fn probe_deep_clusters_multi(
     };
 
     Ok(DeepClusterStats {
-        logical_bytes,
-        allocated_bytes,
+        logical_bytes: acc.logical_bytes,
+        allocated_bytes: acc.allocated_bytes,
         cloned_bytes_reported: opts.cloned_bytes_reported,
         unique_physical_cluster_bytes,
         shared_physical_cluster_bytes,
         deduped_total_physical_bytes,
-        unallocated_or_delayed_bytes,
-        hardlink_deduped_files,
+        unallocated_or_delayed_bytes: acc.unallocated_or_delayed_bytes,
+        hardlink_deduped_files: acc.hardlink_deduped_files,
         cluster_bytes: eff_cluster,
         measurement_scope: scope,
         probe_ms: start.elapsed().as_millis(),
-        file_count,
-        failed_count: unreadable_files,
-        skipped_links,
-        measurement_complete: unreadable_files == 0,
+        file_count: acc.file_count,
+        failed_count: acc.unreadable_files,
+        skipped_links: acc.skipped_links,
+        measurement_complete: acc.unreadable_files == 0,
+        exclusive_physical_cluster_bytes: None,
+        shared_with_peers_bytes: None,
+        peer_count: None,
         caveats,
     })
 }
@@ -440,6 +576,19 @@ pub fn probe_deep_clusters_multi(
 fn byte_range((start, end): (u64, u64), size: u64) -> (u64, u64) {
     (start.saturating_mul(size), end.saturating_mul(size))
 }
+#[test]
+fn ranges_intersection_computes_exact_shared_and_exclusive_bytes() {
+    let mut t = vec![(0, 100), (120, 200), (300, 400)];
+    let mut p = vec![(50, 150), (180, 250), (500, 600)];
+    merge_ranges(&mut t);
+    merge_ranges(&mut p);
+    let total_t = ranges_len(&t); // 100 + 80 + 100 = 280
+    let shared = ranges_intersection_len(&t, &p); // [50,100)=50 + [120,150)=30 + [180,200)=20 => 100
+    assert_eq!(total_t, 280);
+    assert_eq!(shared, 100);
+    assert_eq!(total_t - shared, 180);
+}
+
 #[test]
 fn mixed_volume_bytes() {
     let ranges = std::collections::HashMap::from([

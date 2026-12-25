@@ -364,6 +364,9 @@ pub fn create_with_sparse_options(
     let res = create_with_ops_sparse(root, size, auto_mount, sparse, None, &RealVolumeOps);
     collector.finish_result(&res, |c, vol| {
         c.set_volume_id(&vol.volume_id);
+        if let Some(m) = vol.mounts.first() {
+            c.set_sample_volume_path(m, true);
+        }
     });
     res
 }
@@ -697,6 +700,9 @@ pub fn mount(id: &str) -> Result<Volume> {
     let res = registry().and_then(|reg| mount_in(id, reg));
     collector.finish_result(&res, |c, vol| {
         c.set_volume_id(&vol.volume_id);
+        if let Some(m) = vol.mounts.first() {
+            c.set_sample_volume_path(m, true);
+        }
     });
     res
 }

@@ -247,6 +247,22 @@ pub struct SummaryGroupRow {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CapacityPeriodSummary {
+    pub sample_count: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peak_volume_used_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_volume_used_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peak_host_allocated_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_host_allocated_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_host_allocated_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SummaryReport {
     pub stats_schema_version: u32,
     pub range: TimeRange,
@@ -277,6 +293,8 @@ pub struct SummaryReport {
     pub groups: Vec<SummaryGroupRow>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest_volume_sample: Option<VolumeSample>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_capacity_period: Option<CapacityPeriodSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest_deep_sample: Option<DeepSample>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -512,6 +530,7 @@ pub fn query_summary(cfg: &StatsConfig, filter: &SummaryFilter) -> Result<Summar
         .collect();
 
     let latest_volume_sample = load_latest_volume_sample(&store)?;
+    let volume_capacity_period = load_capacity_period_summary(&store, &filter.range)?;
     let latest_deep_sample = load_latest_deep_sample(&store)?;
 
     if total == 0 {
@@ -543,6 +562,7 @@ pub fn query_summary(cfg: &StatsConfig, filter: &SummaryFilter) -> Result<Summar
         by_operation,
         groups,
         latest_volume_sample,
+        volume_capacity_period,
         latest_deep_sample,
         notes,
     })
@@ -578,6 +598,7 @@ fn empty_summary(
         by_operation: vec![],
         groups: vec![],
         latest_volume_sample: None,
+        volume_capacity_period: None,
         latest_deep_sample: None,
         notes,
     }
@@ -1190,6 +1211,64 @@ fn map_volume_sample_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<VolumeSamp
         sample_status: row.get(15)?,
         trigger: row.get(16)?,
     })
+}
+
+fn load_capacity_period_summary(
+    store: &StatsStore,
+    range: &TimeRange,
+) -> Result<Option<CapacityPeriodSummary>> {
+    let mut sql = String::from(
+        "SELECT COUNT(*), MAX(volume_used_bytes), MAX(host_allocated_bytes), MIN(host_allocated_bytes)
+         FROM volume_samples WHERE 1=1",
+    );
+    let mut params_vec: Vec<SqlValue> = Vec::new();
+    if let Some(from) = range.from_utc_ms {
+        sql.push_str(" AND sampled_at_utc_ms >= ?");
+        params_vec.push(SqlValue::from(u64_to_i64(from).unwrap_or(i64::MAX)));
+    }
+    if let Some(to) = range.to_utc_ms {
+        sql.push_str(" AND sampled_at_utc_ms < ?");
+        params_vec.push(SqlValue::from(u64_to_i64(to).unwrap_or(i64::MAX)));
+    }
+    let (count, peak_used, peak_host, min_host): (i64, Option<i64>, Option<i64>, Option<i64>) =
+        store
+            .conn()
+            .query_row(&sql, rusqlite::params_from_iter(params_vec.iter()), |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+            .map_err(sqlite_err)?;
+    let sample_count = i64_to_u64(count).unwrap_or(0);
+    if sample_count == 0 {
+        return Ok(None);
+    }
+
+    let mut latest_sql = String::from(
+        "SELECT volume_used_bytes, host_allocated_bytes FROM volume_samples WHERE 1=1",
+    );
+    if range.from_utc_ms.is_some() {
+        latest_sql.push_str(" AND sampled_at_utc_ms >= ?");
+    }
+    if range.to_utc_ms.is_some() {
+        latest_sql.push_str(" AND sampled_at_utc_ms < ?");
+    }
+    latest_sql.push_str(" ORDER BY sampled_at_utc_ms DESC, sample_id DESC LIMIT 1");
+    let (latest_used, latest_host): (Option<i64>, Option<i64>) = store
+        .conn()
+        .query_row(
+            &latest_sql,
+            rusqlite::params_from_iter(params_vec.iter()),
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(sqlite_err)?;
+
+    Ok(Some(CapacityPeriodSummary {
+        sample_count,
+        peak_volume_used_bytes: peak_used.and_then(i64_to_u64),
+        latest_volume_used_bytes: latest_used.and_then(i64_to_u64),
+        peak_host_allocated_bytes: peak_host.and_then(i64_to_u64),
+        min_host_allocated_bytes: min_host.and_then(i64_to_u64),
+        latest_host_allocated_bytes: latest_host.and_then(i64_to_u64),
+    }))
 }
 
 fn load_latest_volume_sample(store: &StatsStore) -> Result<Option<VolumeSample>> {

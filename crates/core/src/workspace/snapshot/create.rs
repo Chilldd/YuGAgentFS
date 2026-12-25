@@ -201,6 +201,7 @@ pub fn create_snapshot(engine: &Engine, opts: &SnapshotCreateOptions) -> Result<
     let res = create_snapshot_inner(engine, opts);
     collector.finish_result(&res, |c, snap| {
         c.set_project_key(&snap.manifest.project);
+        c.set_sample_volume_path(&snap.manifest.path, false);
         if let Some(ws_id) = &snap.manifest.source_workspace_id {
             c.set_workspace_id(ws_id);
         }
