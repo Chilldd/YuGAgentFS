@@ -1,7 +1,9 @@
 mod batch;
 mod execute;
+pub(crate) mod path_identity;
 pub(crate) mod platform;
 use crate::{Error, Result, unsafe_path};
+pub(crate) use batch::BatchExecutionContext;
 pub use batch::{BatchEntry, BatchEntryKind, BatchOptions, BatchPlan, BatchReport, SkipDetail};
 pub use execute::{Cleanup, Report};
 pub(crate) use execute::{materialize_workspace_junction, verify_junction_targets_in_boundary};

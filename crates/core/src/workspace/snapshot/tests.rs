@@ -795,12 +795,38 @@ fn snapshot_tracked_only_scope_and_conflicted_index_rejection() {
     test_git(&repo, &["checkout", "main"]);
     fs::write(repo.join("tracked.txt"), b"main-change").unwrap();
     test_git(&repo, &["commit", "-am", "main"]);
-    let merge_status = Command::new("git")
+    let merge_out = Command::new("git")
         .current_dir(&repo)
-        .args(["merge", "side"])
-        .status()
+        .env_clear()
+        .envs(
+            std::env::vars_os()
+                .filter(|(k, _)| !k.to_string_lossy().to_ascii_uppercase().starts_with("GIT_")),
+        )
+        .env("GIT_CONFIG_GLOBAL", "NUL")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .args([
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@localhost",
+            "-c",
+            "core.hooksPath=NUL",
+            "merge",
+            "side",
+        ])
+        .output()
         .unwrap();
-    assert!(!merge_status.success());
+    assert!(
+        !merge_out.status.success(),
+        "expected merge conflict, stdout={}, stderr={}",
+        String::from_utf8_lossy(&merge_out.stdout),
+        String::from_utf8_lossy(&merge_out.stderr)
+    );
+    let conflict_status = test_git(&repo, &["status", "--porcelain"]);
+    assert!(
+        conflict_status.contains("UU tracked.txt"),
+        "merge did not produce expected conflicted index: {conflict_status:?}"
+    );
 
     let err = create_snapshot_with_layout(
         &engine,

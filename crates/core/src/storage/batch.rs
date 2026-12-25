@@ -12,11 +12,12 @@ use super::{
 use crate::{Error, Result, unsafe_path};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashMap,
     fs::File,
     io::{Read, Seek, SeekFrom, Write},
     path::{Component, Path, PathBuf},
     sync::{
-        Mutex,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread,
@@ -131,20 +132,54 @@ fn open_rel_file(root: &File, segs: &[String], read: bool) -> Result<File> {
     cur.ok_or_else(|| unsafe_path("空相对路径"))
 }
 
-fn ensure_rel_parent_dir(root: &File, segs: &[String]) -> Result<Option<File>> {
+pub(crate) type OnPublishedCallback<'a> = &'a (dyn Fn(&str, &Id) + Sync);
+
+#[derive(Default)]
+pub(crate) struct BatchExecutionContext<'a> {
+    pub original_readonly: Option<&'a std::collections::BTreeSet<String>>,
+    pub staging_prefix: Option<&'a str>,
+    pub pinned_dirs: Option<&'a std::collections::HashMap<String, Id>>,
+    pub on_published: Option<OnPublishedCallback<'a>>,
+}
+
+fn ensure_rel_parent_dir(
+    root: &File,
+    segs: &[String],
+    pinned_dirs: Option<&std::collections::HashMap<String, Id>>,
+) -> Result<Option<File>> {
     if segs.len() <= 1 {
         return Ok(None);
     }
     let mut cur: Option<File> = None;
+    let mut rel_acc = String::new();
     for seg in &segs[..segs.len() - 1] {
+        if !rel_acc.is_empty() {
+            rel_acc.push('/');
+        }
+        rel_acc.push_str(&seg.to_ascii_lowercase());
         let parent = cur.as_ref().unwrap_or(root);
         let next = match child(parent, seg, Some(true), false) {
-            Ok(d) => d,
+            Ok(d) => {
+                if let Some(pinned) = pinned_dirs
+                    && pinned.contains_key(&rel_acc)
+                {
+                    return Err(unsafe_path("目标父目录在传输前被删除或替换").at(&rel_acc));
+                }
+                d
+            }
             Err(e) if e.code == "TARGET_EXISTS" => {
                 let existing = child(parent, seg, None, false)?;
                 reject_link(&existing)?;
                 if !existing.metadata()?.is_dir() {
                     return Err(unsafe_path("目标父路径被普通文件占用").at(seg));
+                }
+                if let Some(pinned) = pinned_dirs
+                    && let Some(expected_id) = pinned.get(&rel_acc)
+                    && id(&existing)? != *expected_id
+                {
+                    return Err(
+                        unsafe_path("目标父目录身份在传输期间发生变化，拒绝继续写入").at(&rel_acc),
+                    );
                 }
                 existing
             }
@@ -316,29 +351,174 @@ fn copy_file_range(
     Ok(copied)
 }
 
+/// 在本次批量操作内缓存已通过安全父链校验（`reject_link` + `is_dir`）的源父目录句柄，
+/// 避免对含数千文件的目录（如 `target/debug/deps`）重复打开和关闭上万次祖先目录句柄。
+fn resolve_src_parent_cached<'a>(
+    src_root: &'a File,
+    segs: &[String],
+    cache: &'a mut HashMap<String, Arc<File>>,
+) -> Result<&'a File> {
+    if segs.len() <= 1 {
+        return Ok(src_root);
+    }
+    let parent_segs = &segs[..segs.len() - 1];
+    let full_key = parent_segs.join("/").to_ascii_lowercase();
+    if !cache.contains_key(&full_key) {
+        let mut acc = String::new();
+        let mut prev_key: Option<String> = None;
+        for seg in parent_segs {
+            if !acc.is_empty() {
+                acc.push('/');
+            }
+            acc.push_str(&seg.to_ascii_lowercase());
+            if !cache.contains_key(&acc) {
+                let parent_ref: &File = match prev_key.as_deref() {
+                    Some(k) => cache.get(k).unwrap().as_ref(),
+                    None => src_root,
+                };
+                let next = child(parent_ref, seg, None, false)?;
+                reject_link(&next)?;
+                cache.insert(acc.clone(), Arc::new(next));
+            }
+            prev_key = Some(acc.clone());
+        }
+    }
+    Ok(cache.get(&full_key).unwrap().as_ref())
+}
+
+fn open_rel_file_cached(
+    src_root: &File,
+    segs: &[String],
+    read: bool,
+    cache: &mut HashMap<String, Arc<File>>,
+) -> Result<File> {
+    let parent = resolve_src_parent_cached(src_root, segs, cache)?;
+    let leaf_name = segs.last().ok_or_else(|| unsafe_path("空相对路径"))?;
+    let f = child(parent, leaf_name, None, read)?;
+    reject_link(&f)?;
+    Ok(f)
+}
+
+/// 在本次批量操作内缓存已创建并验证身份（`reject_link` + `is_dir` + `pinned_dirs`）的目标父目录句柄。
+fn ensure_dst_parent_cached(
+    dst_root: &File,
+    segs: &[String],
+    pinned_dirs: Option<&HashMap<String, Id>>,
+    cache: &mut HashMap<String, Arc<File>>,
+) -> Result<()> {
+    if segs.len() <= 1 {
+        return Ok(());
+    }
+    let parent_segs = &segs[..segs.len() - 1];
+    let mut acc = String::new();
+    let mut prev_key: Option<String> = None;
+    for seg in parent_segs {
+        if !acc.is_empty() {
+            acc.push('/');
+        }
+        acc.push_str(&seg.to_ascii_lowercase());
+        if !cache.contains_key(&acc) {
+            let parent_ref: &File = match prev_key.as_deref() {
+                Some(k) => cache.get(k).unwrap().as_ref(),
+                None => dst_root,
+            };
+            let next = match child(parent_ref, seg, Some(true), false) {
+                Ok(d) => {
+                    let created_id = id(&d)?;
+                    if let Some(pinned) = pinned_dirs
+                        && pinned.contains_key(&acc)
+                    {
+                        return Err(unsafe_path("目标父目录在传输前被删除或替换").at(&acc));
+                    }
+                    // 释放带 DELETE/WRITE 权限的创建句柄，改以只读句柄缓存，避免与后续同目录句柄共享冲突。
+                    drop(d);
+                    let reopened = child(parent_ref, seg, None, false)?;
+                    reject_link(&reopened)?;
+                    if id(&reopened)? != created_id {
+                        return Err(unsafe_path("新建目标父目录身份发生变化").at(&acc));
+                    }
+                    reopened
+                }
+                Err(e) if e.code == "TARGET_EXISTS" => {
+                    let existing = child(parent_ref, seg, None, false)?;
+                    reject_link(&existing)?;
+                    if !existing.metadata()?.is_dir() {
+                        return Err(unsafe_path("目标父路径被普通文件占用").at(seg));
+                    }
+                    if let Some(pinned) = pinned_dirs
+                        && let Some(expected_id) = pinned.get(&acc)
+                        && id(&existing)? != *expected_id
+                    {
+                        return Err(
+                            unsafe_path("目标父目录身份在传输期间发生变化，拒绝继续写入").at(&acc),
+                        );
+                    }
+                    existing
+                }
+                Err(e) => return Err(e.at(seg)),
+            };
+            cache.insert(acc.clone(), Arc::new(next));
+        }
+        prev_key = Some(acc.clone());
+    }
+    Ok(())
+}
+
+fn parent_key_of(segs: &[String]) -> Option<String> {
+    if segs.len() <= 1 {
+        None
+    } else {
+        Some(segs[..segs.len() - 1].join("/").to_ascii_lowercase())
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn transfer_single_planned_file(
     src_root: &File,
     dst_root: &File,
+    src_dir_cache: &HashMap<String, Arc<File>>,
+    dst_dir_cache: &HashMap<String, Arc<File>>,
     pf: &PlannedFile,
     cluster: u64,
     allow_hl: bool,
     buf: &mut Vec<u8>,
     cancel: &CancelToken,
+    ctx: &BatchExecutionContext<'_>,
+    tmp_seq: usize,
 ) -> Result<(u64, u64)> {
     cancel.check()?;
-    let source = open_rel_file(src_root, &pf.src_segs, true)
+    let src_parent = parent_key_of(&pf.src_segs)
+        .and_then(|k| src_dir_cache.get(&k))
+        .map(|f| f.as_ref())
+        .unwrap_or(src_root);
+    let src_leaf = pf.src_segs.last().unwrap();
+    let source = child(src_parent, src_leaf, None, true)
+        .and_then(|f| {
+            reject_link(&f)?;
+            Ok(f)
+        })
         .map_err(|e| e.stage("transfer").at(&pf.dst_rel))?;
     if inspect_with_hardlinks(&source, allow_hl)? != pf.meta {
         return Err(super::changed(&pf.dst_rel).stage("transfer"));
     }
 
-    let parent_owned = ensure_rel_parent_dir(dst_root, &pf.dst_segs)
-        .map_err(|e| e.stage("transfer").at(&pf.dst_rel))?;
-    let parent_dir = parent_owned.as_ref().unwrap_or(dst_root);
+    let parent_owned;
+    let parent_dir =
+        if let Some(cached) = parent_key_of(&pf.dst_segs).and_then(|k| dst_dir_cache.get(&k)) {
+            cached.as_ref()
+        } else {
+            parent_owned = ensure_rel_parent_dir(dst_root, &pf.dst_segs, ctx.pinned_dirs)
+                .map_err(|e| e.stage("transfer").at(&pf.dst_rel))?;
+            parent_owned.as_ref().unwrap_or(dst_root)
+        };
     let leaf_name = pf.dst_segs.last().unwrap();
     absent(parent_dir, leaf_name).map_err(|e| e.stage("transfer").at(&pf.dst_rel))?;
 
-    let tmp_name = format!(".yugfs-b-{}", crate::operation_id());
+    let tmp_name = if let Some(prefix) = ctx.staging_prefix {
+        format!("{prefix}{tmp_seq}")
+    } else {
+        format!(".yugfs-b-{}", crate::operation_id())
+    };
     let dest = child(parent_dir, &tmp_name, Some(false), false)
         .map_err(|e| e.stage("transfer").at(&pf.dst_rel))?;
 
@@ -419,12 +599,21 @@ fn transfer_single_planned_file(
             }
         }
         finish(&dest, &target)?;
+        crate::maybe_fail("batch.before_file_publish", Some(&pf.dst_rel))?;
         publish(&dest, parent_dir, leaf_name)?;
+        if let Some(cb) = ctx.on_published {
+            let published_id = id(&dest)?;
+            let norm_rel = pf.dst_segs.join("/");
+            cb(&norm_rel, &published_id);
+        }
+        crate::maybe_fail("batch.after_file_publish", Some(&pf.dst_rel))?;
         Ok((actual_cloned, actual_written))
     })();
 
     if let Err(e) = res {
-        remove(&dest).map_err(|cleanup| cleanup.stage("cleanup").at(&pf.dst_rel))?;
+        if e.code != "INJECTED_CRASH" {
+            let _ = remove(&dest);
+        }
         return Err(e.stage("transfer").at(&pf.dst_rel));
     }
     res
@@ -463,14 +652,16 @@ impl Engine {
         let allow_hl = opts.hardlink_policy != HardlinkPolicy::Reject;
         let mut planned_files: Vec<PlannedFile> = Vec::new();
         let mut planned_sparse: Vec<Vec<(u64, u64)>> = Vec::new();
+        let mut src_dir_cache: HashMap<String, Arc<File>> = HashMap::new();
         for entry in entries {
             opts.cancel.check()?;
             let src_segs = validate_rel_segments(&entry.src_rel)?;
             let dst_segs = validate_rel_segments(&entry.dst_rel)?;
             match entry.kind {
                 BatchEntryKind::File => {
-                    let f = open_rel_file(src_chain.last(), &src_segs, true)
-                        .map_err(|e| e.stage("scan").at(&entry.src_rel))?;
+                    let f =
+                        open_rel_file_cached(src_chain.last(), &src_segs, true, &mut src_dir_cache)
+                            .map_err(|e| e.stage("scan").at(&entry.src_rel))?;
                     let meta = inspect_with_hardlinks(&f, allow_hl)
                         .map_err(|e| e.stage("scan").at(&entry.src_rel))?;
                     if meta.dir {
@@ -585,7 +776,13 @@ impl Engine {
         entries: &[BatchEntry],
         opts: &BatchOptions,
     ) -> Result<BatchReport> {
-        self.execute_batch_restoring(src_root, dst_root, entries, opts, None)
+        self.execute_batch_with_context(
+            src_root,
+            dst_root,
+            entries,
+            opts,
+            &BatchExecutionContext::default(),
+        )
     }
     pub(crate) fn execute_batch_restoring(
         &self,
@@ -595,6 +792,26 @@ impl Engine {
         opts: &BatchOptions,
         original_readonly: Option<&std::collections::BTreeSet<String>>,
     ) -> Result<BatchReport> {
+        self.execute_batch_with_context(
+            src_root,
+            dst_root,
+            entries,
+            opts,
+            &BatchExecutionContext {
+                original_readonly,
+                ..BatchExecutionContext::default()
+            },
+        )
+    }
+    pub(crate) fn execute_batch_with_context(
+        &self,
+        src_root: &Path,
+        dst_root: &Path,
+        entries: &[BatchEntry],
+        opts: &BatchOptions,
+        ctx: &BatchExecutionContext<'_>,
+    ) -> Result<BatchReport> {
+        let original_readonly = ctx.original_readonly;
         let scan_start = Instant::now();
         opts.cancel.check()?;
         let (src_chain, dst_chain, mut probe) = probe_batch_roots(src_root, dst_root, false)?;
@@ -618,6 +835,7 @@ impl Engine {
         let mut planned_files: Vec<PlannedFile> = Vec::new();
         let mut dir_entries: Vec<&BatchEntry> = Vec::new();
         let mut original_readonly_paths: Vec<String> = Vec::new();
+        let mut src_dir_cache: HashMap<String, Arc<File>> = HashMap::new();
 
         for entry in entries {
             opts.cancel.check()?;
@@ -625,8 +843,9 @@ impl Engine {
             let dst_segs = validate_rel_segments(&entry.dst_rel)?;
             match entry.kind {
                 BatchEntryKind::File => {
-                    let f = open_rel_file(src_chain.last(), &src_segs, true)
-                        .map_err(|e| e.stage("scan").at(&entry.src_rel))?;
+                    let f =
+                        open_rel_file_cached(src_chain.last(), &src_segs, true, &mut src_dir_cache)
+                            .map_err(|e| e.stage("scan").at(&entry.src_rel))?;
                     let meta = inspect_with_hardlinks(&f, allow_hl)
                         .map_err(|e| e.stage("scan").at(&entry.src_rel))?;
                     if meta.dir {
@@ -677,88 +896,136 @@ impl Engine {
         let mut actual = Counts::default();
         let mut cloned_any = false;
 
-        // 1. 先串行确保所有文件条目的父目录存在，避免并发创建同名父目录竞争
+        // 1. 先串行确保所有文件条目的父目录存在并缓存已验证句柄，避免并发创建竞争与重复打开数千次目录句柄
+        let mut dst_dir_cache: HashMap<String, Arc<File>> = HashMap::new();
         for pf in &planned_files {
             opts.cancel.check()?;
-            let _ = ensure_rel_parent_dir(dst_chain.last(), &pf.dst_segs)
-                .map_err(|e| e.stage("transfer").at(&pf.dst_rel))?;
+            ensure_dst_parent_cached(
+                dst_chain.last(),
+                &pf.dst_segs,
+                ctx.pinned_dirs,
+                &mut dst_dir_cache,
+            )
+            .map_err(|e| e.stage("transfer").at(&pf.dst_rel))?;
         }
 
-        // 2. 并发执行所有文件条目
+        // 2. 并发执行所有文件条目（仅在当前线程启用了测试故障注入规则时在当前线程顺序执行以保证 thread_local 规则确定性命中）
         if !planned_files.is_empty() {
-            let slots = self
-                .reserve(planned_files.len(), &opts.cancel)
-                .map_err(|e| e.stage("transfer"))?;
-            let next = AtomicUsize::new(0);
-            let stop = AtomicBool::new(false);
-            let counts_lock = Mutex::new((Counts::default(), false));
-            let err_lock: Mutex<Option<Error>> = Mutex::new(None);
-            let src_dir = src_chain.last();
-            let dst_dir = dst_chain.last();
+            #[cfg(any(test, feature = "fault-injection"))]
+            let run_inline_for_fault = crate::fault::active_count() > 0;
+            #[cfg(not(any(test, feature = "fault-injection")))]
+            let run_inline_for_fault = false;
 
-            thread::scope(|scope| {
-                let mut joins = Vec::with_capacity(slots.1);
-                for _ in 0..slots.1 {
-                    match thread::Builder::new().spawn_scoped(scope, || {
-                        let mut buf = Vec::new();
-                        while !stop.load(Ordering::Acquire) && opts.cancel.check().is_ok() {
-                            let idx = next.fetch_add(1, Ordering::Relaxed);
-                            let Some(pf) = planned_files.get(idx) else {
-                                break;
-                            };
-                            if pf.hardlink_primary.is_some() {
-                                continue;
-                            }
-                            match transfer_single_planned_file(
-                                src_dir,
-                                dst_dir,
-                                pf,
-                                cluster,
-                                allow_hl,
-                                &mut buf,
-                                &opts.cancel,
-                            ) {
-                                Ok((c, w)) => {
-                                    let mut guard = counts_lock.lock().unwrap();
-                                    guard.0.add_detailed(pf.meta.len, c, w);
-                                    guard.1 |= c > 0;
-                                }
-                                Err(e) => {
-                                    stop.store(true, Ordering::Release);
-                                    err_lock.lock().unwrap().get_or_insert(e);
+            let (file_counts, file_cloned) = if run_inline_for_fault {
+                let mut buf = Vec::new();
+                let mut local_counts = Counts::default();
+                let mut local_cloned = false;
+                for (idx, pf) in planned_files.iter().enumerate() {
+                    opts.cancel.check().map_err(|e| e.stage("transfer"))?;
+                    if pf.hardlink_primary.is_some() {
+                        continue;
+                    }
+                    let (c, w) = transfer_single_planned_file(
+                        src_chain.last(),
+                        dst_chain.last(),
+                        &src_dir_cache,
+                        &dst_dir_cache,
+                        pf,
+                        cluster,
+                        allow_hl,
+                        &mut buf,
+                        &opts.cancel,
+                        ctx,
+                        idx,
+                    )?;
+                    local_counts.add_detailed(pf.meta.len, c, w);
+                    local_cloned |= c > 0;
+                }
+                (local_counts, local_cloned)
+            } else {
+                let slots = self
+                    .reserve(planned_files.len(), &opts.cancel)
+                    .map_err(|e| e.stage("transfer"))?;
+                let next = AtomicUsize::new(0);
+                let stop = AtomicBool::new(false);
+                let counts_lock = Mutex::new((Counts::default(), false));
+                let err_lock: Mutex<Option<Error>> = Mutex::new(None);
+                let src_dir = src_chain.last();
+                let dst_dir = dst_chain.last();
+                let src_cache_ref = &src_dir_cache;
+                let dst_cache_ref = &dst_dir_cache;
+
+                thread::scope(|scope| {
+                    let mut joins = Vec::with_capacity(slots.1);
+                    for _ in 0..slots.1 {
+                        match thread::Builder::new().spawn_scoped(scope, || {
+                            let mut buf = Vec::new();
+                            while !stop.load(Ordering::Acquire) && opts.cancel.check().is_ok() {
+                                let idx = next.fetch_add(1, Ordering::Relaxed);
+                                let Some(pf) = planned_files.get(idx) else {
                                     break;
+                                };
+                                if pf.hardlink_primary.is_some() {
+                                    continue;
+                                }
+                                match transfer_single_planned_file(
+                                    src_dir,
+                                    dst_dir,
+                                    src_cache_ref,
+                                    dst_cache_ref,
+                                    pf,
+                                    cluster,
+                                    allow_hl,
+                                    &mut buf,
+                                    &opts.cancel,
+                                    ctx,
+                                    idx,
+                                ) {
+                                    Ok((c, w)) => {
+                                        let mut guard = counts_lock.lock().unwrap();
+                                        guard.0.add_detailed(pf.meta.len, c, w);
+                                        guard.1 |= c > 0;
+                                    }
+                                    Err(e) => {
+                                        stop.store(true, Ordering::Release);
+                                        err_lock.lock().unwrap().get_or_insert(e);
+                                        break;
+                                    }
                                 }
                             }
+                        }) {
+                            Ok(j) => joins.push(j),
+                            Err(e) => {
+                                stop.store(true, Ordering::Release);
+                                err_lock
+                                    .lock()
+                                    .unwrap()
+                                    .get_or_insert(Error::from(e).stage("transfer"));
+                                break;
+                            }
                         }
-                    }) {
-                        Ok(j) => joins.push(j),
-                        Err(e) => {
+                    }
+                    for j in joins {
+                        if j.join().is_err() {
                             stop.store(true, Ordering::Release);
-                            err_lock
-                                .lock()
-                                .unwrap()
-                                .get_or_insert(Error::from(e).stage("transfer"));
-                            break;
+                            err_lock.lock().unwrap().get_or_insert(Error::new(
+                                "INTERNAL_ERROR",
+                                "transfer",
+                                "批量复制线程异常",
+                            ));
                         }
                     }
-                }
-                for j in joins {
-                    if j.join().is_err() {
-                        stop.store(true, Ordering::Release);
-                        err_lock.lock().unwrap().get_or_insert(Error::new(
-                            "INTERNAL_ERROR",
-                            "transfer",
-                            "批量复制线程异常",
-                        ));
-                    }
-                }
-            });
-            drop(slots);
+                });
+                drop(slots);
 
-            if let Some(e) = err_lock.into_inner().unwrap() {
-                return Err(e);
-            }
-            let (file_counts, file_cloned) = counts_lock.into_inner().unwrap();
+                if let Some(e) = err_lock.into_inner().unwrap() {
+                    return Err(e);
+                }
+                if let Err(e) = opts.cancel.check() {
+                    return Err(e.stage("transfer"));
+                }
+                counts_lock.into_inner().unwrap()
+            };
             actual.merge(&file_counts);
             cloned_any |= file_cloned;
 
@@ -788,8 +1055,9 @@ impl Engine {
                             .at(&pf.dst_rel));
                     }
 
-                    let parent_owned = ensure_rel_parent_dir(dst_chain.last(), &pf.dst_segs)
-                        .map_err(|e| e.stage("transfer").at(&pf.dst_rel))?;
+                    let parent_owned =
+                        ensure_rel_parent_dir(dst_chain.last(), &pf.dst_segs, ctx.pinned_dirs)
+                            .map_err(|e| e.stage("transfer").at(&pf.dst_rel))?;
                     let parent_dir = parent_owned.as_ref().unwrap_or(dst_chain.last());
                     let leaf_name = pf.dst_segs.last().unwrap();
                     absent(parent_dir, leaf_name)
@@ -804,6 +1072,10 @@ impl Engine {
                             .stage("transfer")
                             .at(&pf.dst_rel));
                     }
+                    if let Some(cb) = ctx.on_published {
+                        let norm_rel = pf.dst_segs.join("/");
+                        cb(&norm_rel, &link_id);
+                    }
                     actual.hardlinked += 1;
                 }
             }
@@ -813,7 +1085,7 @@ impl Engine {
         for entry in dir_entries {
             opts.cancel.check()?;
             let dst_segs = validate_rel_segments(&entry.dst_rel)?;
-            let _ = ensure_rel_parent_dir(dst_chain.last(), &dst_segs)
+            let _ = ensure_rel_parent_dir(dst_chain.last(), &dst_segs, ctx.pinned_dirs)
                 .map_err(|e| e.stage("transfer").at(&entry.dst_rel))?;
             let src_dir = src_root.join(&entry.src_rel);
             let dst_dir = dst_root.join(&entry.dst_rel);

@@ -1,4 +1,7 @@
 use super::Capabilities;
+pub(crate) use super::path_identity::{
+    canonical_path_key, path_eq as paths_equal, path_is_within, paths_overlap,
+};
 use crate::{Error, Result, unsafe_path};
 use std::{
     fs::{File, OpenOptions},
@@ -572,7 +575,17 @@ pub(super) fn inspect_junction(f: &File) -> Result<super::Meta> {
 }
 pub fn names(f: &File, cancel: &super::CancelToken) -> Result<Vec<String>> {
     let mut buf = vec![0u64; 8192];
-    let mut names = vec![];
+    let entries = dir_entries_with_attrs(f, &mut buf, cancel)?;
+    Ok(entries.into_iter().map(|(n, _)| n).collect())
+}
+/// 复用调用方缓冲区枚举目录子项，同时返回内核已在 `FILE_ID_BOTH_DIR_INFO` 中提供的 `FileAttributes`，
+/// 避免每层目录重复堆分配 64 KiB 缓冲。
+pub(crate) fn dir_entries_with_attrs(
+    f: &File,
+    buf: &mut [u64],
+    cancel: &super::CancelToken,
+) -> Result<Vec<(String, u32)>> {
+    let mut entries = vec![];
     let mut first = true;
     loop {
         cancel.check()?;
@@ -590,7 +603,7 @@ pub fn names(f: &File, cancel: &super::CancelToken) -> Result<Vec<String>> {
                 (buf.len() * 8) as _,
             )
         } {
-            Err(e) if e.code() == ERROR_NO_MORE_FILES.to_hresult() => return Ok(names),
+            Err(e) if e.code() == ERROR_NO_MORE_FILES.to_hresult() => return Ok(entries),
             Err(e) => return Err(e.into()),
             Ok(()) => (),
         }
@@ -612,13 +625,130 @@ pub fn names(f: &File, cancel: &super::CancelToken) -> Result<Vec<String>> {
             let n = String::from_utf16(raw).map_err(|_| unsafe_path("名称编码无效"))?;
             if n != "." && n != ".." {
                 name(&n)?;
-                names.push(n)
+                entries.push((n, entry.FileAttributes));
             }
             if entry.NextEntryOffset == 0 {
                 break;
             }
             off += entry.NextEntryOffset as usize;
         }
+    }
+}
+/// 基于 `FileIdExtdDirectoryInfo` 批量返回的扩展目录条目，内含 128 位 `FileId`、逻辑长度、
+/// 修改时间、变更时间与文件属性，供来源稳定性指纹计算免去逐文件打开句柄开销。
+pub(crate) struct ExtdDirEntry {
+    pub name: String,
+    pub file_id: [u8; 16],
+    pub end_of_file: u64,
+    pub last_write_time: i64,
+    pub change_time: i64,
+    pub file_attributes: u32,
+}
+pub(crate) fn dir_entries_extd(
+    f: &File,
+    buf: &mut [u64],
+    cancel: &super::CancelToken,
+) -> Result<Vec<ExtdDirEntry>> {
+    let mut entries = vec![];
+    let mut first = true;
+    loop {
+        cancel.check()?;
+        let class = if first {
+            first = false;
+            FileIdExtdDirectoryRestartInfo
+        } else {
+            FileIdExtdDirectoryInfo
+        };
+        match unsafe {
+            GetFileInformationByHandleEx(
+                handle(f),
+                class,
+                buf.as_mut_ptr().cast(),
+                (buf.len() * 8) as _,
+            )
+        } {
+            Err(e) if e.code() == ERROR_NO_MORE_FILES.to_hresult() => return Ok(entries),
+            Err(e) => return Err(e.into()),
+            Ok(()) => (),
+        }
+        let mut off = 0;
+        loop {
+            let bytes = buf.len() * 8;
+            if off + size_of::<FILE_ID_EXTD_DIR_INFO>() > bytes || off % 8 != 0 {
+                return Err(unsafe_path("目录项越界"));
+            }
+            let entry = unsafe { &*buf.as_ptr().add(off / 8).cast::<FILE_ID_EXTD_DIR_INFO>() };
+            let start = off + offset_of!(FILE_ID_EXTD_DIR_INFO, FileName);
+            let len = entry.FileNameLength as usize;
+            if start + len > bytes || !len.is_multiple_of(2) {
+                return Err(unsafe_path("目录名称越界"));
+            }
+            let raw = unsafe {
+                std::slice::from_raw_parts(buf.as_ptr().cast::<u16>().add(start / 2), len / 2)
+            };
+            let n = String::from_utf16(raw).map_err(|_| unsafe_path("名称编码无效"))?;
+            if n != "." && n != ".." {
+                name(&n)?;
+                entries.push(ExtdDirEntry {
+                    name: n,
+                    file_id: entry.FileId.Identifier,
+                    end_of_file: entry.EndOfFile.max(0) as u64,
+                    last_write_time: entry.LastWriteTime,
+                    change_time: entry.ChangeTime,
+                    file_attributes: entry.FileAttributes,
+                });
+            }
+            if entry.NextEntryOffset == 0 {
+                break;
+            }
+            off += entry.NextEntryOffset as usize;
+        }
+    }
+}
+/// 专用于基于已验证父句柄的安全删除打开：
+/// - 始终带 `FILE_OPEN_REPARSE_POINT` 且按父句柄相对解析（严禁路径逃逸或跟随外部重解析点）
+/// - 对非目录叶项仅请求 `DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE`（免除多余 `FILE_READ_DATA` 检查）
+fn open_for_delete(parent: &File, s: &str, need_list: bool) -> Result<File> {
+    name(s)?;
+    let mut buf: Vec<_> = s.encode_utf16().collect();
+    let len = u16::try_from(buf.len() * 2).map_err(|_| unsafe_path("名称过长"))?;
+    let mut us = UNICODE_STRING {
+        Length: len,
+        MaximumLength: len,
+        Buffer: PWSTR(buf.as_mut_ptr()),
+    };
+    let oa = OBJECT_ATTRIBUTES {
+        Length: size_of::<OBJECT_ATTRIBUTES>() as _,
+        RootDirectory: handle(parent),
+        ObjectName: &mut us,
+        Attributes: OBJECT_ATTRIBUTE_FLAGS(0x40),
+        ..Default::default()
+    };
+    let mut h = HANDLE::default();
+    let opts = nt::FILE_OPEN_REPARSE_POINT | nt::FILE_SYNCHRONOUS_IO_NONALERT;
+    let mut access = DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+    if need_list {
+        access |= FILE_READ_DATA;
+    }
+    let share = FILE_SHARE_READ | FILE_SHARE_WRITE;
+    unsafe {
+        let status = nt::NtCreateFile(
+            &mut h,
+            access,
+            &oa,
+            &mut IO_STATUS_BLOCK::default(),
+            None,
+            FILE_ATTRIBUTE_NORMAL,
+            share,
+            nt::FILE_OPEN,
+            opts,
+            None,
+            0,
+        );
+        if status.is_err() {
+            return Err(io::Error::from_raw_os_error(RtlNtStatusToDosError(status) as i32).into());
+        }
+        Ok(File::from_raw_handle(h.0))
     }
 }
 pub fn remove(f: &File) -> Result<()> {
@@ -639,7 +769,30 @@ pub fn remove(f: &File) -> Result<()> {
     }
     Ok(())
 }
+/// 删除已打开句柄；优先走 `FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE` 一步完成，
+/// 仅在罕见权限拒绝且带有只读属性时按需清除该单文件的只读属性并重试。
+fn remove_entry_handle(parent: &File, entry: &str, item: File, attrs: u32) -> Result<()> {
+    match remove(&item) {
+        Ok(()) => Ok(()),
+        Err(e)
+            if e.os_code == Some(5)
+                && (attrs & FILE_ATTRIBUTE_READONLY.0 != 0)
+                && (attrs & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0) =>
+        {
+            drop(item);
+            let attr_h = open_for_attributes(parent, entry)?;
+            if !is_link(&attr_h)? {
+                set_file_readonly_handle(&attr_h, false)?;
+            }
+            drop(attr_h);
+            let retry = open_for_delete(parent, entry, false)?;
+            remove(&retry)
+        }
+        Err(e) => Err(e),
+    }
+}
 // 按父句柄逐级安全清空目录内容。遇到重解析点只删除链接项本身，绝不进入目标。
+// 对多子目录或大量叶文件启用有界并发工作线程，所有句柄均严格锚定于已验证父句柄。
 pub(crate) fn clear_dir_verified(
     dir: &File,
     expected: &Id,
@@ -647,29 +800,195 @@ pub(crate) fn clear_dir_verified(
     cancel: &super::CancelToken,
 ) -> Result<()> {
     cancel.check()?;
-    reject_link(dir)?;
+    let b = basic(dir)?;
+    if b.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+        return Err(unsafe_path("拒绝重解析点"));
+    }
     if id(dir)? != *expected {
         return Err(unsafe_path("目录身份已改变，停止清理"));
     }
-    if !dir.metadata()?.is_dir() {
+    if b.FileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 == 0 {
         return Err(unsafe_path("目标不是目录"));
     }
-    clear_dir_inner(dir, keep_name, cancel)
+    clear_dir_root_parallel(dir, keep_name, cancel)
 }
-fn clear_dir_inner(dir: &File, keep_name: Option<&str>, cancel: &super::CancelToken) -> Result<()> {
-    for entry in names(dir, cancel)? {
-        cancel.check()?;
+
+fn clear_dir_root_parallel(
+    dir: &File,
+    keep_name: Option<&str>,
+    cancel: &super::CancelToken,
+) -> Result<()> {
+    let max_workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(2, 8);
+    let mut root_buf = vec![0u64; 8192];
+    clear_dir_budgeted(dir, keep_name, max_workers, &mut root_buf, cancel)
+}
+
+fn run_parallel_entries(
+    dir: &File,
+    items: &[(String, u32)],
+    workers: usize,
+    child_budget: usize,
+    cancel: &super::CancelToken,
+) -> Result<()> {
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+    let next = AtomicUsize::new(0);
+    let stop = AtomicBool::new(false);
+    let first_err: Mutex<Option<Error>> = Mutex::new(None);
+    let spawn_count = items.len().min(workers);
+
+    std::thread::scope(|scope| {
+        let mut joins = Vec::with_capacity(spawn_count);
+        for _ in 0..spawn_count {
+            if let Ok(j) = std::thread::Builder::new().spawn_scoped(scope, || {
+                let mut local_buf = vec![0u64; 8192];
+                while !stop.load(Ordering::Acquire) {
+                    if let Err(e) = cancel.check() {
+                        stop.store(true, Ordering::Release);
+                        first_err.lock().unwrap().get_or_insert(e);
+                        break;
+                    }
+                    let idx = next.fetch_add(1, Ordering::Relaxed);
+                    let Some((entry, hint_attrs)) = items.get(idx) else {
+                        break;
+                    };
+                    if let Err(e) = delete_single_child_verified_budgeted(
+                        dir,
+                        entry,
+                        *hint_attrs,
+                        child_budget,
+                        &mut local_buf,
+                        cancel,
+                    ) {
+                        stop.store(true, Ordering::Release);
+                        first_err.lock().unwrap().get_or_insert(e);
+                        break;
+                    }
+                }
+            }) {
+                joins.push(j);
+            }
+        }
+        for j in joins {
+            if j.join().is_err() {
+                stop.store(true, Ordering::Release);
+                first_err.lock().unwrap().get_or_insert(Error::new(
+                    "INTERNAL_ERROR",
+                    "cleanup",
+                    "并发清理目录线程异常",
+                ));
+            }
+        }
+    });
+
+    if let Some(e) = first_err.into_inner().unwrap() {
+        return Err(e);
+    }
+    cancel.check()?;
+    Ok(())
+}
+
+fn delete_single_child_verified_budgeted(
+    parent: &File,
+    entry: &str,
+    hint_attrs: u32,
+    budget: usize,
+    buf: &mut Vec<u64>,
+    cancel: &super::CancelToken,
+) -> Result<()> {
+    cancel.check()?;
+    let hint_is_plain_dir = (hint_attrs & FILE_ATTRIBUTE_DIRECTORY.0 != 0)
+        && (hint_attrs & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0);
+    let item = match open_for_delete(parent, entry, hint_is_plain_dir) {
+        Ok(f) => f,
+        Err(e) if matches!(e.os_code, Some(2 | 3)) => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let actual_attrs = basic(&item)?.FileAttributes;
+    let is_reparse = actual_attrs & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0;
+    let is_dir = actual_attrs & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
+    if !is_reparse && is_dir {
+        let dir_item = if hint_is_plain_dir {
+            item
+        } else {
+            drop(item);
+            match open_for_delete(parent, entry, true) {
+                Ok(f) => f,
+                Err(e) if matches!(e.os_code, Some(2 | 3)) => return Ok(()),
+                Err(e) => return Err(e),
+            }
+        };
+        let re_attrs = basic(&dir_item)?.FileAttributes;
+        if re_attrs & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0
+            && re_attrs & FILE_ATTRIBUTE_DIRECTORY.0 != 0
+        {
+            clear_dir_budgeted(&dir_item, None, budget, buf, cancel)?;
+        }
+        return remove_entry_handle(parent, entry, dir_item, re_attrs);
+    }
+    remove_entry_handle(parent, entry, item, actual_attrs)
+}
+
+fn clear_dir_budgeted(
+    dir: &File,
+    keep_name: Option<&str>,
+    budget: usize,
+    buf: &mut Vec<u64>,
+    cancel: &super::CancelToken,
+) -> Result<()> {
+    let entries = dir_entries_with_attrs(dir, buf, cancel)?;
+    if entries.is_empty() {
+        return Ok(());
+    }
+    if budget <= 1 {
+        for (entry, hint_attrs) in entries {
+            if keep_name.is_some_and(|k| entry.eq_ignore_ascii_case(k)) {
+                continue;
+            }
+            delete_single_child_verified_budgeted(dir, &entry, hint_attrs, 1, buf, cancel)?;
+        }
+        return Ok(());
+    }
+
+    let mut leaves = Vec::new();
+    let mut subdirs = Vec::new();
+    for (entry, hint_attrs) in entries {
         if keep_name.is_some_and(|k| entry.eq_ignore_ascii_case(k)) {
             continue;
         }
-        let item = reopen_owned(dir, &entry)?;
-        if !is_link(&item)? && item.metadata()?.is_dir() {
-            clear_dir_inner(&item, None, cancel)?;
+        let is_plain_dir = (hint_attrs & FILE_ATTRIBUTE_DIRECTORY.0 != 0)
+            && (hint_attrs & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0);
+        if is_plain_dir {
+            subdirs.push((entry, hint_attrs));
+        } else {
+            leaves.push((entry, hint_attrs));
         }
-        remove(&item)?;
+    }
+
+    if leaves.len() >= 32 {
+        run_parallel_entries(dir, &leaves, budget, 1, cancel)?;
+    } else {
+        for (entry, hint_attrs) in leaves {
+            delete_single_child_verified_budgeted(dir, &entry, hint_attrs, 1, buf, cancel)?;
+        }
+    }
+
+    if subdirs.len() >= 2 {
+        let sub_workers = subdirs.len().min(budget);
+        let child_budget = (budget / sub_workers).max(1);
+        run_parallel_entries(dir, &subdirs, sub_workers, child_budget, cancel)?;
+    } else if let Some((entry, hint_attrs)) = subdirs.into_iter().next() {
+        // 单链子目录（如 target -> debug -> deps）完整继承全部线程预算，避免并发退化
+        delete_single_child_verified_budgeted(dir, &entry, hint_attrs, budget, buf, cancel)?;
     }
     Ok(())
 }
+
 pub(crate) fn remove_tree_verified(
     parent: &File,
     n: &str,
@@ -677,11 +996,12 @@ pub(crate) fn remove_tree_verified(
     cancel: &super::CancelToken,
 ) -> Result<()> {
     cancel.check()?;
-    let root = reopen_owned(parent, n)?;
-    // 清理前先在已核验身份的归属目录树上安全清除普通文件只读属性（不跟随任何重解析点）。
-    set_tree_readonly_verified(&root, expected, false, cancel)?;
+    let root = open_for_delete(parent, n, true)?;
+    let attrs = basic(&root)?.FileAttributes;
+    // 直接单遍清空：FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE 原生忽略只读属性，
+    // 避免原先额外遍历整棵树清除只读属性带来的 2x 全树扫描与句柄开销。
     clear_dir_verified(&root, expected, None, cancel)?;
-    remove(&root)
+    remove_entry_handle(parent, n, root, attrs)
 }
 
 pub(super) fn open_for_attributes(parent: &File, s: &str) -> Result<File> {
@@ -1805,5 +2125,58 @@ mod tests {
             hash_tree_contents_with_hardlinks(chain.last(), &root_id, None, false, true, &cancel)
                 .unwrap();
         assert_ne!(d1.digest, d2.digest);
+    }
+
+    #[test]
+    fn parallel_remove_tree_verified_handles_high_fanout_readonly_and_junction_isolation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("tree-to-remove");
+        let external = tmp.path().join("external-sentinel");
+        std::fs::create_dir_all(root.join("target/debug/deps")).unwrap();
+        std::fs::create_dir_all(root.join("target/debug/.fingerprint")).unwrap();
+        std::fs::create_dir_all(&external).unwrap();
+        std::fs::write(external.join("precious.txt"), b"must-survive").unwrap();
+
+        // 构造触发有界并发阈值的高扇出文件（含只读文件）与指向外部的 Junction
+        for i in 0..96 {
+            let p = root.join(format!("target/debug/deps/crate_{i}.rlib"));
+            std::fs::write(&p, b"artifact").unwrap();
+            if i % 3 == 0 {
+                let mut perms = std::fs::metadata(&p).unwrap().permissions();
+                perms.set_readonly(true);
+                std::fs::set_permissions(&p, perms).unwrap();
+            }
+        }
+        for i in 0..48 {
+            let sub = root.join(format!("target/debug/.fingerprint/pkg_{i}"));
+            std::fs::create_dir_all(&sub).unwrap();
+            std::fs::write(sub.join("invoked.timestamp"), b"ts").unwrap();
+        }
+        let junc = root.join("target").join("debug").join("ext-junction");
+        let out = std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                junc.to_str().unwrap(),
+                external.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+
+        let parent_chain = Chain::plain(tmp.path()).unwrap();
+        let root_chain = Chain::plain(&root).unwrap();
+        let root_id = id(root_chain.last()).unwrap();
+        drop(root_chain);
+
+        let cancel = super::super::CancelToken::default();
+        remove_tree_verified(parent_chain.last(), "tree-to-remove", &root_id, &cancel).unwrap();
+
+        assert!(!root.exists());
+        assert_eq!(
+            std::fs::read(external.join("precious.txt")).unwrap(),
+            b"must-survive"
+        );
     }
 }
