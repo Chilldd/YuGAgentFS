@@ -1,0 +1,66 @@
+name: Windows CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows-ci:
+    name: Windows Build, Lint, Contract & Tiered Tests (NTFS)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup stable Rust toolchain (rustfmt, clippy)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo registry and target directory
+        uses: Swatinem/rust-cache@v2
+
+      - name: Verify formatting (cargo fmt)
+        run: cargo fmt --all -- --check
+
+      - name: Type-check workspace (locked)
+        run: cargo check --workspace --locked
+
+      - name: Lint workspace with Clippy (-D warnings, locked)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Lint workspace with fault-injection feature (-D warnings, locked)
+        run: cargo clippy --workspace --all-targets --locked --features yugfs-core/fault-injection -- -D warnings
+
+      - name: "Tier 1 Tests (NTFS): Unit, Storage, Security, Volume Recovery, Default Boundary & CLI Schema Contract"
+        run: |
+          Write-Host "::group::Tier 1 - Default feature test suite (Unit / Storage / Security / Volume Recovery / CLI Contract)"
+          cargo test --workspace --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host "::endgroup::"
+
+      - name: "Tier 1 Tests (NTFS): Unified Fault Injection & Safety Regression Suite"
+        run: |
+          Write-Host "::group::Tier 1 - Fault injection test suite (yugfs-core/fault-injection)"
+          cargo test --workspace --locked --features yugfs-core/fault-injection
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host "::endgroup::"
+
+      - name: "Tier 2 Audit (Skipped on NTFS): List ReFS hardware / managed-volume #[ignore] tests"
+        run: |
+          Write-Host "NOTE: GitHub-hosted windows-latest runners use NTFS; ReFS block-cloning and live VHDX mount tests remain #[ignore] and are NOT replaced by mocks."
+          Write-Host "::group::Ignored ReFS hardware & managed-volume tests (audit list)"
+          cargo test --workspace --locked -- --ignored --list
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host "::endgroup::"
+
+      - name: Build release binary (default features, locked, fault-injection excluded)
+        run: cargo build --release --locked
