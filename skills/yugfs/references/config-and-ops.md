@@ -40,7 +40,9 @@
   - 指向来源树外的硬链接（如 pnpm 指向外部 `.pnpm-store`）：一律拒绝（`UNSUPPORTED_FILE`），绝不跨工作空间共享可写硬链接。
 - **链接与重解析点**：外部 Junction/Symlink 与未知 Reparse Point 一律拒绝或跳过，绝不跟随递归克隆。
 - **来源一致性**：`--current` 内置采集前后树指纹与 HEAD 复核、`snapshot create` 要求显式传 `--source-stable`，中途变更报 `SOURCE_CHANGED`；遇到冲突 Index 报 `CONFLICTED_INDEX`；暂存区变更默认拒绝（除非显式传 `--allow-staged-flatten`）。
-- **保持 `YUGFS_HOME` 一致**：若使用自定义 `YUGFS_HOME`，所有查询、删除与恢复命令必须沿用同一值。
+- **保持 `YUGFS_HOME` 一致**：若使用自定义 `YUGFS_HOME`，所有查询、删除、恢复与本地统计命令必须沿用同一值。
+- **本地统计故障隔离与持久化诊断**：统计数据库位于 `<YUGFS_HOME>/stats/observability.sqlite3`（可通过 `YUGFS_STATS=off` 禁用、`YUGFS_STATS_HIDE_PROJECT_NAME=1` 隐藏项目显示名）；统计写入失败不会影响任何核心业务退出码，失败诊断持久化至 `<YUGFS_HOME>/stats/diagnostics.jsonl` 并可通过 `yugfs stats status --json` 排查。
+- **External Apply 异常恢复安全边界**：恢复时必须成功获取目标当前 Git 保护集合，对已发布文件在独占句柄下校验 `FileId + size + mtime + creationTime + ChangeTime + SHA-256`，对 staging 文件按持久化日志所有权证明核验；任何无法确认所有权或被用户原地编辑的文件均强制保留。
 
 ---
 

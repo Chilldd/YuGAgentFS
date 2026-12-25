@@ -22,7 +22,10 @@ Statistics 作为观测能力贯穿 Storage Engine、Workspace Engine、Snapshot
   1. **硬链接去重**：按 `(volume_serial, file_id)` 去重，防止目录内硬链接重复计入物理占用（记录在 `hardlinkDedupedFiles`）。
   2. **按卷分别换算与区间扫描（Sweep Line）**：跨多个物理卷（簇大小可能不同）时，按各自物理卷的 `cluster_bytes` 分别合并 LCN 区间并换算字节后再汇总，避免误用首个卷的簇大小；精确计算 `uniquePhysicalClusterBytes`（统计范围内仅被单个文件引用，不代表全卷无其他引用）、`sharedPhysicalClusterBytes`（统计范围内被多个文件/工作空间共享）与 `dedupedTotalPhysicalBytes`（去重后总物理簇字节）。
   3. **未分配与延迟落盘显式分离**：对 `LCN < 0` 的区间（稀疏空洞或尚未刷盘的延迟分配）不崩溃、不静默丢弃，按各自卷簇大小显式计入 `unallocatedOrDelayedBytes` 并在 `caveats` 注明；稀疏文件天然节省的空间不归因于 YuGFS。
-- **核心口径红线**：**严禁将 `clonedBytes` 直接等同于净物理节省 `savedBytes`**；`clonedBytes` 仅表示块克隆请求量，数据簇去重也不等同于宿主 VHDX 实际磁盘节省，删除某个工作空间不一定释放其逻辑大小对应的宿主物理空间；统计期间存在外部并发写入时不宣称获得原子时点结果。
+  4. **对照工作树测量完整性与排除项**：外部 Worktree 对照对比（`workspace stats --deep` / `workspace settle --deep`）同时跟踪目标侧与对照侧的读取失败数量与不可读对照工作树（`targetFailedCount`、`targetMeasurementComplete`、`peerFileCount`、`peerFailedCount`、`peerSkippedLinks`、`peerMeasurementComplete`、`excludedPeerCount`、`excludedItems`）；只要目标或任一对照工作树存在读取失败或未能纳入的条目，整体 `measurementComplete` 必为 `false` 并明确提示 `sharedWithPeersBytes` 可能被低估、`exclusivePhysicalClusterBytes` 可能被高估。
+- **核心口径红线**：
+  - **严禁将 `clonedBytes` 直接等同于净物理节省 `savedBytes`**；`clonedBytes` 仅表示块克隆请求量。
+  - **严禁将指定测量范围内的 `exclusivePhysicalClusterBytes` 直接视为删除目标后必然释放的磁盘空间**：对照测量仅覆盖已测同卷对照工作树内的可读普通文件，范围外的 Baseline/Snapshot、同卷其他目录/仓库、未读条目及文件系统元数据仍可能引用相关物理簇，且稀疏 VHDX 宿主空间回收为异步行为；统计期间存在外部并发写入时不宣称获得原子时点结果。
 
 ### 1.3 全局汇总（`GlobalStats`）
 `yugfs stats [--deep] [--repo <path>]` 按需聚合当前管理根与受管卷信息，输出：`workspaceCount`、`snapshotCount`、`baselineCount`、`totalWorkspaceLogicalBytes`、`totalClonedBytes`、`totalWrittenBytes`、`volumeFreeBytes`、`volumeUsedBytes`、`vhdxHostAllocatedBytes`、`vhdxHostFreeBytes`、`vhdxBloatRatio` 及可选 `deep`。

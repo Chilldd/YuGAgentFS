@@ -6,7 +6,7 @@ description: >-
   当用户明确要求使用 yugfs、在 ReFS 卷上并发运行多个 Agent 工作空间、派生或快照工作空间、
   排查 yugfs 创建/移除/恢复失败，或检查/管理受管 ReFS 卷时触发；普通单目录 Git 分支操作无需触发。
 metadata:
-  version: 0.4.1
+  version: 0.5.0
   type: skill
 ---
 
@@ -66,10 +66,11 @@ yugfs workspace create --name agent-a --ref HEAD --new-branch feat/a --dry-run -
 yugfs workspace create --name agent-a --ref HEAD --new-branch feat/a --json
 ```
 
-- 为外部工具（如 T3 Code）已建好的同卷 Git Worktree 安全继承非跟踪状态（默认 `SkipExisting`，检查目标 HEAD/Index/暂存改动与重解析点身份；目标目录已存在时安全进入并仅继承其中尚不存在的文件，绝不覆盖已有用户文件与跟踪源码，中断残留可通过 `yugfs workspace recover` 精准回滚）：
+- 为外部工具（如 T3 Code）已建好的同卷 Git Worktree 安全继承非跟踪状态（默认 `SkipExisting`，检查目标 HEAD/Index/暂存改动与重解析点身份；目标目录已存在时安全进入并仅继承其中尚不存在的文件，绝不覆盖已有用户文件与跟踪源码；通过持久化所有权日志与独占句柄 SHA-256 核验保障强杀后的安全恢复，无法证明所有权或已被原地修改的文件必保留，中断残留通过 `yugfs workspace recover` 收敛）：
   ```powershell
   yugfs workspace apply --worktree <路径> --source <来源> --dry-run --json
   yugfs workspace apply --worktree <路径> --snapshot <快照ID或名称> --dry-run --json
+  yugfs workspace settle --worktree <路径> --deep --json
   ```
 - **创建成功后**：核对 `data.workspaceId`、`data.path`、`data.requestedMode`、`data.actualMode`、`data.cloneVerified`、`data.clonedBytes` 与 `data.stats`，**后续所有编辑、构建与测试必须显式在 `data.path` 下执行**。
 
@@ -90,21 +91,31 @@ yugfs snapshot prune --keep 5 --dry-run --json
 yugfs snapshot recover --dry-run --json
 ```
 
-### 第四步：查看存储收益与诊断信息
+### 第四步：查看存储收益、历史统计与诊断信息
 
 ```powershell
 # 轻量整体统计（无额外扫描开销）
 yugfs stats --json
 
-# 深度物理簇测量（基于 FSCTL_GET_RETRIEVAL_POINTERS，区分逻辑字节、clonedBytes 与真实共享物理簇）
+# 深度物理簇测量（基于 FSCTL_GET_RETRIEVAL_POINTERS，核对 measurementComplete、peerFailedCount 与 caveats）
 yugfs stats --deep --json
-yugfs workspace stats <workspace-id> --deep --json
+yugfs workspace stats <workspace-id-或外部路径> --deep --json
+
+# 本地历史统计总览、容量历史、版本性能对比与持久化诊断状态
+yugfs stats summary --days 7 [--repo <路径>] [--volume <卷ID>] --json
+yugfs stats capacity --days 7 [--volume <卷ID>] --json
+yugfs stats compare <旧版本> <新版本> --operation workspace.derive --repo <路径> --json
+yugfs stats sample --repo <路径> [--deep] --json
+yugfs stats status --json
 
 # VHDX 膨胀与安全 Compact 只读预检（不卸载、不压缩）
 yugfs volume compact-preflight <volume-id> --json
 ```
 
-> 严禁将 `clonedBytes` 直接等同于净物理节省（`savedBytes`）；仅在 `--deep` 实测共享物理簇或受控对照后报告物理存储收益。
+> 口径红线：
+> - 严禁将 `clonedBytes` 直接等同于净物理节省（`savedBytes`）；严禁将 `exclusivePhysicalClusterBytes` 直接视为删除后必然释放的磁盘空间（须核对 `measurementComplete`、`excludedItems` 与 `caveats`）。
+> - 多项目共享同一工作卷时，不得将整卷容量及变化归属于单个项目；`workspace settle` 与 `stats sample` 须以 `persistenceStatus`（`persisted`/`partial`/`failed`/`disabled`）为准。
+> - `stats compare` 须核对 `comparability`（`comparable`/`partial`/`incomparable`/`insufficient`），不得忽略工作量、存储模式或运行环境差异得出误导结论。
 
 ### 第五步：安全删除与异常恢复
 

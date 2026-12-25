@@ -8,6 +8,12 @@
 
 ## 1. 环境诊断与独立块克隆
 
+### `yugfs --version`
+```powershell
+yugfs --version [--json]
+```
+输出当前二进制的 `BuildIdentity`（含 `version`、`gitCommit`、`gitDirty`、`sourceFingerprint`、`buildProfile`、`targetTriple`、`buildId`、`statsSchemaVersion`）。
+
 ### `yugfs doctor`
 ```powershell
 yugfs doctor [--json]
@@ -60,11 +66,17 @@ yugfs workspace create --name plain-wt --mode standard [--from 版本] [--new-br
 ### `yugfs workspace apply`（外部同卷 Worktree 状态继承）
 面向外部工具（如 T3 Code）已创建的同卷 Git Worktree，默认采用 `SkipExisting` 冲突策略并结合目标 HEAD、Index（冲突 Index 报 `CONFLICTED_INDEX`）、暂存区改动、已有磁盘文件/目录及重解析点身份检查：
 - 当目标目录已存在且未命中重解析点重定向时，安全进入该目录并仅继承其中尚不存在的文件，绝不覆盖、删除或修改已有用户文件、目录与跟踪源码；
-- 执行前写入持久化 `apply-intents` 记录并在失败、取消或进程中断后仅回滚可由对象 ID 确认为本次操作创建的 staging、文件与空目录（中断残留由 `yugfs workspace recover` 自动收敛）；
+- 执行期间通过持久化 `apply-intents` 记录与追加写所有权日志（`.journal.jsonl`）实时落盘每个目录、staging 与待发布文件的完整证明（`FileId + size + mtime + creationTime + ChangeTime + SHA-256`）；失败、取消或真实进程强杀后，恢复时必须先成功获取当前 Git 保护集合，在独占句柄下逐项复核完整证明后仅回滚确认属于本次操作且未被用户修改的文件、staging 与空目录，任何无法证明所有权或已被原地编辑的文件均保守保留（中断残留由 `yugfs workspace recover` 收敛）；
 - 统一递归过滤敏感文件与临时锁文件：
 ```powershell
 yugfs workspace apply --worktree <工作树路径> (--source <来源目录> | --snapshot <快照ID或名称>) `
   [--inherit-ignored none|safe|paths] [--inherit <相对路径>]... [--allow-copy] [--dry-run] [--json]
+```
+
+### `yugfs workspace settle`（外部同卷 Worktree 结算收尾采样）
+面向外部 Worktree 销毁/结算前执行纯观测采样（不修改或删除任何业务文件），并在 SQLite 实际提交完成后如实返回 `persisted` 与四态 `persistenceStatus`（`persisted` / `partial` / `failed` / `disabled`）：
+```powershell
+yugfs workspace settle [--worktree <工作树路径>] [--deep] [--json]
 ```
 
 > 统一模式与块克隆状态契约：`workspace create` / `derive` / `apply` / `list` / `info` / `stats` 统一区分 `requestedMode`（用户请求模式）、`actualMode`（实际执行模式）、`cloneSupported`（当前卷是否支持块克隆）、`cloneVerified`（本次是否真实发生块克隆）、`clonedBytes` 与 `copiedBytes`。当 `clonedBytes == 0` 时，绝不报告虚假的 `lightweight` 收益。
@@ -107,15 +119,30 @@ yugfs snapshot recover [目标] [--repo 路径] [--all] [--dry-run] [--json]
 
 ---
 
-## 4. 统一存储收益统计（`yugfs stats`）
+## 4. 统一存储收益与历史统计（`yugfs stats`）
 
 ```powershell
-# 按需聚合工作空间、快照、卷空间与 VHDX 宿主占用（无常驻服务）
+# 按需聚合当前工作空间、快照、卷空间与 VHDX 宿主占用（纯只读，无常驻服务）
 yugfs stats [--repo 路径] [--all] [--json]
 
-# 启用 FSCTL_GET_RETRIEVAL_POINTERS 深度物理簇测量（区分逻辑字节、clonedBytes 与真实共享物理簇）
+# 启用 FSCTL_GET_RETRIEVAL_POINTERS 深度物理簇测量（区分逻辑字节、clonedBytes、测量完整度与真实共享物理簇）
 yugfs stats --deep [--repo 路径] [--all] [--json]
+
+# 本地 SQLite 历史统计查询、采样、版本对比、导出、状态诊断与裁剪
+yugfs stats summary [--days N | --today] [--from 时间] [--to 时间] [--repo 路径] [--workspace ID] [--volume 卷ID] [--app-version 版本] [--operation 类型] [--group-by project|version] [--json]
+yugfs stats history [--limit N] [--offset N] [--days N | --today] [--from 时间] [--to 时间] [--repo 路径] [--workspace ID] [--volume 卷ID] [--app-version 版本] [--operation 类型] [--json]
+yugfs stats versions [--days N | --today] [--from 时间] [--to 时间] [--json]
+yugfs stats compare <旧版本> <新版本> [--operation 类型] [--repo 路径] [--mode 模式] [--profile 构建模式] [--from-commit SHA] [--to-commit SHA] [--days N | --today] [--from 时间] [--to 时间] [--json]
+yugfs stats capacity [--days N | --today] [--from 时间] [--to 时间] [--volume 卷ID] [--json]
+yugfs stats sample [--repo 路径] [--all] [--deep] [--json]
+yugfs stats export [--days N | --today] [--from 时间] [--to 时间] [--format jsonl|json]
+yugfs stats status [--json]
+yugfs stats prune --before <YYYY-MM-DD|UTC毫秒> (--dry-run | --yes) [--json]
 ```
+> 口径说明：
+> - 多项目共享同一工作卷时，`stats summary --repo <项目>` 不将整卷容量及变化归属于单个项目（`capacityScope: "shared-volume-unattributed"`），请使用 `stats capacity --volume <卷ID>` 查看卷级容量。
+> - `workspace stats --deep` / `workspace settle --deep` 中的 `exclusivePhysicalClusterBytes` 仅表示指定测量范围内不与已测对照集共享的数据簇，不得直接视为删除后必然释放的磁盘空间。
+> - 统计写入失败诊断独立持久化于 `<YUGFS_HOME>/stats/diagnostics.jsonl`，CLI 退出后仍可通过 `yugfs stats status --json` 追踪。
 
 ---
 
