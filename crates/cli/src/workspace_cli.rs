@@ -732,9 +732,10 @@ fn fmt_human_bytes(b: u64) -> String {
 
 fn show_ws_settle(v: &Value) {
     println!(
-        "工作树收尾统计  {}  项目 {}  已持久化 {}\n路径  {}",
+        "工作树收尾统计  {}  项目 {}  持久化状态 {}（persisted={}）\n路径  {}",
         v["workspaceId"].as_str().unwrap_or(""),
         v["project"].as_str().unwrap_or(""),
+        v["persistenceStatus"].as_str().unwrap_or("unknown"),
         v["persisted"],
         v["worktree"].as_str().unwrap_or("")
     );

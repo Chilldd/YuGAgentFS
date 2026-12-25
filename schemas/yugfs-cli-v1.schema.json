@@ -2184,12 +2184,17 @@
         "notes": { "type": "array", "items": { "type": "string" } }
       }
     },
+    "PersistenceStatus": {
+      "type": "string",
+      "enum": ["persisted", "partial", "failed", "disabled"]
+    },
     "StatsSampleReport": {
       "type": "object",
-      "required": ["sampledAtUtcMs", "persisted", "volumeSamples"],
+      "required": ["sampledAtUtcMs", "persisted", "persistenceStatus", "volumeSamples"],
       "properties": {
         "sampledAtUtcMs": { "type": "integer", "minimum": 0 },
         "persisted": { "type": "boolean" },
+        "persistenceStatus": { "$ref": "#/$defs/PersistenceStatus" },
         "volumeSamples": { "type": "array" },
         "deepSample": { "type": ["object", "null"] },
         "warnings": { "type": "array", "items": { "type": "string" } }
@@ -2273,7 +2278,8 @@
         "worktree",
         "settledAtUtcMs",
         "peerCount",
-        "persisted"
+        "persisted",
+        "persistenceStatus"
       ],
       "properties": {
         "operationId": { "type": "string" },
@@ -2288,6 +2294,7 @@
         "hostFreeBytes": { "$ref": "#/$defs/NullableUInt" },
         "deep": { "type": ["object", "null"] },
         "persisted": { "type": "boolean" },
+        "persistenceStatus": { "$ref": "#/$defs/PersistenceStatus" },
         "warnings": { "type": "array", "items": { "type": "string" } }
       }
     },

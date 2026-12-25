@@ -759,7 +759,8 @@ pub fn show(cmd: &str, v: &Value) {
         }
         "stats sample" => {
             println!(
-                "显式采样完成  持久化 {}  卷样本 {} 条  深度采样 {}",
+                "显式采样完成  持久化状态 {}（persisted={}）  卷样本 {} 条  深度采样 {}",
+                v["persistenceStatus"].as_str().unwrap_or("unknown"),
                 v["persisted"],
                 v["volumeSamples"].as_array().map_or(0, Vec::len),
                 if v["deepSample"].is_object() {

@@ -16,7 +16,9 @@ use crate::storage::Counts;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-pub use collector::{CliOperationScope, OperationCollector, SuppressStatsGuard, now_utc_ms};
+pub use collector::{
+    CliOperationScope, FlushOutcome, OperationCollector, SuppressStatsGuard, now_utc_ms,
+};
 pub use compare::{
     CompareDelta, CompareFilter, CompareReport, LatencySummary, MIN_RECOMMENDED_SAMPLES,
     VersionSliceMetrics, compare_versions, compute_latency_summary, nearest_rank,
@@ -26,8 +28,8 @@ pub use deep::{
     probe_deep_clusters_vs_peers, query_file_extents,
 };
 pub use event::{
-    BuildIdentity, DeepSample, OperationEvent, OperationStatus, STATS_SCHEMA_VERSION,
-    StatsDiagnosticEntry, StatsStatus, VolumeSample, current_build_identity,
+    BuildIdentity, DeepSample, OperationEvent, OperationStatus, PersistenceStatus,
+    STATS_SCHEMA_VERSION, StatsDiagnosticEntry, StatsStatus, VolumeSample, current_build_identity,
     project_identity_from_key,
 };
 pub use query::{

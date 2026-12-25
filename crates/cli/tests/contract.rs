@@ -2041,6 +2041,103 @@ fn cli_stats_observability_end_to_end_and_fault_isolation() {
     let settle_v: Value = serde_json::from_str(&stdout).unwrap();
     assert_matches_schema(&settle_v, "workspace settle");
     assert_eq!(settle_v["data"]["persisted"], true);
+    assert_eq!(settle_v["data"]["persistenceStatus"], "persisted");
+
+    // 10b. workspace settle 在禁用与数据库损坏时绝不返回虚假 persisted=true
+    let (code, stdout, _) = run_cli_in(
+        &home,
+        &[
+            "workspace",
+            "settle",
+            "--worktree",
+            ext_dir.to_str().unwrap(),
+            "--json",
+        ],
+        &[("YUGFS_STATS", "off")],
+    );
+    assert_eq!(code, 0);
+    let settle_off: Value = serde_json::from_str(&stdout).unwrap();
+    assert_matches_schema(&settle_off, "workspace settle disabled");
+    assert_eq!(settle_off["data"]["persisted"], false);
+    assert_eq!(settle_off["data"]["persistenceStatus"], "disabled");
+
+    let (code, stdout, _) = run_cli_in(
+        &corrupt_home,
+        &[
+            "workspace",
+            "settle",
+            "--worktree",
+            ext_dir.to_str().unwrap(),
+            "--deep",
+            "--json",
+        ],
+        &[],
+    );
+    assert_eq!(code, 0);
+    let settle_fail: Value = serde_json::from_str(&stdout).unwrap();
+    assert_matches_schema(&settle_fail, "workspace settle failed");
+    assert_eq!(settle_fail["data"]["persisted"], false);
+    assert_eq!(settle_fail["data"]["persistenceStatus"], "failed");
+    assert!(
+        !settle_fail["data"]["warnings"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "expected failure warning: {settle_fail}"
+    );
+
+    // 10c. stats sample 准确报告 disabled / failed / partial 状态
+    let (code, stdout, _) = run_cli_in(
+        &home,
+        &[
+            "stats",
+            "sample",
+            "--repo",
+            tmp.path().to_str().unwrap(),
+            "--json",
+        ],
+        &[("YUGFS_STATS", "off")],
+    );
+    assert_eq!(code, 0);
+    let sample_off: Value = serde_json::from_str(&stdout).unwrap();
+    assert_matches_schema(&sample_off, "stats sample disabled");
+    assert_eq!(sample_off["data"]["persisted"], false);
+    assert_eq!(sample_off["data"]["persistenceStatus"], "disabled");
+
+    let (code, stdout, _) = run_cli_in(
+        &corrupt_home,
+        &[
+            "stats",
+            "sample",
+            "--repo",
+            tmp.path().to_str().unwrap(),
+            "--json",
+        ],
+        &[],
+    );
+    assert_eq!(code, 0);
+    let sample_fail: Value = serde_json::from_str(&stdout).unwrap();
+    assert_matches_schema(&sample_fail, "stats sample failed");
+    assert_eq!(sample_fail["data"]["persisted"], false);
+    assert_eq!(sample_fail["data"]["persistenceStatus"], "failed");
+
+    let (code, stdout, _) = run_cli_in(
+        &home,
+        &[
+            "stats",
+            "sample",
+            "--repo",
+            ext_dir.to_str().unwrap(),
+            "--deep",
+            "--json",
+        ],
+        &[],
+    );
+    assert_eq!(code, 0);
+    let sample_partial: Value = serde_json::from_str(&stdout).unwrap();
+    assert_matches_schema(&sample_partial, "stats sample partial");
+    assert_eq!(sample_partial["data"]["persisted"], false);
+    assert_eq!(sample_partial["data"]["persistenceStatus"], "partial");
 
     // settle 之后自动记录了 volume_samples 和 deep_samples，summary 中能看到周期容量摘要
     let (code, stdout, _) = run_cli_in(&home, &["stats", "status", "--json"], &[]);

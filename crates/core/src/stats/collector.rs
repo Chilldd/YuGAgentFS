@@ -3,8 +3,8 @@
 use super::{
     OperationStats,
     event::{
-        OperationEvent, OperationStatus, STATS_SCHEMA_VERSION, VolumeSample,
-        current_build_identity, project_identity_from_key,
+        DeepSample, OperationEvent, OperationStatus, PersistenceStatus, STATS_SCHEMA_VERSION,
+        VolumeSample, current_build_identity, project_identity_from_key,
     },
     store::{StatsConfig, StatsStore, record_diagnostic_for},
 };
@@ -76,11 +76,37 @@ impl Drop for SuppressStatsGuard {
     }
 }
 
+/// 统计采集器终态落盘结果摘要（供需要如实上报持久化状态的接口读取）。
+#[derive(Debug, Clone)]
+pub struct FlushOutcome {
+    pub status: PersistenceStatus,
+    pub operation_persisted: bool,
+    pub volume_sample_attempted: bool,
+    pub volume_sample_persisted: bool,
+    pub deep_sample_attempted: bool,
+    pub deep_sample_persisted: bool,
+    pub warnings: Vec<String>,
+}
+
+impl FlushOutcome {
+    fn skipped_nested() -> Self {
+        Self {
+            status: PersistenceStatus::Disabled,
+            operation_persisted: false,
+            volume_sample_attempted: false,
+            volume_sample_persisted: false,
+            deep_sample_attempted: false,
+            deep_sample_persisted: false,
+            warnings: Vec::new(),
+        }
+    }
+}
+
 /// 根操作终态采集器。
 ///
 /// - 仅当当前线程嵌套深度为 0 时记为根操作；内层嵌套调用（如 `workspace.derive` 内调用 `clone_path`）
 ///   自动成为无操作占位，避免双重累计。
-/// - 仅在操作终态时执行单次短事务写入，任何统计异常均被捕获并记入进程诊断状态，绝不干扰业务结果。
+/// - 仅在操作终态时执行单次短事务写入，任何统计异常均被捕获并记入进程与持久化诊断状态，绝不干扰业务结果。
 pub struct OperationCollector {
     is_root: bool,
     finished: bool,
@@ -105,6 +131,8 @@ pub struct OperationCollector {
     data_complete: bool,
     sample_volume_path: Option<PathBuf>,
     force_volume_sample: bool,
+    precomputed_volume_capacity: Option<volume::CapacityReport>,
+    extra_deep_sample: Option<DeepSample>,
 }
 
 impl OperationCollector {
@@ -148,6 +176,8 @@ impl OperationCollector {
             data_complete: true,
             sample_volume_path: None,
             force_volume_sample: false,
+            precomputed_volume_capacity: None,
+            extra_deep_sample: None,
         }
     }
 
@@ -260,11 +290,36 @@ impl OperationCollector {
         self.force_volume_sample = force;
     }
 
+    /// 复用业务层已采集的卷容量报告（避免重复调用 `check_volume_capacity`）。
+    pub fn set_precomputed_volume_capacity(&mut self, cap: volume::CapacityReport, force: bool) {
+        if let Some(vid) = cap.volume_id.clone().or_else(|| cap.volume_guid.clone())
+            && self.volume_id.is_none()
+        {
+            self.volume_id = Some(vid);
+        }
+        self.precomputed_volume_capacity = Some(cap);
+        self.force_volume_sample = force;
+    }
+
+    /// 附加本次操作同时需要落盘的深度物理簇快照（复用同一 SQLite 连接，避免重复开库）。
+    pub fn set_extra_deep_sample(&mut self, sample: DeepSample) {
+        self.extra_deep_sample = Some(sample);
+    }
+
     /// 根据业务返回值完成终态采集（单次短事务写入，失败仅记诊断、不影响业务结果）。
-    pub fn finish_result<T>(mut self, res: &Result<T>, on_ok: impl FnOnce(&mut Self, &T)) {
+    pub fn finish_result<T>(self, res: &Result<T>, on_ok: impl FnOnce(&mut Self, &T)) {
+        let _ = self.finish_with_outcome(res, on_ok);
+    }
+
+    /// 根据业务返回值完成终态采集，并返回真实的落盘状态摘要（供 `workspace settle` 等接口如实汇报持久化状态）。
+    pub fn finish_with_outcome<T>(
+        mut self,
+        res: &Result<T>,
+        on_ok: impl FnOnce(&mut Self, &T),
+    ) -> FlushOutcome {
         self.finished = true;
         if !self.is_root {
-            return;
+            return FlushOutcome::skipped_nested();
         }
         let (status, error_code, error_stage) = match res {
             Ok(v) => {
@@ -280,7 +335,7 @@ impl OperationCollector {
                 (st, Some(e.code.to_owned()), Some(e.stage.to_owned()))
             }
         };
-        self.flush(status, error_code, error_stage);
+        self.flush(status, error_code, error_stage)
     }
 
     fn flush(
@@ -288,23 +343,40 @@ impl OperationCollector {
         status: OperationStatus,
         error_code: Option<String>,
         error_stage: Option<String>,
-    ) {
+    ) -> FlushOutcome {
         let cfg = match StatsConfig::from_env() {
             Ok(c) => c,
             Err(e) => {
+                let msg = format!("无法解析统计配置：{}", e.message);
                 record_diagnostic_for(
                     None,
                     Some(&self.operation_id),
                     Some(self.kind),
                     "config",
                     e.code,
-                    format!("无法解析统计配置：{}", e.message),
+                    &msg,
                 );
-                return;
+                return FlushOutcome {
+                    status: PersistenceStatus::Failed,
+                    operation_persisted: false,
+                    volume_sample_attempted: false,
+                    volume_sample_persisted: false,
+                    deep_sample_attempted: self.extra_deep_sample.is_some(),
+                    deep_sample_persisted: false,
+                    warnings: vec![msg],
+                };
             }
         };
         if !cfg.enabled {
-            return;
+            return FlushOutcome {
+                status: PersistenceStatus::Disabled,
+                operation_persisted: false,
+                volume_sample_attempted: false,
+                volume_sample_persisted: false,
+                deep_sample_attempted: false,
+                deep_sample_persisted: false,
+                warnings: Vec::new(),
+            };
         }
         let build = current_build_identity();
         let (project_id, project_display_name) = match self.raw_project_key.as_deref() {
@@ -364,62 +436,147 @@ impl OperationCollector {
             event_schema_version: STATS_SCHEMA_VERSION,
         };
 
-        match StatsStore::open_write(&cfg) {
-            Ok(mut store) => {
-                if let Err(e) = store.record_operation(&build, &event) {
-                    record_diagnostic_for(
-                        Some(&cfg),
-                        Some(&self.operation_id),
-                        Some(self.kind),
-                        "record_operation",
-                        e.code,
-                        format!("写入统计事件失败：{}", e.message),
-                    );
-                    return;
-                }
-                if status == OperationStatus::Succeeded
-                    && let Some(ref vol_path) = self.sample_volume_path
-                {
-                    try_record_auto_volume_sample(
-                        &cfg,
-                        &mut store,
-                        &build,
-                        vol_path,
-                        &self.operation_id,
-                        self.kind,
-                        finished_at_utc_ms,
-                        self.force_volume_sample,
-                    );
-                }
-            }
+        let mut warnings = Vec::new();
+        let mut store = match StatsStore::open_write(&cfg) {
+            Ok(s) => s,
             Err(e) => {
+                let msg = format!("打开统计数据库失败：{}", e.message);
                 record_diagnostic_for(
                     Some(&cfg),
                     Some(&self.operation_id),
                     Some(self.kind),
                     "open_write",
                     e.code,
-                    format!("打开统计数据库失败：{}", e.message),
+                    &msg,
                 );
+                warnings.push(msg);
+                return FlushOutcome {
+                    status: PersistenceStatus::Failed,
+                    operation_persisted: false,
+                    volume_sample_attempted: self.precomputed_volume_capacity.is_some()
+                        || self.sample_volume_path.is_some(),
+                    volume_sample_persisted: false,
+                    deep_sample_attempted: self.extra_deep_sample.is_some(),
+                    deep_sample_persisted: false,
+                    warnings,
+                };
             }
+        };
+
+        let operation_persisted = match store.record_operation(&build, &event) {
+            Ok(()) => true,
+            Err(e) => {
+                let msg = format!("写入统计事件失败：{}", e.message);
+                record_diagnostic_for(
+                    Some(&cfg),
+                    Some(&self.operation_id),
+                    Some(self.kind),
+                    "record_operation",
+                    e.code,
+                    &msg,
+                );
+                warnings.push(msg);
+                false
+            }
+        };
+
+        let mut volume_sample_attempted = false;
+        let mut volume_sample_persisted = false;
+        if status == OperationStatus::Succeeded {
+            if let Some(ref cap) = self.precomputed_volume_capacity {
+                let (attempted, persisted, warn) = try_record_volume_sample_from_capacity(
+                    &cfg,
+                    &mut store,
+                    &build,
+                    cap,
+                    &self.operation_id,
+                    self.kind,
+                    finished_at_utc_ms,
+                    self.force_volume_sample,
+                );
+                volume_sample_attempted = attempted;
+                volume_sample_persisted = persisted;
+                if let Some(w) = warn {
+                    warnings.push(w);
+                }
+            } else if let Some(ref vol_path) = self.sample_volume_path {
+                let (attempted, persisted, warn) = try_record_auto_volume_sample(
+                    &cfg,
+                    &mut store,
+                    &build,
+                    vol_path,
+                    &self.operation_id,
+                    self.kind,
+                    finished_at_utc_ms,
+                    self.force_volume_sample,
+                );
+                volume_sample_attempted = attempted;
+                volume_sample_persisted = persisted;
+                if let Some(w) = warn {
+                    warnings.push(w);
+                }
+            }
+        }
+
+        let mut deep_sample_attempted = false;
+        let mut deep_sample_persisted = false;
+        if status == OperationStatus::Succeeded
+            && let Some(ref ds) = self.extra_deep_sample
+        {
+            deep_sample_attempted = true;
+            match store.record_deep_sample(&build, ds) {
+                Ok(()) => deep_sample_persisted = true,
+                Err(e) => {
+                    let msg = format!("持久化深度物理簇快照失败：{}", e.message);
+                    record_diagnostic_for(
+                        Some(&cfg),
+                        Some(&self.operation_id),
+                        Some(self.kind),
+                        "record_deep_sample",
+                        e.code,
+                        &msg,
+                    );
+                    warnings.push(msg);
+                }
+            }
+        }
+
+        let attempted =
+            1 + usize::from(volume_sample_attempted) + usize::from(deep_sample_attempted);
+        let succeeded = usize::from(operation_persisted)
+            + usize::from(volume_sample_persisted)
+            + usize::from(deep_sample_persisted);
+        let p_status = if succeeded == attempted {
+            PersistenceStatus::Persisted
+        } else if succeeded > 0 {
+            PersistenceStatus::Partial
+        } else {
+            PersistenceStatus::Failed
+        };
+
+        FlushOutcome {
+            status: p_status,
+            operation_persisted,
+            volume_sample_attempted,
+            volume_sample_persisted,
+            deep_sample_attempted,
+            deep_sample_persisted,
+            warnings,
         }
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn try_record_auto_volume_sample(
+fn try_record_volume_sample_from_capacity(
     cfg: &StatsConfig,
     store: &mut StatsStore,
     build: &super::event::BuildIdentity,
-    path: &std::path::Path,
+    cap: &volume::CapacityReport,
     operation_id: &str,
     operation_kind: &str,
     now_ms: u64,
     force: bool,
-) {
-    let Ok(cap) = volume::check_volume_capacity(path, 0) else {
-        return;
-    };
+) -> (bool, bool, Option<String>) {
     let vid = cap
         .volume_id
         .clone()
@@ -429,12 +586,12 @@ fn try_record_auto_volume_sample(
         && let Some(prev) = store.latest_volume_sample_time(&vid)
         && now_ms.saturating_sub(prev) < AUTO_VOLUME_SAMPLE_MIN_INTERVAL_MS
     {
-        return;
+        return (false, false, None);
     }
     let sample = VolumeSample {
         sample_id: crate::operation_id(),
         volume_id: vid,
-        image_generation: cap.volume_guid,
+        image_generation: cap.volume_guid.clone(),
         build_id: build.build_id.clone(),
         operation_id: Some(operation_id.to_owned()),
         sampled_at_utc_ms: now_ms,
@@ -450,16 +607,47 @@ fn try_record_auto_volume_sample(
         sample_status: "ok".into(),
         trigger: "operation".into(),
     };
-    if let Err(e) = store.record_volume_sample(build, &sample) {
-        record_diagnostic_for(
-            Some(cfg),
-            Some(operation_id),
-            Some(operation_kind),
-            "record_volume_sample",
-            e.code,
-            format!("自动记录卷容量样本失败：{}", e.message),
-        );
+    match store.record_volume_sample(build, &sample) {
+        Ok(()) => (true, true, None),
+        Err(e) => {
+            let msg = format!("自动记录卷容量样本失败：{}", e.message);
+            record_diagnostic_for(
+                Some(cfg),
+                Some(operation_id),
+                Some(operation_kind),
+                "record_volume_sample",
+                e.code,
+                &msg,
+            );
+            (true, false, Some(msg))
+        }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn try_record_auto_volume_sample(
+    cfg: &StatsConfig,
+    store: &mut StatsStore,
+    build: &super::event::BuildIdentity,
+    path: &std::path::Path,
+    operation_id: &str,
+    operation_kind: &str,
+    now_ms: u64,
+    force: bool,
+) -> (bool, bool, Option<String>) {
+    let Ok(cap) = volume::check_volume_capacity(path, 0) else {
+        return (false, false, None);
+    };
+    try_record_volume_sample_from_capacity(
+        cfg,
+        store,
+        build,
+        &cap,
+        operation_id,
+        operation_kind,
+        now_ms,
+        force,
+    )
 }
 
 impl Drop for OperationCollector {

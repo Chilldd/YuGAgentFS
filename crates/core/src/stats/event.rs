@@ -78,6 +78,27 @@ pub fn current_build_identity() -> BuildIdentity {
     }
 }
 
+/// 统计数据持久化结果状态（准确区分完全成功、部分成功、失败与禁用，绝不返回虚假成功）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PersistenceStatus {
+    Persisted,
+    Partial,
+    Failed,
+    Disabled,
+}
+
+impl PersistenceStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Persisted => "persisted",
+            Self::Partial => "partial",
+            Self::Failed => "failed",
+            Self::Disabled => "disabled",
+        }
+    }
+}
+
 /// 统计事件终态分类。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
