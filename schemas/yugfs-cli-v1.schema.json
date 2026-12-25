@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://yugfs.local/schemas/yugfs-cli-v1.schema.json",
   "title": "YuGAgentFS CLI JSON Output Contract (v1)",
-  "description": "YuGAgentFS CLI `--json` 正式机器消费契约（Schema Version 1）。覆盖全部 23 个现行子命令，以及成功、失败、部分成功、Dry-Run、用户取消（status=cancelled, exit=130）、Recovery、请求/实际模式与结构化错误语义。消费端应严格基于结构化字段与稳定退出码判断结果，禁止解析中文 `message`/`warnings`/`reason`/`suggestion` 展示文案。",
+  "description": "YuGAgentFS CLI `--json` 正式机器消费契约（Schema Version 1）。覆盖全部 35 个现行子命令，以及成功、失败、部分成功、Dry-Run、用户取消（status=cancelled, exit=130）、Recovery、统一请求/实际模式与块克隆验证状态、受管卷三指标空间统计与结构化错误语义。消费端应严格基于结构化字段与稳定退出码判断结果，禁止解析中文 `message`/`warnings`/`reason`/`suggestion` 展示文案。",
   "x-exit-codes": {
     "0": {
       "status": "completed",
@@ -189,6 +189,20 @@
         "required": ["success", "command"]
       },
       "then": { "properties": { "data": { "$ref": "#/$defs/DeriveReport" } } }
+    },
+    {
+      "if": {
+        "properties": { "success": { "const": true }, "command": { "const": "workspace apply" } },
+        "required": ["success", "command"]
+      },
+      "then": { "properties": { "data": { "$ref": "#/$defs/ExternalApplyReport" } } }
+    },
+    {
+      "if": {
+        "properties": { "success": { "const": true }, "command": { "const": "workspace stats" } },
+        "required": ["success", "command"]
+      },
+      "then": { "properties": { "data": { "$ref": "#/$defs/WorkspaceStatsReport" } } }
     },
     {
       "if": {
@@ -861,6 +875,7 @@
         },
         "image": { "$ref": "#/$defs/NullableString" },
         "virtualBytes": { "$ref": "#/$defs/NullableUInt" },
+        "volumeUsedBytes": { "$ref": "#/$defs/NullableUInt" },
         "imageLength": { "$ref": "#/$defs/NullableUInt" },
         "hostAllocatedBytes": { "$ref": "#/$defs/NullableUInt" },
         "hostFreeBytes": { "$ref": "#/$defs/NullableUInt" },
@@ -1062,6 +1077,10 @@
         "management": { "$ref": "#/$defs/Initialization" },
         "requestedMode": { "$ref": "#/$defs/WorkspaceMode" },
         "actualMode": { "$ref": "#/$defs/WorkspaceMode" },
+        "cloneSupported": { "type": "boolean" },
+        "cloneVerified": { "$ref": "#/$defs/NullableBoolean" },
+        "clonedBytes": { "type": "integer", "minimum": 0 },
+        "copiedBytes": { "type": "integer", "minimum": 0 },
         "baselineId": { "$ref": "#/$defs/NullableString" },
         "projects": { "type": "array", "items": { "$ref": "#/$defs/Project" } },
         "tasks": { "type": "array", "items": { "type": "string" } },
@@ -1191,6 +1210,10 @@
         "actualMode": {
           "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/WorkspaceMode" }]
         },
+        "cloneSupported": { "$ref": "#/$defs/NullableBoolean" },
+        "cloneVerified": { "$ref": "#/$defs/NullableBoolean" },
+        "clonedBytes": { "type": "integer", "minimum": 0 },
+        "copiedBytes": { "type": "integer", "minimum": 0 },
         "baselineId": { "$ref": "#/$defs/NullableString" },
         "isGitRepo": { "type": "boolean" },
         "deriveSource": { "$ref": "#/$defs/NullableString" },
@@ -1881,14 +1904,87 @@
         "directoryCreated": { "type": "boolean" },
         "workspaceCreated": { "type": "boolean" },
         "sourceReady": { "type": "boolean" },
-        "requestedMode": { "const": "lightweight" },
-        "actualMode": { "enum": ["standard", "lightweight", "no-block-clone", "planned"] },
+        "requestedMode": { "$ref": "#/$defs/WorkspaceMode" },
+        "actualMode": {
+          "enum": ["standard", "lightweight", "cached-copy", "no-block-clone", "planned"]
+        },
         "cloneSupported": { "type": "boolean" },
         "cloneVerified": { "type": ["boolean", "null"] },
+        "clonedBytes": { "type": "integer", "minimum": 0 },
+        "copiedBytes": { "type": "integer", "minimum": 0 },
         "gitCowFiles": { "type": "integer", "minimum": 0 },
         "inheritedEntries": { "type": "array", "items": { "type": "string" } },
         "stats": { "$ref": "#/$defs/OperationStats" },
         "warnings": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "ExternalApplyReport": {
+      "type": "object",
+      "required": [
+        "operationId",
+        "worktree",
+        "requestedWorktree",
+        "sourceKind",
+        "dryRun",
+        "cloneSupported",
+        "cloneVerified",
+        "clonedBytes",
+        "copiedBytes",
+        "appliedEntries",
+        "stats",
+        "warnings"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "operationId": { "type": "string" },
+        "worktree": { "type": "string" },
+        "requestedWorktree": { "type": "string" },
+        "sourceKind": { "type": "string", "enum": ["source", "snapshot"] },
+        "snapshotId": { "$ref": "#/$defs/NullableString" },
+        "dryRun": { "type": "boolean" },
+        "cloneSupported": { "type": "boolean" },
+        "cloneVerified": { "$ref": "#/$defs/NullableBoolean" },
+        "clonedBytes": { "type": "integer", "minimum": 0 },
+        "copiedBytes": { "type": "integer", "minimum": 0 },
+        "appliedEntries": { "type": "array", "items": { "type": "string" } },
+        "stats": { "$ref": "#/$defs/OperationStats" },
+        "warnings": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "WorkspaceStatsReport": {
+      "type": "object",
+      "required": [
+        "workspaceId",
+        "name",
+        "path",
+        "status",
+        "requestedMode",
+        "actualMode",
+        "cloneSupported",
+        "cloneVerified",
+        "clonedBytes",
+        "copiedBytes",
+        "operationStats",
+        "deep"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "workspaceId": { "type": "string" },
+        "name": { "type": "string" },
+        "path": { "type": "string" },
+        "status": { "$ref": "#/$defs/WorkspaceStatus" },
+        "requestedMode": {
+          "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/WorkspaceMode" }]
+        },
+        "actualMode": {
+          "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/WorkspaceMode" }]
+        },
+        "cloneSupported": { "$ref": "#/$defs/NullableBoolean" },
+        "cloneVerified": { "$ref": "#/$defs/NullableBoolean" },
+        "clonedBytes": { "type": "integer", "minimum": 0 },
+        "copiedBytes": { "type": "integer", "minimum": 0 },
+        "operationStats": { "type": ["object", "null"] },
+        "deep": { "type": ["object", "null"] }
       }
     },
     "FailureData": {

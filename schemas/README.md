@@ -16,7 +16,7 @@
 | --- | --- | --- |
 | `schemaVersion` | `1` | 契约主版本 |
 | `operationId` | `string` | 本次操作唯一追踪 ID |
-| `command` | `string` | 规范化子命令名（成功时必为 23 个已注册子命令之一） |
+| `command` | `string` | 规范化子命令名（成功时必为 35 个已注册子命令之一） |
 | `success` | `boolean` | 整体是否成功（与退出码 `0` 严格等价） |
 | `status` | `"completed" \| "failed" \| "cancelled"` | 顶层执行状态 |
 | `data` | `object \| null` | 成功时为对应子命令载荷；失败时为 `null` 或部分成功/诊断上下文 |
@@ -35,13 +35,19 @@
 | `5` | `failed` | `PATH_UNSAFE` | 路径越界、名称非法、身份不匹配或安全边界拒绝 |
 | `130` | `cancelled` | `CANCELLED` | 用户取消（Ctrl+C / Ctrl+Break / `CancelToken`） |
 
-## 4. 覆盖子命令清单（23 项）
+## 4. 覆盖子命令清单（35 项）
 
-- 基础与诊断：`init`、`doctor`、`clone`
-- 工作空间：`workspace create`、`workspace list`、`workspace info`、`workspace remove`、`workspace recover`、`workspace prune-git`、`workspace lease`
-- 构建基线：`baseline create`、`baseline list`、`baseline info`、`baseline remove`、`baseline prune`、`baseline recover`、`baseline apply`
-- 受管卷：`volume list`、`volume info`、`volume mount`、`volume create`、`volume recover`、`volume automount`
+- 基础与诊断：`init`、`doctor`、`clone`、`stats`
+- 工作空间：`workspace create`、`workspace derive`、`workspace apply`、`workspace stats`、`workspace list`、`workspace info`、`workspace remove`、`workspace recover`、`workspace prune-git`、`workspace lease`
+- 不可变快照：`snapshot create`、`snapshot list`、`snapshot info`、`snapshot restore`、`snapshot remove`、`snapshot prune`、`snapshot recover`
+- 构建基线（兼容）：`baseline create`、`baseline list`、`baseline info`、`baseline remove`、`baseline prune`、`baseline recover`、`baseline apply`
+- 受管卷：`volume list`、`volume info`、`volume mount`、`volume create`、`volume recover`、`volume compact-preflight`、`volume automount`
 
-## 5. 自动化回归验证
+## 5. 统一模式与存储契约字段
+
+- **工作空间模式与块克隆状态**（统一覆盖 `Workspace`、`WorkspaceInfo`、`DeriveReport`、`ExternalApplyReport`、`WorkspaceStatsReport`）：`requestedMode`、`actualMode`、`cloneSupported`、`cloneVerified`、`clonedBytes`、`copiedBytes`；当 `clonedBytes == 0` 时不得报告 `actualMode: "lightweight"`。
+- **受管卷空间分离统计**（`Volume` 与 `CapacityReport`）：分别区分 `volumeUsedBytes`（卷内使用量）、`imageLength`（镜像逻辑大小）与 `hostAllocatedBytes`（宿主实际分配空间，稀疏镜像按物理压缩分配量统计）。
+
+## 6. 自动化回归验证
 
 `crates/cli/tests/contract.rs` 直接加载 `schemas/yugfs-cli-v1.schema.json`，通过纯 Rust Draft 2020-12 校验器对全部 CLI `--json` 真实输出及核心序列化载荷（成功、失败、部分成功、Dry-Run、取消、Recovery、模式字段）执行持续契约回归测试。

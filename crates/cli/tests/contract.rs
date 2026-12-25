@@ -785,6 +785,10 @@ fn sample_workspace_info() -> WorkspaceInfo {
         branch_created: true,
         requested_mode: Some(Mode::Lightweight),
         actual_mode: Some(Mode::Lightweight),
+        clone_supported: Some(true),
+        clone_verified: Some(true),
+        cloned_bytes: 40960,
+        copied_bytes: 0,
         baseline_id: Some("bl-1".into()),
         is_git_repo: true,
         derive_source: None,
@@ -948,6 +952,10 @@ fn all_core_serializable_payloads_match_formal_schema() {
         management: sample_init(),
         requested_mode: Mode::Auto,
         actual_mode: Mode::Lightweight,
+        clone_supported: true,
+        clone_verified: Some(true),
+        cloned_bytes: 40960,
+        copied_bytes: 0,
         baseline_id: Some("bl-1".into()),
         projects: vec![Project {
             id: "cargo".into(),
@@ -993,6 +1001,12 @@ fn all_core_serializable_payloads_match_formal_schema() {
         directory_created: true,
         workspace_created: true,
         source_ready: true,
+        requested_mode: Mode::Lightweight,
+        actual_mode: "no-block-clone",
+        clone_supported: true,
+        clone_verified: Some(false),
+        cloned_bytes: 0,
+        copied_bytes: 0,
         git_cow_files: 1,
         inherited_entries: vec![],
         stats: yugfs_core::stats::OperationStats {
@@ -1023,6 +1037,42 @@ fn all_core_serializable_payloads_match_formal_schema() {
         &envelope_ok("workspace derive", json!(derive_rep)),
         "workspace derive",
     );
+
+    let ext_apply_rep = yugfs_core::workspace::ExternalApplyReport {
+        operation_id: "op-apply-1".into(),
+        worktree: PathBuf::from(r"R:\ext\wt"),
+        requested_worktree: PathBuf::from(r"R:\ext\wt"),
+        source_kind: "source",
+        snapshot_id: None,
+        dry_run: false,
+        clone_supported: true,
+        clone_verified: Some(true),
+        cloned_bytes: 65536,
+        copied_bytes: 128,
+        applied_entries: vec!["out/app.bin".into()],
+        stats: derive_rep.stats.clone(),
+        warnings: vec![],
+    };
+    assert_matches_schema(
+        &envelope_ok("workspace apply", json!(ext_apply_rep)),
+        "workspace apply",
+    );
+
+    let ws_stats = json!({
+        "workspaceId": "ws-1",
+        "name": "feat-demo",
+        "path": r"R:\.yug\workspaces\demo\feat-demo",
+        "status": "ready",
+        "requestedMode": "lightweight",
+        "actualMode": "lightweight",
+        "cloneSupported": true,
+        "cloneVerified": true,
+        "clonedBytes": 40960,
+        "copiedBytes": 0,
+        "operationStats": null,
+        "deep": null,
+    });
+    assert_matches_schema(&envelope_ok("workspace stats", ws_stats), "workspace stats");
 
     let ws_list = WorkspaceList {
         management: Some(sample_init()),
@@ -1284,6 +1334,7 @@ fn all_core_serializable_payloads_match_formal_schema() {
         capabilities: Some(sample_caps()),
         image: Some(PathBuf::from(r"D:\YuG\storage.vhdx")),
         virtual_bytes: Some(52 << 30),
+        volume_used_bytes: Some(2 << 30),
         image_length: Some(52 << 30),
         host_allocated_bytes: Some(4 << 30),
         host_free_bytes: Some(120 << 30),
