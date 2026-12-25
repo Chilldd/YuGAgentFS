@@ -245,7 +245,7 @@ pub fn probe_deep_clusters_multi(
     let mut per_volume_ranges: HashMap<u64, Vec<(u64, u64)>> = HashMap::new();
     let mut logical_bytes = 0u64;
     let mut allocated_bytes = 0u64;
-    let mut unallocated_or_delayed_clusters = 0u64;
+    let mut unallocated_or_delayed_bytes = 0u64;
     let mut hardlink_deduped_files = 0u64;
     let mut cluster_bytes: u64 = 0;
     let mut mixed_cluster_sizes = false;
@@ -292,13 +292,16 @@ pub fn probe_deep_clusters_multi(
                 Ok(ext) => {
                     logical_bytes = logical_bytes.saturating_add(ext.logical_bytes);
                     allocated_bytes = allocated_bytes.saturating_add(ext.allocated_bytes);
-                    unallocated_or_delayed_clusters = unallocated_or_delayed_clusters
-                        .saturating_add(ext.unallocated_or_delayed_clusters);
+                    unallocated_or_delayed_bytes = unallocated_or_delayed_bytes.saturating_add(
+                        ext.unallocated_or_delayed_clusters
+                            .saturating_mul(caps.cluster_bytes),
+                    );
                     if !ext.physical_ranges.is_empty() {
-                        per_volume_ranges
-                            .entry(file_id.0)
-                            .or_default()
-                            .extend(ext.physical_ranges);
+                        per_volume_ranges.entry(file_id.0).or_default().extend(
+                            ext.physical_ranges
+                                .into_iter()
+                                .map(|range| byte_range(range, caps.cluster_bytes)),
+                        );
                     }
                 }
                 Err(_) => unreadable_files += 1,
@@ -350,13 +353,16 @@ pub fn probe_deep_clusters_multi(
                     Ok(ext) => {
                         logical_bytes = logical_bytes.saturating_add(ext.logical_bytes);
                         allocated_bytes = allocated_bytes.saturating_add(ext.allocated_bytes);
-                        unallocated_or_delayed_clusters = unallocated_or_delayed_clusters
-                            .saturating_add(ext.unallocated_or_delayed_clusters);
+                        unallocated_or_delayed_bytes = unallocated_or_delayed_bytes.saturating_add(
+                            ext.unallocated_or_delayed_clusters
+                                .saturating_mul(caps.cluster_bytes),
+                        );
                         if !ext.physical_ranges.is_empty() {
-                            per_volume_ranges
-                                .entry(file_id.0)
-                                .or_default()
-                                .extend(ext.physical_ranges);
+                            per_volume_ranges.entry(file_id.0).or_default().extend(
+                                ext.physical_ranges
+                                    .into_iter()
+                                    .map(|range| byte_range(range, caps.cluster_bytes)),
+                            );
                         }
                     }
                     Err(_) => unreadable_files += 1,
@@ -365,23 +371,21 @@ pub fn probe_deep_clusters_multi(
         }
     }
 
-    let (unique_clusters, shared_clusters) = sweep_cluster_sharing(&per_volume_ranges);
-    let eff_cluster = if cluster_bytes == 0 {
-        4096
+    let (unique_physical_cluster_bytes, shared_physical_cluster_bytes) =
+        sweep_cluster_sharing(&per_volume_ranges);
+    let eff_cluster = if mixed_cluster_sizes {
+        0
     } else {
         cluster_bytes
     };
-    let unique_physical_cluster_bytes = unique_clusters.saturating_mul(eff_cluster);
-    let shared_physical_cluster_bytes = shared_clusters.saturating_mul(eff_cluster);
     let deduped_total_physical_bytes =
         unique_physical_cluster_bytes.saturating_add(shared_physical_cluster_bytes);
-    let unallocated_or_delayed_bytes = unallocated_or_delayed_clusters.saturating_mul(eff_cluster);
 
     let mut caveats = vec![
         "仅统计指定范围内普通文件已落盘的数据簇（LCN >= 0），不含文件系统元数据、目录索引、MFT 与外部全局缓存".into(),
         "clonedBytesReported 为操作期块克隆逻辑字节，不等同于实际物理磁盘节省（savedBytes）".into(),
     ];
-    if unallocated_or_delayed_clusters > 0 {
+    if unallocated_or_delayed_bytes > 0 {
         caveats.push(format!(
             "检测到 {} 字节未分配/稀疏空洞或尚未落盘的延迟分配簇（LCN < 0），未计入物理簇共享",
             unallocated_or_delayed_bytes
@@ -398,7 +402,7 @@ pub fn probe_deep_clusters_multi(
         ));
     }
     if mixed_cluster_sizes {
-        caveats.push("探测目标跨越不同簇大小的卷，字节换算使用首个卷的簇大小作为近似值".into());
+        caveats.push("探测目标跨越不同簇大小的卷，按各卷簇大小换算，clusterBytes 为 0".into());
     }
     if non_refs_detected {
         caveats.push("部分或全部目标不在 ReFS 卷上，不具备块级引用计数共享能力".into());
@@ -426,6 +430,17 @@ pub fn probe_deep_clusters_multi(
     })
 }
 
+fn byte_range((start, end): (u64, u64), size: u64) -> (u64, u64) {
+    (start.saturating_mul(size), end.saturating_mul(size))
+}
+#[test]
+fn mixed_volume_bytes() {
+    let ranges = std::collections::HashMap::from([
+        (1, vec![byte_range((0, 2), 4096), byte_range((1, 2), 4096)]),
+        (2, vec![byte_range((0, 1), 65536)]),
+    ]);
+    assert_eq!(sweep_cluster_sharing(&ranges), (69632, 4096));
+}
 #[cfg(test)]
 mod tests {
     use super::*;
