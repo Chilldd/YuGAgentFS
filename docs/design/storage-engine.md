@@ -1,7 +1,7 @@
 # M1 存储引擎详细设计
 
 > [!NOTE]
-> 本文档为 M1 阶段确立的 Storage Engine 核心设计规范（已完成落地）。后续在 M3 阶段补充的**普通稀疏文件支持**与**受控 Cargo / NSH 目录树内闭环多硬链接 CoW 拆分**，请结合 [总体系统架构](architecture.md)、[功能清单](../features.md) 与 [M3 开发日志](../work-logs/m3-baseline-and-hardening.md) 阅读。
+> 本文档为 Storage Engine 的核心设计规范（已完成落地）。在既有 M1 存储引擎基础上，后续迭代补充了**普通稀疏文件支持**、**受控 Cargo / NSH 目录树内闭环多硬链接 CoW 拆分**、**流式 SHA-256 树内容完整性校验与只读属性保护辅助**以及**编译期隔离的测试故障注入机制**（见第 7.1、7.2 节与第 8.1 节）。配套文档请结合 [总体系统架构](architecture.md)、[工作空间生命周期与安全删除](workspace-lifecycle.md)、[功能清单](../features.md) 阅读。
 
 M1 开发基线 v0.14 · 2026-12-24 · [总体系统架构](architecture.md) · [工作卷管理](volume-manager.md) · [M1 交接清单（归档）](../archive/milestones/m1-handoff.md) · [M0 基线（归档）](../archive/milestones/m0-design-and-validation-baseline.md)
 
@@ -149,6 +149,41 @@ FileAction = CreateEmpty | Copy | Clone(整簇字节, 尾部字节)
 
 [链接重建实验](../archive/experiments/pnpm-restore.md)仅验证了固定夹具中的外部硬链接拆分与内部 Junction 重建，未验证真正的符号链接。MVP 不要求通用链接重建。应用专用路径修正留在 [Project Profiles](project-profiles.md)，不进入存储后端。
 
+### 7.1 流式 SHA-256 树内容完整性校验与只读属性保护辅助
+
+为支撑上层 Baseline 的防误写与内容篡改检出，平台层（`crates/core/src/storage/platform.rs`）提供两个基于**已验证目录句柄与对象身份锚定**的辅助原语，均严格遵循不跟随未知重解析点、支持 `CancelToken` 取消与防止 TOCTOU 替换的安全原则：
+
+#### 1. `hash_tree_contents_verified`（流式 SHA-256 树内容完整性校验）
+
+输入为已打开的目录句柄 `dir: &File`、预期目录对象身份 `expected: &Id`、可选的内部 Junction 边界最终路径 `junction_boundary_final`、是否允许内部 Junction 标志 `allow_internal_junctions` 与取消令牌，输出确定性的 `TreeContentDigest { digest, file_count, logical_bytes }`：
+
+- **身份与类型前置核验**：先调用 `reject_link(dir)`、`id(dir) == *expected` 与目录类型检查；通过显式栈逐层以父句柄打开子项（`child(cur_dir, &entry, None, true)`），避免路径字符串二次解析带来的路径替换风险。
+- **确定性规范化与大小写冲突检测**：每层子项按大小写不敏感字典序（冲突时再按原字节序）稳定排序，并拒绝同一目录内的大小写冲突项（`PATH_UNSAFE`）。
+- **流式内容读取（低内存占用）**：使用固定 `64 KiB` 栈/堆复用缓冲区逐块读取文件内容并送入 SHA-256，不将整个文件读入内存，避免大缓存产物引发内存峰值：
+  - **普通文件**：顺序读至 EOF 并累计 `read_total`，若读取总字节与 `FILE_STANDARD_INFO.EndOfFile` 不一致则判 `VALIDATION_FAILED`（捕获校验期间被并发修改的文件）。
+  - **稀疏文件**（`FILE_ATTRIBUTE_SPARSE_FILE` 且 `len > 0`）：通过 `query_allocated_ranges` 获取实际已分配区间，将 `"sparse:"`、总长度、各区间的 `(offset, length)` 与已分配区间的实际字节流一并纳入哈希，既避免读取全零空洞，也能检出空洞布局变化。
+- **特殊文件与内部 Junction 边界**：
+  - 拒绝多硬链接文件（`NumberOfLinks != 1` → `UNSUPPORTED_FILE`），防止外部硬链接悄悄共享并修改树内内容。
+  - 遇到重解析点时，默认直接拒绝（`PATH_UNSAFE`）；仅当调用方显式设置 `allow_internal_junctions = true`（如受控 pnpm Baseline）时，读取 Junction 目标并验证其目标通过 `Chain::open` 为真实目录且完全位于 `junction_boundary_final` 边界内，随后将其相对目标路径（小写规范化）纳入哈希。
+- **树根摘要聚合**：每个目录（`dir\0<rel>`）、普通文件（`file\0<rel>\0<len><is_sparse><content_sha256>`）与合法内部 Junction（`junction\0<rel>\0<target_rel>`）生成独立 32 字节条目摘要，对全部条目摘要排序后加上域前缀 `yugfs-tree-content-v1\0` 与 `file_count` 计算最终 SHA-256 十六进制串。
+
+#### 2. `set_tree_readonly_verified`（只读属性保护辅助）
+
+输入为已打开的目录句柄 `dir: &File`、预期身份 `expected: &Id`、`readonly: bool` 与取消令牌：
+
+- **身份校验与重解析点免疫**：入口先核验 `reject_link(dir)` 与 `id(dir) == *expected`；递归遍历中遇到任何重解析点（`is_link(&item)`）直接跳过，绝不跟随链接修改树外文件属性。
+- **按句柄二次校验后修改属性**：对每个普通文件通过 `open_for_attributes(dir, &entry)` 重新打开属性句柄，核对 `reject_link` 且 `id(&attr_handle) == item_id` 后，才调用 `set_file_readonly_handle` 置位或清除 `FILE_ATTRIBUTE_READONLY`；清除只读（`readonly = false`，如安全清理阶段）时也会顺带清除子目录自身的只读属性。若期间文件身份变化，立即报 `PATH_UNSAFE` 停止。
+
+### 7.2 不可变性与快照能力的明确分层边界
+
+存储引擎与上层 Baseline 在文档、API 字段与错误提示中严格区分以下三个不同层次的能力，严禁混为一谈或夸大保证：
+
+| 层次 | 实现机制 | 实际能防止的风险 | 无法保证的边界 |
+|---|---|---|---|
+| **逻辑不可变** | 应用层状态机契约 + 共享读锁 / 排他写锁（如 `BaselineLock`） | 防止 `yugfs` 自身及遵守锁协议的并发任务在基线目录原地构建、修改或提前删除 | 无法约束未通过 `yugfs` 直接访问磁盘路径的外部进程 |
+| **文件系统只读属性保护** | `set_tree_readonly_verified` 为普通文件设置 Windows `FILE_ATTRIBUTE_READONLY` | 阻止常规外部编辑器、构建脚本或误操作直接覆盖写入受管基线文件 | 同权限用户或管理员进程可显式清除只读属性后再写入，**不能替代 OS 级 ACL / 账户权限隔离**；因此仍须配合流式 SHA-256 内容摘要复核篡改 |
+| **OS 级原子目录快照** | 操作系统文件系统/卷快照（如 VSS 或子卷快照）——**当前引擎不提供** | 瞬间冻结整棵目录树在单一时间点的一致性视图 | Windows ReFS 的 `FSCTL_DUPLICATE_EXTENTS_TO_FILE` 是**文件级**块克隆原语，递归复制目录树期间不具备目录级原子快照语义；来源一致性仍依赖调用方停写与前后校验 |
+
 ## 8. 临时目录、发布与取消
 
 **已确认**。M1 独立复制和克隆统一处理单文件与目录。预检通过后，在最终目标的父目录下独占新建本次操作的唯一临时文件或目录。全部任务成功且校验通过后，以不替换已有目标的方式重命名为最终名称。重命名成功即完成发布。工作空间模式由上层指定临时目标并负责最终发布，Storage 不重复发布或移动已登记的 Worktree。
@@ -161,7 +196,16 @@ FileAction = CreateEmpty | Copy | Clone(整簇字节, 尾部字节)
 | 发布已完成后收到取消 | 承认发布成功并保留完整副本，不执行回滚删除 |
 | 进程被强杀 | 发布前可能留下临时对象，发布后可能尚未返回成功。重新运行不按名称清理历史残留，也不覆盖已有目标 |
 
-**阶段边界**。M1 仅清理本次操作，不做持久日志、重启后扫描回收或断点续传。M3 为受管工作空间增加持久记录、跨进程状态核验、显式恢复及多目录发布协调。首版不做无人值守回收。单项重命名不保证多目录事务或断电耐久性。参见[中断与取消实测](../archive/experiments/consistency-recovery.md)。
+**阶段边界**。M1 仅清理本次操作，不做持久日志、重启后扫描回收或断点续传。后续阶段为受管工作空间和受管卷分别引入持久记录、跨进程状态核验、显式恢复及多目录发布协调（见 [工作空间生命周期与安全删除](workspace-lifecycle.md) 与 [受管工作卷](volume-manager.md)）。首版不做无人值守回收。单项重命名不保证多目录事务或断电耐久性。参见[中断与取消实测](../archive/experiments/consistency-recovery.md)。
+
+### 8.1 编译期故障注入的安全隔离
+
+为了在不引入生产风险的前提下确定性测试传输中断、磁盘满、锁竞争、身份变化与持久化失败分支，核心库在 `crates/core/src/fault.rs` 与 `crates/core/src/lib.rs` 中提供了统一的故障注入基础设施，并实施四道硬隔离：
+
+1. **编译期门控（零生产暴露面）**：`pub mod fault` 及其接入逻辑严格限定在 `#[cfg(any(test, feature = "fault-injection"))]` 条件编译下。默认构建与 Release 构建（`cargo build --release --locked`）完全不编译 `fault` 模块，`crate::maybe_fail` 被编译为 `#[inline(always)]` 的空函数 `Ok(())`；不读取任何环境变量，不开放任何运行期开关或后门。
+2. **线程局部注册表（并发隔离）**：活跃故障规则存放在 `thread_local!` 注册表中，不同测试线程之间互不干扰，避免全局可变状态导致并发测试偶发误伤。
+3. **RAII `!Send` 守卫（防泄漏）**：每次注册规则（`once`、`after`、`always`、`with_hook`）均返回显式标记为 `!Send`（`PhantomData<Rc<()>>`）的 `FaultGuard`，既防止跨线程移动导致清理错位，又保证离开作用域或测试 panic 时自动移除规则，且提供 `visit_count()` / `hit_count()` 断言故障确实被命中。
+4. **结构化故障模型**：统一定义 9 类 `FaultKind`（`IoError(i32)`、`AccessDenied`、`DiskFull`、`NotFound`、`IdentityChanged`、`LockContention`、`SimulatedCrash`、`PersistenceFailure`、`GitFailure`），并预置覆盖存储、卷与工作空间关键边界的命名注入点（如 `storage.transfer`、`storage.persist`、`volume.*`、`workspace.*`），统一映射为标准结构化 `Error`。
 
 ## 9. 进度、错误与 CLI 草案
 
