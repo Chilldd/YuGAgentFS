@@ -1480,7 +1480,9 @@ fn parse_mount_point_reparse_buffer(buf: &[u8]) -> Result<PathBuf> {
         return Err(unsafe_path("重解析目标偏移或长度无效"));
     }
     let wide: Vec<u16> = path_buf[sub_off..sub_off + sub_len]
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|c| u16::from_le_bytes([c[0], c[1]]))
         .collect();
     let raw = String::from_utf16(&wide).map_err(|_| unsafe_path("重解析目标编码无效"))?;
