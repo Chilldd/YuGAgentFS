@@ -1,0 +1,256 @@
+{
+  "commit": "af51d362a49303d2afeee24e391f9751043af26d",
+  "cargo_bin": "C:\\Users\\EDY\\.rustup\\toolchains\\1.97.0-x86_64-pc-windows-msvc\\bin\\cargo.exe",
+  "cargo_version": "cargo 1.97.0 (c980f4866 2026-06-30)",
+  "build_cmd": "cargo build --locked --manifest-path ext/yug-git-native/Cargo.toml",
+  "steps": {
+    "A1_base_first_build": {
+      "label": "A1_base_first_build",
+      "exit_code": 0,
+      "elapsed_s": 60.02,
+      "compiling_crates": 156,
+      "compiling_sample": [
+        "Compiling proc-macro2 v1.0.107",
+        "Compiling unicode-ident v1.0.27",
+        "Compiling quote v1.0.47",
+        "Compiling windows-link v0.2.1",
+        "Compiling stable_deref_trait v1.2.1",
+        "Compiling cfg-if v1.0.5",
+        "Compiling serde v1.0.230",
+        "Compiling rustversion v1.0.23",
+        "Compiling serde_core v1.0.230",
+        "Compiling memchr v2.8.4"
+      ],
+      "r_disk_delta_mb": 1799.37,
+      "vhdx_delta_mb": 2784.0,
+      "r_free_after_gb": 94.32,
+      "d_free_after_gb": 379.25,
+      "peak_system_mem_gb": 14.87,
+      "target_files": 2099,
+      "target_logical_mb": 1647.4
+    },
+    "A2_base_noop_rebuild": {
+      "label": "A2_base_noop_rebuild",
+      "exit_code": 0,
+      "elapsed_s": 1.19,
+      "compiling_crates": 0,
+      "compiling_sample": [],
+      "r_disk_delta_mb": -0.24,
+      "vhdx_delta_mb": 32.0,
+      "r_free_after_gb": 94.59,
+      "d_free_after_gb": 379.22,
+      "peak_system_mem_gb": 12.43,
+      "target_files": 2099,
+      "target_logical_mb": 1647.4
+    },
+    "B0_std_wt_create": {
+      "elapsed_ms": 135.02,
+      "r_disk_delta_mb": 18.52
+    },
+    "B1_std_wt_first_build": {
+      "label": "B1_std_wt_first_build",
+      "exit_code": 0,
+      "elapsed_s": 60.7,
+      "compiling_crates": 156,
+      "compiling_sample": [
+        "Compiling proc-macro2 v1.0.107",
+        "Compiling quote v1.0.47",
+        "Compiling unicode-ident v1.0.27",
+        "Compiling windows-link v0.2.1",
+        "Compiling stable_deref_trait v1.2.1",
+        "Compiling cfg-if v1.0.5",
+        "Compiling serde v1.0.230",
+        "Compiling rustversion v1.0.23",
+        "Compiling memchr v2.8.4",
+        "Compiling serde_core v1.0.230"
+      ],
+      "r_disk_delta_mb": 1963.27,
+      "vhdx_delta_mb": 2784.0,
+      "r_free_after_gb": 92.67,
+      "d_free_after_gb": 376.5,
+      "peak_system_mem_gb": 14.99,
+      "target_files": 2099,
+      "target_logical_mb": 1647.4
+    },
+    "C0_normal_copy_create": {
+      "elapsed_ms": 7177.14,
+      "r_disk_delta_mb": 1432.5,
+      "vhdx_delta_mb": 2016.0
+    },
+    "C1_normal_copy_first_build": {
+      "label": "C1_normal_copy_first_build",
+      "exit_code": 0,
+      "elapsed_s": 8.49,
+      "compiling_crates": 2,
+      "compiling_sample": [
+        "Compiling yug-git-core v0.1.0 (R:\\refs-poc\\phase5-official\\ws-normal-copy\\native\\core)",
+        "Compiling yug-git-native v0.1.0 (R:\\refs-poc\\phase5-official\\ws-normal-copy\\ext\\yug-git-native)"
+      ],
+      "r_disk_delta_mb": 260.63,
+      "vhdx_delta_mb": 416.0,
+      "r_free_after_gb": 91.2,
+      "d_free_after_gb": 374.06,
+      "peak_system_mem_gb": 12.97,
+      "target_files": 2546,
+      "target_logical_mb": 2008.4
+    },
+    "D0_lw_wt_create": {
+      "elapsed_ms": 595.92,
+      "r_disk_delta_mb": 38.97,
+      "vhdx_delta_mb": 128.0,
+      "clone_stats": {
+        "fs": "ReFS",
+        "cluster_size": 4096,
+        "supports_block_refcounting": true,
+        "threads": 8,
+        "dirs": 386,
+        "total_files": 2451,
+        "cloned_files": 2419,
+        "empty_files": 32,
+        "fallback_files": 0,
+        "failed_files": 0,
+        "skipped_reparse": 0,
+        "logical_bytes": 1731860965,
+        "fallback_bytes": 0,
+        "elapsed_ms": 522.6,
+        "fallback_error_codes": {},
+        "fail_samples": []
+      }
+    },
+    "D1_lw_wt_first_build": {
+      "label": "D1_lw_wt_first_build",
+      "exit_code": 0,
+      "elapsed_s": 8.51,
+      "compiling_crates": 2,
+      "compiling_sample": [
+        "Compiling yug-git-core v0.1.0 (R:\\refs-poc\\phase5-official\\wt-lightweight\\native\\core)",
+        "Compiling yug-git-native v0.1.0 (R:\\refs-poc\\phase5-official\\wt-lightweight\\ext\\yug-git-native)"
+      ],
+      "r_disk_delta_mb": 324.33,
+      "vhdx_delta_mb": 288.0,
+      "r_free_after_gb": 90.85,
+      "d_free_after_gb": 373.62,
+      "peak_system_mem_gb": 13.06,
+      "target_files": 2546,
+      "target_logical_mb": 2008.21
+    },
+    "D2_lw_wt_noop_rebuild": {
+      "label": "D2_lw_wt_noop_rebuild",
+      "exit_code": 0,
+      "elapsed_s": 1.2,
+      "compiling_crates": 0,
+      "compiling_sample": [],
+      "r_disk_delta_mb": -1.67,
+      "vhdx_delta_mb": 64.0,
+      "r_free_after_gb": 90.86,
+      "d_free_after_gb": 373.44,
+      "peak_system_mem_gb": 12.56,
+      "target_files": 2546,
+      "target_logical_mb": 2008.21
+    },
+    "D3_lw_wt_incremental_build": {
+      "label": "D3_lw_wt_incremental_build",
+      "exit_code": 0,
+      "elapsed_s": 1.26,
+      "compiling_crates": 2,
+      "compiling_sample": [
+        "Compiling yug-git-core v0.1.0 (R:\\refs-poc\\phase5-official\\wt-lightweight\\native\\core)",
+        "Compiling yug-git-native v0.1.0 (R:\\refs-poc\\phase5-official\\wt-lightweight\\ext\\yug-git-native)"
+      ],
+      "r_disk_delta_mb": 143.86,
+      "vhdx_delta_mb": 96.0,
+      "r_free_after_gb": 90.72,
+      "d_free_after_gb": 373.34,
+      "peak_system_mem_gb": 12.65,
+      "target_files": 2979,
+      "target_logical_mb": 2218.26
+    },
+    "B2_std_wt_incremental_build": {
+      "label": "B2_std_wt_incremental_build",
+      "exit_code": 0,
+      "elapsed_s": 1.2,
+      "compiling_crates": 2,
+      "compiling_sample": [
+        "Compiling yug-git-core v0.1.0 (R:\\refs-poc\\phase5-official\\wt-standard\\native\\core)",
+        "Compiling yug-git-native v0.1.0 (R:\\refs-poc\\phase5-official\\wt-standard\\ext\\yug-git-native)"
+      ],
+      "r_disk_delta_mb": 75.78,
+      "vhdx_delta_mb": 288.0,
+      "r_free_after_gb": 90.71,
+      "d_free_after_gb": 373.03,
+      "peak_system_mem_gb": 12.72,
+      "target_files": 2532,
+      "target_logical_mb": 1857.52
+    },
+    "P0_three_lw_create": {
+      "per_workspace_ms": [
+        639.32,
+        507.18,
+        411.39
+      ],
+      "total_r_disk_delta_mb": 127.5,
+      "vhdx_delta_mb": 160.0
+    },
+    "P1_two_parallel_lw_builds": {
+      "wall_time_s": 12.58,
+      "r_disk_delta_mb": 668.68,
+      "peak_system_mem_gb": 13.63,
+      "d_free_after_gb": 371.94,
+      "jobs": [
+        {
+          "name": "wt-lw-p1",
+          "exit_code": 0,
+          "elapsed_s": 11.44,
+          "compiling_crates": 2,
+          "PSComputerName": "localhost",
+          "RunspaceId": "787aeb40-d442-4a07-b419-98190459adb2",
+          "PSShowComputerName": false
+        },
+        {
+          "name": "wt-lw-p2",
+          "exit_code": 0,
+          "elapsed_s": 11.07,
+          "compiling_crates": 2,
+          "PSComputerName": "localhost",
+          "RunspaceId": "49467000-152d-4a15-a5e2-c5da5c3c5a9e",
+          "PSShowComputerName": false
+        }
+      ]
+    },
+    "P2_three_parallel_lw_builds": {
+      "wall_time_s": 9.97,
+      "r_disk_delta_mb": 521.93,
+      "peak_system_mem_gb": 13.4,
+      "d_free_after_gb": 370.94,
+      "jobs": [
+        {
+          "name": "wt-lw-p1",
+          "exit_code": 0,
+          "elapsed_s": 2.51,
+          "compiling_crates": 2,
+          "PSComputerName": "localhost",
+          "RunspaceId": "0b6dafb6-3116-4790-baeb-894045d69d47",
+          "PSShowComputerName": false
+        },
+        {
+          "name": "wt-lw-p2",
+          "exit_code": 0,
+          "elapsed_s": 2.9,
+          "compiling_crates": 2,
+          "PSComputerName": "localhost",
+          "RunspaceId": "21e53b91-9dfc-4441-9491-35a42e123042",
+          "PSShowComputerName": false
+        },
+        {
+          "name": "wt-lw-p3",
+          "exit_code": 0,
+          "elapsed_s": 8.92,
+          "compiling_crates": 2,
+          "PSComputerName": "localhost",
+          "RunspaceId": "8f5fe52d-b762-4749-8444-387d9585be00",
+          "PSShowComputerName": false
+        }
+      ]
+    }
+  }
+}

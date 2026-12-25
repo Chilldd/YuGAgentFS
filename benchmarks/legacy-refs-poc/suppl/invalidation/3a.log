@@ -1,0 +1,840 @@
+   Compiling yug-git-core v0.1.0 (R:\refs-poc\suppl\invalidation\wt-3a-cross-branch\native\core)
+warning: variable does not need to be mutable
+  --> tests\commit_preview.rs:44:9
+   |
+44 |     let mut service = service(&sandbox);
+   |         ----^^^^^^^
+   |         |
+   |         help: remove this `mut`
+   |
+   = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+  --> tests\commit_amend.rs:23:9
+   |
+23 |     let mut service =
+   |         ----^^^^^^^
+   |         |
+   |         help: remove this `mut`
+   |
+   = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> tests\commit_preview.rs:144:9
+    |
+144 |     let mut service = service(&sandbox);
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+  --> tests\commit_amend.rs:78:9
+   |
+78 |     let mut service =
+   |         ----^^^^^^^
+   |         |
+   |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\commit_preview.rs:188:9
+    |
+188 |     let mut service = service(&sandbox);
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\commit_amend.rs:122:9
+    |
+122 |     let mut service =
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\commit_preview.rs:219:9
+    |
+219 |     let mut service = service(&sandbox);
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\commit_amend.rs:152:9
+    |
+152 |     let mut service =
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\commit_amend.rs:229:9
+    |
+229 |     let mut service =
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+  --> tests\settings_store.rs:28:10
+   |
+28 |     let (mut service, settings) = service_and_settings(&sandbox);
+   |          ----^^^^^^^
+   |          |
+   |          help: remove this `mut`
+   |
+   = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+  --> tests\settings_store.rs:86:9
+   |
+86 |     let mut reloaded =
+   |         ----^^^^^^^^
+   |         |
+   |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\commit_amend.rs:283:9
+    |
+283 |     let mut service =
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\settings_store.rs:137:10
+    |
+137 |     let (mut service, settings) = service_and_settings(&sandbox);
+    |          ----^^^^^^^
+    |          |
+    |          help: remove this `mut`
+
+warning: variable does not need to be mutable
+  --> tests\remote_sync.rs:39:9
+   |
+39 |     let mut service =
+   |         ----^^^^^^^
+   |         |
+   |         help: remove this `mut`
+   |
+   = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+  --> tests\changes_status.rs:71:9
+   |
+71 |     let mut service = service_and_settings(&sandbox);
+   |         ----^^^^^^^
+   |         |
+   |         help: remove this `mut`
+   |
+   = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+  --> tests\remote_sync.rs:92:9
+   |
+92 |     let mut service =
+   |         ----^^^^^^^
+   |         |
+   |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\settings_store.rs:223:10
+    |
+223 |     let (mut service, settings) = service_and_settings(&sandbox);
+    |          ----^^^^^^^
+    |          |
+    |          help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\settings_store.rs:246:9
+    |
+246 |     let mut reloaded =
+    |         ----^^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\remote_sync.rs:118:9
+    |
+118 |     let mut service =
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+  --> tests\workspace_overview.rs:26:9
+   |
+26 |     let mut service = WorkspaceService::with_git(settings_path(&sandbox), sandbox.git_cli())
+   |         ----^^^^^^^
+   |         |
+   |         help: remove this `mut`
+   |
+   = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> tests\remote_sync.rs:147:9
+    |
+147 |     let mut service =
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\changes_status.rs:242:9
+    |
+242 |     let mut service = service_and_settings(&sandbox);
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+  --> tests\workspace_overview.rs:74:9
+   |
+74 |     let mut service = WorkspaceService::with_git(settings_path(&sandbox), sandbox.git_cli())
+   |         ----^^^^^^^
+   |         |
+   |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\settings_store.rs:323:9
+    |
+323 |     let mut service =
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\remote_sync.rs:176:9
+    |
+176 |     let mut service =
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\changes_status.rs:309:9
+    |
+309 |     let mut service = service_and_settings(&sandbox);
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+  --> tests\file_diff.rs:60:9
+   |
+60 |     let mut service = service_and_settings(&sandbox);
+   |         ----^^^^^^^
+   |         |
+   |         help: remove this `mut`
+   |
+   = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> tests\remote_sync.rs:225:9
+    |
+225 |     let mut service =
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\workspace_overview.rs:110:9
+    |
+110 |     let mut service = WorkspaceService::with_git(settings_path(&sandbox), sandbox.git_cli())
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\remote_sync.rs:257:9
+    |
+257 |     let mut service =
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\changes_status.rs:381:9
+    |
+381 |     let mut service = service_and_settings(&sandbox);
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\workspace_overview.rs:180:9
+    |
+180 |     let mut service = WorkspaceService::with_git(settings_path(&sandbox), sandbox.git_cli())
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\file_diff.rs:217:9
+    |
+217 |     let mut service = service_and_settings(&sandbox);
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\workspace_overview.rs:226:9
+    |
+226 |     let mut service = WorkspaceService::with_git(settings_path(&sandbox), sandbox.git_cli())
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\remote_sync.rs:299:9
+    |
+299 |     let mut service =
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\workspace_overview.rs:295:9
+    |
+295 |     let mut service = WorkspaceService::with_git(settings_path(&sandbox), sandbox.git_cli())
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+  --> tests\branch_ops.rs:45:9
+   |
+45 |     let mut service =
+   |         ----^^^^^^^
+   |         |
+   |         help: remove this `mut`
+   |
+   = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> tests\workspace_overview.rs:322:9
+    |
+322 |     let mut service = WorkspaceService::with_git(settings_path(&sandbox), sandbox.git_cli())
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\changes_status.rs:510:9
+    |
+510 |     let mut service = service_and_settings(&sandbox);
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\file_diff.rs:366:9
+    |
+366 |     let mut service = service_and_settings(&sandbox);
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\workspace_overview.rs:351:9
+    |
+351 |     let mut service = WorkspaceService::with_git(settings_path(&sandbox), sandbox.git_cli())
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\workspace_overview.rs:403:9
+    |
+403 |     let mut service = WorkspaceService::with_git(settings_path(&sandbox), sandbox.git_cli())
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+  --> tests\branch_ops.rs:87:9
+   |
+87 |     let mut service =
+   |         ----^^^^^^^
+   |         |
+   |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\workspace_overview.rs:420:9
+    |
+420 |     let mut service =
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\file_diff.rs:498:9
+    |
+498 |     let mut service = service_and_settings(&sandbox);
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\branch_ops.rs:173:9
+    |
+173 |     let mut service =
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\workspace_overview.rs:464:9
+    |
+464 |     let mut svc = WorkspaceService::with_git(settings_path(&sandbox), sandbox.git_cli())
+    |         ----^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\branch_ops.rs:197:9
+    |
+197 |     let mut service =
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\file_diff.rs:581:9
+    |
+581 |     let mut service = service_and_settings(&sandbox);
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+  --> tests\discard_file.rs:62:9
+   |
+62 |     let mut svc = service(&sandbox);
+   |         ----^^^
+   |         |
+   |         help: remove this `mut`
+   |
+   = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+  --> tests\commit_failures.rs:74:9
+   |
+74 |     let mut service = service(&sandbox);
+   |         ----^^^^^^^
+   |         |
+   |         help: remove this `mut`
+   |
+   = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> tests\branch_ops.rs:262:9
+    |
+262 |     let mut service =
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\discard_file.rs:125:9
+    |
+125 |     let mut svc = service(&sandbox);
+    |         ----^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\file_diff.rs:625:9
+    |
+625 |     let mut service = service_and_settings(&sandbox);
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\discard_file.rs:154:9
+    |
+154 |     let mut svc = service(&sandbox);
+    |         ----^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\branch_ops.rs:334:9
+    |
+334 |     let mut service =
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\commit_failures.rs:112:9
+    |
+112 |     let mut service = service(&sandbox);
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\discard_file.rs:185:9
+    |
+185 |     let mut svc = service(&sandbox);
+    |         ----^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\branch_ops.rs:356:9
+    |
+356 |     let mut service =
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\discard_file.rs:222:9
+    |
+222 |     let mut svc = service(&sandbox);
+    |         ----^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\commit_failures.rs:190:9
+    |
+190 |     let mut service = service(&sandbox);
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\discard_file.rs:256:9
+    |
+256 |     let mut svc = service(&sandbox);
+    |         ----^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\branch_ops.rs:446:9
+    |
+446 |     let mut service =
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\discard_file.rs:283:9
+    |
+283 |     let mut svc = service(&sandbox);
+    |         ----^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\branch_ops.rs:501:9
+    |
+501 |     let mut service =
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\discard_file.rs:330:9
+    |
+330 |     let mut svc1 = service(&sandbox);
+    |         ----^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\discard_file.rs:343:9
+    |
+343 |     let mut svc2 = service(&sandbox);
+    |         ----^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\branch_ops.rs:546:9
+    |
+546 |     let mut service =
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\discard_file.rs:387:9
+    |
+387 |     let mut svc = service(&sandbox);
+    |         ----^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\branch_ops.rs:621:9
+    |
+621 |     let mut service1 = WorkspaceService::with_git(&settings, sandbox.git_cli()).unwrap();
+    |         ----^^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\branch_ops.rs:683:9
+    |
+683 |     let mut service =
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\commit_failures.rs:469:9
+    |
+469 |     let mut service = service(&sandbox);
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\commit_failures.rs:473:9
+    |
+473 |     let mut second_service = self::service(&sandbox);
+    |         ----^^^^^^^^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\commit_failures.rs:533:9
+    |
+533 |     let mut service = service(&sandbox);
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\discard_file.rs:670:9
+    |
+670 |     let mut svc = service(&sandbox);
+    |         ----^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\discard_file.rs:716:9
+    |
+716 |     let mut svc = service(&sandbox);
+    |         ----^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\commit_failures.rs:590:9
+    |
+590 |     let mut service = service(&sandbox);
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\commit_failures.rs:636:9
+    |
+636 |     let mut service = service(&sandbox);
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\commit_failures.rs:698:9
+    |
+698 |     let mut service = service(&sandbox);
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\commit_failures.rs:797:9
+    |
+797 |     let mut service = service(&sandbox);
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+  --> tests\commit_flow.rs:74:9
+   |
+74 |     let mut service = service(&sandbox);
+   |         ----^^^^^^^
+   |         |
+   |         help: remove this `mut`
+   |
+   = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> tests\history.rs:101:9
+    |
+101 |     let mut service = service_and_settings(&sandbox);
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> tests\history.rs:226:9
+    |
+226 |     let mut service = service_and_settings(&sandbox);
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\history.rs:266:9
+    |
+266 |     let mut service = service_and_settings(&sandbox);
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\commit_flow.rs:228:9
+    |
+228 |     let mut service = service(&sandbox);
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\history.rs:306:9
+    |
+306 |     let mut service = service_and_settings(&sandbox);
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\commit_flow.rs:338:9
+    |
+338 |     let mut service = service(&sandbox);
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\commit_flow.rs:437:9
+    |
+437 |     let mut service = service(&sandbox);
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\history.rs:433:9
+    |
+433 |     let mut service = service_and_settings(&sandbox);
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\history.rs:612:9
+    |
+612 |     let mut service = service_and_settings(&sandbox);
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\commit_flow.rs:530:9
+    |
+530 |     let mut service = service(&sandbox);
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\history.rs:667:9
+    |
+667 |     let mut service = service_and_settings(&sandbox);
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\commit_flow.rs:591:9
+    |
+591 |     let mut service = service(&sandbox);
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\commit_flow.rs:684:9
+    |
+684 |     let mut service = service(&sandbox);
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\history.rs:840:9
+    |
+840 |     let mut service = service_and_settings(&sandbox);
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\commit_flow.rs:794:9
+    |
+794 |     let mut service =
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> tests\commit_flow.rs:938:9
+    |
+938 |     let mut service = service(&sandbox);
+    |         ----^^^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+    --> tests\commit_flow.rs:1701:9
+     |
+1701 |     let mut svc = service(&sandbox);
+     |         ----^^^
+     |         |
+     |         help: remove this `mut`
+
+warning: `yug-git-core` (test "changes_status") generated 5 warnings (run `cargo fix --test "changes_status" -p yug-git-core` to apply 5 suggestions)
+warning: `yug-git-core` (test "commit_preview") generated 4 warnings (run `cargo fix --test "commit_preview" -p yug-git-core` to apply 4 suggestions)
+warning: `yug-git-core` (test "workspace_overview") generated 11 warnings (run `cargo fix --test "workspace_overview" -p yug-git-core` to apply 11 suggestions)
+warning: `yug-git-core` (test "commit_amend") generated 6 warnings (run `cargo fix --test "commit_amend" -p yug-git-core` to apply 6 suggestions)
+warning: `yug-git-core` (test "file_diff") generated 6 warnings (run `cargo fix --test "file_diff" -p yug-git-core` to apply 6 suggestions)
+warning: `yug-git-core` (test "settings_store") generated 6 warnings (run `cargo fix --test "settings_store" -p yug-git-core` to apply 6 suggestions)
+warning: `yug-git-core` (test "discard_file") generated 12 warnings (run `cargo fix --test "discard_file" -p yug-git-core` to apply 12 suggestions)
+warning: `yug-git-core` (test "remote_sync") generated 8 warnings (run `cargo fix --test "remote_sync" -p yug-git-core` to apply 8 suggestions)
+warning: `yug-git-core` (test "commit_failures") generated 10 warnings (run `cargo fix --test "commit_failures" -p yug-git-core` to apply 10 suggestions)
+warning: `yug-git-core` (test "branch_ops") generated 12 warnings (run `cargo fix --test "branch_ops" -p yug-git-core` to apply 12 suggestions)
+warning: `yug-git-core` (test "history") generated 8 warnings (run `cargo fix --test "history" -p yug-git-core` to apply 8 suggestions)
+warning: `yug-git-core` (test "commit_flow") generated 10 warnings (run `cargo fix --test "commit_flow" -p yug-git-core` to apply 10 suggestions)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 9.03s
+     Running unittests src\lib.rs (native\core\target\debug\deps\yug_git_core-13e7bb98ea642dd9.exe)
+     Running tests\branch_ops.rs (native\core\target\debug\deps\branch_ops-cd38f43ec0a7ceb3.exe)
+     Running tests\changes_status.rs (native\core\target\debug\deps\changes_status-354cc0aff1387fd1.exe)
+     Running tests\commit_amend.rs (native\core\target\debug\deps\commit_amend-fb7954477fa4bfa7.exe)
+     Running tests\commit_failures.rs (native\core\target\debug\deps\commit_failures-c974977803d8b986.exe)
+     Running tests\commit_flow.rs (native\core\target\debug\deps\commit_flow-f14cf25afe8f0c49.exe)
+     Running tests\commit_preview.rs (native\core\target\debug\deps\commit_preview-19b8c7fa8ebca49e.exe)
+     Running tests\discard_file.rs (native\core\target\debug\deps\discard_file-de760195c4dfa7ea.exe)
+     Running tests\file_diff.rs (native\core\target\debug\deps\file_diff-bf6fe2c48e1bbce7.exe)
+     Running tests\history.rs (native\core\target\debug\deps\history-c36a46e8087501e5.exe)
+     Running tests\locale_env.rs (native\core\target\debug\deps\locale_env-8aa4fc042d7d6d74.exe)
+     Running tests\remote_sync.rs (native\core\target\debug\deps\remote_sync-c6d813b442c655d1.exe)
+     Running tests\security_config.rs (native\core\target\debug\deps\security_config-b3c2ec5d78e8ef7c.exe)
+     Running tests\settings_store.rs (native\core\target\debug\deps\settings_store-9ce129d4316acfe1.exe)
+     Running tests\stash.rs (native\core\target\debug\deps\stash-b3d47a876991d495.exe)
+     Running tests\watch_worktree.rs (native\core\target\debug\deps\watch_worktree-6f34751ffcf39916.exe)
+     Running tests\workspace_overview.rs (native\core\target\debug\deps\workspace_overview-9a3cf68400390dcf.exe)
+     Running tests\worktree_manage.rs (native\core\target\debug\deps\worktree_manage-a49a1dbbd03e8c1a.exe)

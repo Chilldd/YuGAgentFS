@@ -1,0 +1,17 @@
+   Compiling toml_edit v0.22.27
+   Compiling read-fonts v0.41.0
+   Compiling icu_properties v2.4.0
+   Compiling tokio v1.54.2
+   Compiling yug-git-core v0.1.0 (R:\refs-poc\suppl\race\wt-t18s\native\core)
+   Compiling idna_adapter v1.2.2
+   Compiling idna v1.1.0
+   Compiling url v2.5.9
+   Compiling toml v0.8.23
+   Compiling rust-i18n-support v4.2.4
+   Compiling rust-i18n-macro v4.2.4
+   Compiling rust-i18n v4.2.4
+   Compiling skrifa v0.44.0
+   Compiling nsh-macros v0.10.0
+   Compiling nsh-core v0.10.0
+   Compiling yug-git-native v0.1.0 (R:\refs-poc\suppl\race\wt-t18s\ext\yug-git-native)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 40.71s

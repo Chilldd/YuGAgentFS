@@ -1,0 +1,42 @@
+{
+  "4a_process_kill": {
+    "killed_mid_flight": true,
+    "partial_files_left": 7142,
+    "source_intact_sha256": true,
+    "recovery_cloned_files": 10,
+    "recovery_failed_files": 0,
+    "recovery_ok": true
+  },
+  "4b_file_locked": {
+    "locked_exit_code": 1,
+    "locked_cloned_files": 9,
+    "locked_failed_files": 1,
+    "locked_fail_samples": [
+      "err=32: Open src failed for \"R:\\\\refs-poc\\\\suppl\\\\fault\\\\src\\\\file_3.txt\""
+    ],
+    "retry_after_unlock_ok": true
+  },
+  "4c_permission_denied": {
+    "denied_exit_code": 1,
+    "denied_cloned_files": 9,
+    "denied_failed_files": 1,
+    "denied_fail_samples": [
+      "err=5: Open src failed for \"R:\\\\refs-poc\\\\suppl\\\\fault\\\\src\\\\file_5.txt\""
+    ],
+    "retry_after_restore_ok": true
+  },
+  "4d_cross_vol_and_disk_full": {
+    "cross_vol_exit_code": 1,
+    "cross_vol_cloned": 0,
+    "cross_vol_failed": 10,
+    "cross_vol_fail_samples": [
+      "err=1: FSCTL_DUPLICATE_EXTENTS_TO_FILE error 1",
+      "err=1: FSCTL_DUPLICATE_EXTENTS_TO_FILE error 1",
+      "err=1: FSCTL_DUPLICATE_EXTENTS_TO_FILE error 1"
+    ],
+    "disk_full_win32_error": 112,
+    "disk_full_is_112": true,
+    "disk_full_residual_bytes": 0
+  },
+  "source_dir_untouched": true
+}

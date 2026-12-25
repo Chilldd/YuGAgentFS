@@ -1,0 +1,46 @@
+{
+  "create_3_ws_ms": 1284.65,
+  "create_3_ws_disk_mb": 146.75,
+  "concurrent_wall_s": 12.34,
+  "total_disk_used_peak_mb": 1173.85,
+  "agents": [
+    {
+      "agent": "agent-a",
+      "build_exit": 0,
+      "commit": "29b96929ac5840a2b46b6abc34489ba4841be707",
+      "branch": "agent/feature-a",
+      "elapsed_s": 11.67,
+      "PSComputerName": "localhost",
+      "RunspaceId": "f95cf8ff-792c-4ea1-a49d-e78fec4b05c8",
+      "PSShowComputerName": false
+    },
+    {
+      "agent": "agent-b",
+      "build_exit": 0,
+      "commit": "5eab2ec98756af6097ba1ba5fcd7febd54911937",
+      "branch": "agent/feature-b",
+      "elapsed_s": 11.55,
+      "PSComputerName": "localhost",
+      "RunspaceId": "5f77c689-bb0c-4514-baa1-89ea1a7ac233",
+      "PSShowComputerName": false
+    },
+    {
+      "agent": "agent-c",
+      "first_fail_exit": 101,
+      "recovered_build_exit": 0,
+      "commit": "483e633ff330b69b70709c0c71564c7d5a23a5c4",
+      "branch": "agent/feature-c",
+      "elapsed_s": 11.77,
+      "PSComputerName": "localhost",
+      "RunspaceId": "1f24be0f-1b97-43cd-9654-740cddd975c9",
+      "PSShowComputerName": false
+    }
+  ],
+  "commits_distinct": true,
+  "file_isolation_ok": true,
+  "base_repo_clean": true,
+  "crash_cleanup_ok": true,
+  "delete_a_b_c_intact": true,
+  "reclaimed_after_del_mb": 1169.78,
+  "net_residual_mb": 4.07
+}

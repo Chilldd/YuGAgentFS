@@ -1,0 +1,344 @@
+{
+  "dataset": {
+    "total_files": 2028,
+    "logical_bytes": 1619890284.0,
+    "logical_mb": 1544.85
+  },
+  "robocopy_noclone_probe": {
+    "exit_code": 16,
+    "output": "-------------------------------------------------------------------------------\n   ROBOCOPY     ::     Windows 的可靠文件复制                              \n-------------------------------------------------------------------------------\n\n  开始时间: 2026年12月24日 14:50:35\n        源- R:\\refs-poc\\base\\edge_cases\\\n      目标- R:\\refs-poc\\normal-copy\\noclone_probe\\\n\n      文件: \n      选项: /S /E /DCOPY:DA /COPY:DAT /XJ /R:0 /W:0 \n\n------------------------------------------------------------------------------\n\n错误: 无效参数 #7:“/NOCLONE”\n\n            简单用法:: ROBOCOPY source destination /MIR\n\n                  源:: 源目录(驱动器:\\路径或\\\\服务器\\共享\\路径)。\n                目标:: 目标目录(驱动器:\\路径或\\\\服务器\\共享\\路径)。\n               /MIR :: 镜像完整目录树。\n\n    有关用法的详细信息，请运行 ROBOCOPY /? \n\n                                                          \n****  /MIR 可以删除文件也可以复制文件!"
+  },
+  "benchmarks": {
+    "robocopy_default": [
+      "\n=== Benchmark: Robocopy Default (/E /R:0 /W:0 /XJ) (3 runs) ===",
+      "  Run 1: 3,142.2 ms | R: used +1,553.88 MB | VHDX +1,760.00 MB | R: free 94.83 GB",
+      "  Run 2: 2,262.3 ms | R: used +1,551.03 MB | VHDX +1,440.00 MB | R: free 95.05 GB",
+      "  Run 3: 2,385.6 ms | R: used +69.17 MB | VHDX +1,472.00 MB | R: free 95.05 GB",
+      "  MEDIAN: 2,385.6 ms | R: used +1,551.03 MB | VHDX +1,472.00 MB",
+      {
+        "median_elapsed_ms": 2385.56,
+        "median_r_used_delta_mb": 1551.03,
+        "median_vhdx_delta_mb": 1472.0,
+        "runs": [
+          {
+            "run": 1,
+            "elapsed_ms": 3142.21,
+            "r_used_delta_mb": 1553.88,
+            "vhdx_delta_mb": 1760.0,
+            "r_free_after_gb": 94.83,
+            "d_free_after_gb": 389.16,
+            "extra": {
+              "exit_code": 1
+            }
+          },
+          {
+            "run": 2,
+            "elapsed_ms": 2262.28,
+            "r_used_delta_mb": 1551.03,
+            "vhdx_delta_mb": 1440.0,
+            "r_free_after_gb": 95.05,
+            "d_free_after_gb": 387.75,
+            "extra": {
+              "exit_code": 1
+            }
+          },
+          {
+            "run": 3,
+            "elapsed_ms": 2385.56,
+            "r_used_delta_mb": 69.17,
+            "vhdx_delta_mb": 1472.0,
+            "r_free_after_gb": 95.05,
+            "d_free_after_gb": 386.31,
+            "extra": {
+              "exit_code": 1
+            }
+          }
+        ]
+      }
+    ],
+    "robocopy_mt8": [
+      "\n=== Benchmark: Robocopy Multi-Thread (/E /R:0 /W:0 /XJ /MT:8) (3 runs) ===",
+      "  Run 1: 1,824.7 ms | R: used +1,553.92 MB | VHDX +640.00 MB | R: free 93.61 GB",
+      "  Run 2: 1,982.6 ms | R: used +1,551.67 MB | VHDX +1,376.00 MB | R: free 93.76 GB",
+      "  Run 3: 4,687.3 ms | R: used +-1,102.96 MB | VHDX +960.00 MB | R: free 95.05 GB",
+      "  MEDIAN: 1,982.6 ms | R: used +1,551.67 MB | VHDX +960.00 MB",
+      {
+        "median_elapsed_ms": 1982.56,
+        "median_r_used_delta_mb": 1551.67,
+        "median_vhdx_delta_mb": 960.0,
+        "runs": [
+          {
+            "run": 1,
+            "elapsed_ms": 1824.7,
+            "r_used_delta_mb": 1553.92,
+            "vhdx_delta_mb": 640.0,
+            "r_free_after_gb": 93.61,
+            "d_free_after_gb": 385.69,
+            "extra": {
+              "exit_code": 1
+            }
+          },
+          {
+            "run": 2,
+            "elapsed_ms": 1982.56,
+            "r_used_delta_mb": 1551.67,
+            "vhdx_delta_mb": 1376.0,
+            "r_free_after_gb": 93.76,
+            "d_free_after_gb": 384.34,
+            "extra": {
+              "exit_code": 1
+            }
+          },
+          {
+            "run": 3,
+            "elapsed_ms": 4687.32,
+            "r_used_delta_mb": -1102.96,
+            "vhdx_delta_mb": 960.0,
+            "r_free_after_gb": 95.05,
+            "d_free_after_gb": 383.37,
+            "extra": {
+              "exit_code": 1
+            }
+          }
+        ]
+      }
+    ],
+    "api_block_clone_t1": [
+      "\n=== Benchmark: Win32 FSCTL_DUPLICATE_EXTENTS_TO_FILE (1 thread) (3 runs) ===",
+      "  Run 1: 539.3 ms | R: used +-809.69 MB | VHDX +128.00 MB | R: free 96.04 GB",
+      "  Run 2: 545.6 ms | R: used +-1.42 MB | VHDX +160.00 MB | R: free 96.04 GB",
+      "  Run 3: 489.4 ms | R: used +-2.75 MB | VHDX +64.00 MB | R: free 96.04 GB",
+      "  MEDIAN: 539.3 ms | R: used +-2.75 MB | VHDX +128.00 MB",
+      {
+        "median_elapsed_ms": 539.26,
+        "median_r_used_delta_mb": -2.75,
+        "median_vhdx_delta_mb": 128.0,
+        "runs": [
+          {
+            "run": 1,
+            "elapsed_ms": 539.26,
+            "r_used_delta_mb": -809.69,
+            "vhdx_delta_mb": 128.0,
+            "r_free_after_gb": 96.04,
+            "d_free_after_gb": 383.25,
+            "extra": {
+              "fs": "ReFS",
+              "cluster_size": 4096,
+              "supports_block_refcounting": true,
+              "threads": 1,
+              "dirs": 24,
+              "total_files": 2028,
+              "cloned_files": 2027,
+              "empty_files": 1,
+              "fallback_files": 0,
+              "failed_files": 0,
+              "skipped_reparse": 0,
+              "logical_bytes": 1619890284,
+              "fallback_bytes": 0,
+              "elapsed_ms": 525.52,
+              "fallback_error_codes": {},
+              "fail_samples": []
+            }
+          },
+          {
+            "run": 2,
+            "elapsed_ms": 545.57,
+            "r_used_delta_mb": -1.42,
+            "vhdx_delta_mb": 160.0,
+            "r_free_after_gb": 96.04,
+            "d_free_after_gb": 383.09,
+            "extra": {
+              "fs": "ReFS",
+              "cluster_size": 4096,
+              "supports_block_refcounting": true,
+              "threads": 1,
+              "dirs": 24,
+              "total_files": 2028,
+              "cloned_files": 2027,
+              "empty_files": 1,
+              "fallback_files": 0,
+              "failed_files": 0,
+              "skipped_reparse": 0,
+              "logical_bytes": 1619890284,
+              "fallback_bytes": 0,
+              "elapsed_ms": 540.52,
+              "fallback_error_codes": {},
+              "fail_samples": []
+            }
+          },
+          {
+            "run": 3,
+            "elapsed_ms": 489.42,
+            "r_used_delta_mb": -2.75,
+            "vhdx_delta_mb": 64.0,
+            "r_free_after_gb": 96.04,
+            "d_free_after_gb": 383.03,
+            "extra": {
+              "fs": "ReFS",
+              "cluster_size": 4096,
+              "supports_block_refcounting": true,
+              "threads": 1,
+              "dirs": 24,
+              "total_files": 2028,
+              "cloned_files": 2027,
+              "empty_files": 1,
+              "fallback_files": 0,
+              "failed_files": 0,
+              "skipped_reparse": 0,
+              "logical_bytes": 1619890284,
+              "fallback_bytes": 0,
+              "elapsed_ms": 483.95,
+              "fallback_error_codes": {},
+              "fail_samples": []
+            }
+          }
+        ]
+      }
+    ],
+    "api_block_clone_t8": [
+      "\n=== Benchmark: Win32 FSCTL_DUPLICATE_EXTENTS_TO_FILE (8 threads) (3 runs) ===",
+      "  Run 1: 188.5 ms | R: used +535.91 MB | VHDX +64.00 MB | R: free 96.04 GB",
+      "  Run 2: 208.6 ms | R: used +-2.64 MB | VHDX +128.00 MB | R: free 96.04 GB",
+      "  Run 3: 212.6 ms | R: used +-2.83 MB | VHDX +96.00 MB | R: free 96.04 GB",
+      "  MEDIAN: 208.6 ms | R: used +-2.64 MB | VHDX +96.00 MB",
+      {
+        "median_elapsed_ms": 208.6,
+        "median_r_used_delta_mb": -2.64,
+        "median_vhdx_delta_mb": 96.0,
+        "runs": [
+          {
+            "run": 1,
+            "elapsed_ms": 188.5,
+            "r_used_delta_mb": 535.91,
+            "vhdx_delta_mb": 64.0,
+            "r_free_after_gb": 96.04,
+            "d_free_after_gb": 382.97,
+            "extra": {
+              "fs": "ReFS",
+              "cluster_size": 4096,
+              "supports_block_refcounting": true,
+              "threads": 8,
+              "dirs": 24,
+              "total_files": 2028,
+              "cloned_files": 2027,
+              "empty_files": 1,
+              "fallback_files": 0,
+              "failed_files": 0,
+              "skipped_reparse": 0,
+              "logical_bytes": 1619890284,
+              "fallback_bytes": 0,
+              "elapsed_ms": 183.49,
+              "fallback_error_codes": {},
+              "fail_samples": []
+            }
+          },
+          {
+            "run": 2,
+            "elapsed_ms": 208.6,
+            "r_used_delta_mb": -2.64,
+            "vhdx_delta_mb": 128.0,
+            "r_free_after_gb": 96.04,
+            "d_free_after_gb": 382.81,
+            "extra": {
+              "fs": "ReFS",
+              "cluster_size": 4096,
+              "supports_block_refcounting": true,
+              "threads": 8,
+              "dirs": 24,
+              "total_files": 2028,
+              "cloned_files": 2027,
+              "empty_files": 1,
+              "fallback_files": 0,
+              "failed_files": 0,
+              "skipped_reparse": 0,
+              "logical_bytes": 1619890284,
+              "fallback_bytes": 0,
+              "elapsed_ms": 203.69,
+              "fallback_error_codes": {},
+              "fail_samples": []
+            }
+          },
+          {
+            "run": 3,
+            "elapsed_ms": 212.58,
+            "r_used_delta_mb": -2.83,
+            "vhdx_delta_mb": 96.0,
+            "r_free_after_gb": 96.04,
+            "d_free_after_gb": 382.72,
+            "extra": {
+              "fs": "ReFS",
+              "cluster_size": 4096,
+              "supports_block_refcounting": true,
+              "threads": 8,
+              "dirs": 24,
+              "total_files": 2028,
+              "cloned_files": 2027,
+              "empty_files": 1,
+              "fallback_files": 0,
+              "failed_files": 0,
+              "skipped_reparse": 0,
+              "logical_bytes": 1619890284,
+              "fallback_bytes": 0,
+              "elapsed_ms": 207.74,
+              "fallback_error_codes": {},
+              "fail_samples": []
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "integrity_all_match": true,
+  "integrity_samples": [
+    {
+      "file": "large_1gb.bin",
+      "match": true,
+      "sha256": "A6116DD6C74FF7911B50D6DCBFEB0DEC8A98CB3B958E7DCA8740D8C1A36356DF"
+    },
+    {
+      "file": "edge_cases\\empty_0b.bin",
+      "match": true,
+      "sha256": "E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855"
+    },
+    {
+      "file": "edge_cases\\tiny_1b.bin",
+      "match": true,
+      "sha256": "C4694F2E93D5C4E7D51F9C5DEB75E6CC8BE5E1114178C6A45B6FC2C566A0AA8C"
+    },
+    {
+      "file": "edge_cases\\unaligned_4095b.bin",
+      "match": true,
+      "sha256": "4D27E9A5629E3B2FF6334A24C572B3C71EFE3889F9E8B9F05565197E0DA0224F"
+    },
+    {
+      "file": "edge_cases\\aligned_4096b.bin",
+      "match": true,
+      "sha256": "15BE6B333C396F3D518FC8FF7E17379F6591F01F6A1D597349D12788932F4F6E"
+    },
+    {
+      "file": "edge_cases\\unaligned_4097b.bin",
+      "match": true,
+      "sha256": "BE7E21C365A0449691F471A3F788D36F6BB129E07BAB168AF2E38D5389BB17DE"
+    },
+    {
+      "file": "edge_cases\\unaligned_123456b.bin",
+      "match": true,
+      "sha256": "A6D1B6BDA0DF52BCB26DBA0F96BC182BC29A9F60F06C9100A7DDC06F8F0DF27A"
+    },
+    {
+      "file": "edge_cases\\unaligned_5mb_plus_777.bin",
+      "match": true,
+      "sha256": "24DC7E070FEAF2E7176912666F0B5302A7E3F1E29F43971812B1E3FCA9E140FE"
+    },
+    {
+      "file": "medium_bins\\artifact_00.rlib",
+      "match": true,
+      "sha256": "45CC9838EF50B0E35414A10986E506B0DD13D830BAA85EADA03F70095BE99C8B"
+    },
+    {
+      "file": "small_files\\pkg_00\\file_000.dat",
+      "match": true,
+      "sha256": "AE7C0D77D1769DD3EA80F69C4B8911AC7970223C1ADD17ADD3C382E73772E428"
+    }
+  ]
+}
