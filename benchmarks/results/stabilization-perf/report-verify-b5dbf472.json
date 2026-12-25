@@ -1,0 +1,541 @@
+{
+  "tag": "verify-b5dbf472",
+  "timestamp": "2026-12-25 18:26:27",
+  "binary": "D:\\YuG-Workspaces\\yugfs.volume\\projects\\yug\\YuGAgentFS\\target\\release\\yugfs.exe",
+  "sparseReclaim": {
+    "sparse": {
+      "volumeId": "cea4-18f478449cc90f98-1",
+      "volumeGuid": "\\\\?\\Volume{9b811cd5-b8fc-488a-a8db-47e77e478ca8}\\",
+      "createSeconds": 3.702,
+      "remountSeconds": 0.363,
+      "imageSparse": true,
+      "cowIntegrityVerified": true,
+      "rounds": [
+        {
+          "round": 1,
+          "written": {
+            "stage": "r1-written",
+            "volumeUsedBytes": 2358415360,
+            "imageLength": 1044381696,
+            "hostAllocatedBytes": 613154816,
+            "volumeFreeBytes": 53409050624,
+            "imageSparse": true
+          },
+          "deleted0s": {
+            "stage": "r1-deleted-0s",
+            "volumeUsedBytes": 2358415360,
+            "imageLength": 1044381696,
+            "hostAllocatedBytes": 613154816,
+            "volumeFreeBytes": 53409050624,
+            "imageSparse": true
+          },
+          "settled25s": {
+            "stage": "r1-settled-25s",
+            "volumeUsedBytes": 1695600640,
+            "imageLength": 1077936128,
+            "hostAllocatedBytes": 110755840,
+            "volumeFreeBytes": 54071865344,
+            "imageSparse": true
+          },
+          "hostReclaimedBytes": 502398976
+        },
+        {
+          "round": 2,
+          "written": {
+            "stage": "r2-written",
+            "volumeUsedBytes": 2295287808,
+            "imageLength": 1648361472,
+            "hostAllocatedBytes": 647888896,
+            "volumeFreeBytes": 53472178176,
+            "imageSparse": true
+          },
+          "deleted0s": {
+            "stage": "r2-deleted-0s",
+            "volumeUsedBytes": 2295287808,
+            "imageLength": 1648361472,
+            "hostAllocatedBytes": 647888896,
+            "volumeFreeBytes": 53472178176,
+            "imageSparse": true
+          },
+          "settled25s": {
+            "stage": "r2-settled-25s",
+            "volumeUsedBytes": 1695469568,
+            "imageLength": 1648361472,
+            "hostAllocatedBytes": 145358848,
+            "volumeFreeBytes": 54071996416,
+            "imageSparse": true
+          },
+          "hostReclaimedBytes": 502530048
+        },
+        {
+          "round": 3,
+          "written": {
+            "stage": "r3-written",
+            "volumeUsedBytes": 2295287808,
+            "imageLength": 2218786816,
+            "hostAllocatedBytes": 682426368,
+            "volumeFreeBytes": 53472178176,
+            "imageSparse": true
+          },
+          "deleted0s": {
+            "stage": "r3-deleted-0s",
+            "volumeUsedBytes": 2295287808,
+            "imageLength": 2218786816,
+            "hostAllocatedBytes": 682426368,
+            "volumeFreeBytes": 53472178176,
+            "imageSparse": true
+          },
+          "settled25s": {
+            "stage": "r3-settled-25s",
+            "volumeUsedBytes": 1695469568,
+            "imageLength": 2218786816,
+            "hostAllocatedBytes": 179306496,
+            "volumeFreeBytes": 54071996416,
+            "imageSparse": true
+          },
+          "hostReclaimedBytes": 503119872
+        }
+      ],
+      "samples": [
+        {
+          "stage": "initial",
+          "volumeUsedBytes": 1628520448,
+          "imageLength": 373293056,
+          "hostAllocatedBytes": 8192000,
+          "volumeFreeBytes": 54138945536,
+          "imageSparse": true
+        },
+        {
+          "stage": "after-cow-seed",
+          "volumeUsedBytes": 1758629888,
+          "imageLength": 507510784,
+          "hostAllocatedBytes": 75431936,
+          "volumeFreeBytes": 54008836096,
+          "imageSparse": true
+        },
+        {
+          "stage": "r1-written",
+          "volumeUsedBytes": 2358415360,
+          "imageLength": 1044381696,
+          "hostAllocatedBytes": 613154816,
+          "volumeFreeBytes": 53409050624,
+          "imageSparse": true
+        },
+        {
+          "stage": "r1-deleted-0s",
+          "volumeUsedBytes": 2358415360,
+          "imageLength": 1044381696,
+          "hostAllocatedBytes": 613154816,
+          "volumeFreeBytes": 53409050624,
+          "imageSparse": true
+        },
+        {
+          "stage": "r1-settled-25s",
+          "volumeUsedBytes": 1695600640,
+          "imageLength": 1077936128,
+          "hostAllocatedBytes": 110755840,
+          "volumeFreeBytes": 54071865344,
+          "imageSparse": true
+        },
+        {
+          "stage": "r2-written",
+          "volumeUsedBytes": 2295287808,
+          "imageLength": 1648361472,
+          "hostAllocatedBytes": 647888896,
+          "volumeFreeBytes": 53472178176,
+          "imageSparse": true
+        },
+        {
+          "stage": "r2-deleted-0s",
+          "volumeUsedBytes": 2295287808,
+          "imageLength": 1648361472,
+          "hostAllocatedBytes": 647888896,
+          "volumeFreeBytes": 53472178176,
+          "imageSparse": true
+        },
+        {
+          "stage": "r2-settled-25s",
+          "volumeUsedBytes": 1695469568,
+          "imageLength": 1648361472,
+          "hostAllocatedBytes": 145358848,
+          "volumeFreeBytes": 54071996416,
+          "imageSparse": true
+        },
+        {
+          "stage": "r3-written",
+          "volumeUsedBytes": 2295287808,
+          "imageLength": 2218786816,
+          "hostAllocatedBytes": 682426368,
+          "volumeFreeBytes": 53472178176,
+          "imageSparse": true
+        },
+        {
+          "stage": "r3-deleted-0s",
+          "volumeUsedBytes": 2295287808,
+          "imageLength": 2218786816,
+          "hostAllocatedBytes": 682426368,
+          "volumeFreeBytes": 53472178176,
+          "imageSparse": true
+        },
+        {
+          "stage": "r3-settled-25s",
+          "volumeUsedBytes": 1695469568,
+          "imageLength": 2218786816,
+          "hostAllocatedBytes": 179306496,
+          "volumeFreeBytes": 54071996416,
+          "imageSparse": true
+        }
+      ]
+    },
+    "normal": {
+      "volumeId": "c728-18f478595542e724-1",
+      "volumeGuid": "\\\\?\\Volume{4014dde2-c335-4436-9322-f761f9ec3647}\\",
+      "createSeconds": 3.615,
+      "remountSeconds": 0.078,
+      "imageSparse": false,
+      "cowIntegrityVerified": true,
+      "rounds": [
+        {
+          "round": 1,
+          "written": {
+            "stage": "r1-written",
+            "volumeUsedBytes": 2358415360,
+            "imageLength": 1044381696,
+            "hostAllocatedBytes": 1044381696,
+            "volumeFreeBytes": 53409050624,
+            "imageSparse": false
+          },
+          "deleted0s": {
+            "stage": "r1-deleted-0s",
+            "volumeUsedBytes": 2358415360,
+            "imageLength": 1044381696,
+            "hostAllocatedBytes": 1044381696,
+            "volumeFreeBytes": 53409050624,
+            "imageSparse": false
+          },
+          "settled25s": {
+            "stage": "r1-settled-25s",
+            "volumeUsedBytes": 1695600640,
+            "imageLength": 1077936128,
+            "hostAllocatedBytes": 1077936128,
+            "volumeFreeBytes": 54071865344,
+            "imageSparse": false
+          },
+          "hostReclaimedBytes": -33554432
+        },
+        {
+          "round": 2,
+          "written": {
+            "stage": "r2-written",
+            "volumeUsedBytes": 2295287808,
+            "imageLength": 1648361472,
+            "hostAllocatedBytes": 1648361472,
+            "volumeFreeBytes": 53472178176,
+            "imageSparse": false
+          },
+          "deleted0s": {
+            "stage": "r2-deleted-0s",
+            "volumeUsedBytes": 2295287808,
+            "imageLength": 1648361472,
+            "hostAllocatedBytes": 1648361472,
+            "volumeFreeBytes": 53472178176,
+            "imageSparse": false
+          },
+          "settled25s": {
+            "stage": "r2-settled-25s",
+            "volumeUsedBytes": 1695469568,
+            "imageLength": 1648361472,
+            "hostAllocatedBytes": 1648361472,
+            "volumeFreeBytes": 54071996416,
+            "imageSparse": false
+          },
+          "hostReclaimedBytes": 0
+        },
+        {
+          "round": 3,
+          "written": {
+            "stage": "r3-written",
+            "volumeUsedBytes": 2295287808,
+            "imageLength": 2218786816,
+            "hostAllocatedBytes": 2218786816,
+            "volumeFreeBytes": 53472178176,
+            "imageSparse": false
+          },
+          "deleted0s": {
+            "stage": "r3-deleted-0s",
+            "volumeUsedBytes": 2295287808,
+            "imageLength": 2218786816,
+            "hostAllocatedBytes": 2218786816,
+            "volumeFreeBytes": 53472178176,
+            "imageSparse": false
+          },
+          "settled25s": {
+            "stage": "r3-settled-25s",
+            "volumeUsedBytes": 1695469568,
+            "imageLength": 2218786816,
+            "hostAllocatedBytes": 2218786816,
+            "volumeFreeBytes": 54071996416,
+            "imageSparse": false
+          },
+          "hostReclaimedBytes": 0
+        }
+      ],
+      "samples": [
+        {
+          "stage": "initial",
+          "volumeUsedBytes": 1628520448,
+          "imageLength": 373293056,
+          "hostAllocatedBytes": 373293056,
+          "volumeFreeBytes": 54138945536,
+          "imageSparse": false
+        },
+        {
+          "stage": "after-cow-seed",
+          "volumeUsedBytes": 1758629888,
+          "imageLength": 507510784,
+          "hostAllocatedBytes": 507510784,
+          "volumeFreeBytes": 54008836096,
+          "imageSparse": false
+        },
+        {
+          "stage": "r1-written",
+          "volumeUsedBytes": 2358415360,
+          "imageLength": 1044381696,
+          "hostAllocatedBytes": 1044381696,
+          "volumeFreeBytes": 53409050624,
+          "imageSparse": false
+        },
+        {
+          "stage": "r1-deleted-0s",
+          "volumeUsedBytes": 2358415360,
+          "imageLength": 1044381696,
+          "hostAllocatedBytes": 1044381696,
+          "volumeFreeBytes": 53409050624,
+          "imageSparse": false
+        },
+        {
+          "stage": "r1-settled-25s",
+          "volumeUsedBytes": 1695600640,
+          "imageLength": 1077936128,
+          "hostAllocatedBytes": 1077936128,
+          "volumeFreeBytes": 54071865344,
+          "imageSparse": false
+        },
+        {
+          "stage": "r2-written",
+          "volumeUsedBytes": 2295287808,
+          "imageLength": 1648361472,
+          "hostAllocatedBytes": 1648361472,
+          "volumeFreeBytes": 53472178176,
+          "imageSparse": false
+        },
+        {
+          "stage": "r2-deleted-0s",
+          "volumeUsedBytes": 2295287808,
+          "imageLength": 1648361472,
+          "hostAllocatedBytes": 1648361472,
+          "volumeFreeBytes": 53472178176,
+          "imageSparse": false
+        },
+        {
+          "stage": "r2-settled-25s",
+          "volumeUsedBytes": 1695469568,
+          "imageLength": 1648361472,
+          "hostAllocatedBytes": 1648361472,
+          "volumeFreeBytes": 54071996416,
+          "imageSparse": false
+        },
+        {
+          "stage": "r3-written",
+          "volumeUsedBytes": 2295287808,
+          "imageLength": 2218786816,
+          "hostAllocatedBytes": 2218786816,
+          "volumeFreeBytes": 53472178176,
+          "imageSparse": false
+        },
+        {
+          "stage": "r3-deleted-0s",
+          "volumeUsedBytes": 2295287808,
+          "imageLength": 2218786816,
+          "hostAllocatedBytes": 2218786816,
+          "volumeFreeBytes": 53472178176,
+          "imageSparse": false
+        },
+        {
+          "stage": "r3-settled-25s",
+          "volumeUsedBytes": 1695469568,
+          "imageLength": 2218786816,
+          "hostAllocatedBytes": 2218786816,
+          "volumeFreeBytes": 54071996416,
+          "imageSparse": false
+        }
+      ]
+    }
+  },
+  "refsFunctional": {
+    "repoMeta": {
+      "targetFiles": 810,
+      "targetBytes": 58288293
+    },
+    "defaultModeContract": {
+      "actualMode": "standard",
+      "cloneVerified": false,
+      "clonedBytes": 0
+    },
+    "inheritModeContract": {
+      "actualMode": "lightweight",
+      "cloneVerified": true,
+      "clonedBytes": 55640064,
+      "deepDedupedPhysicalBytes": 56037376
+    },
+    "externalApplyMergedExistingDir": true,
+    "externalApplyClonedBytes": 55640064
+  },
+  "scaleRegression": [
+    {
+      "n": 1,
+      "mode": "native",
+      "createSeconds": 0.06,
+      "buildSeconds": 0.885,
+      "removeSeconds": 0.038,
+      "clonedMiB": 0.0,
+      "hostAllocBeforeMiB": 259.06,
+      "hostAllocAfterBuildMiB": 263.12,
+      "hostReclaimed25sMiB": null
+    },
+    {
+      "n": 1,
+      "mode": "default",
+      "createSeconds": 0.2,
+      "buildSeconds": 0.734,
+      "removeSeconds": 0.134,
+      "clonedMiB": 0.0,
+      "hostAllocBeforeMiB": 263.12,
+      "hostAllocAfterBuildMiB": 267.88,
+      "hostReclaimed25sMiB": null
+    },
+    {
+      "n": 1,
+      "mode": "inherit",
+      "createSeconds": 0.803,
+      "buildSeconds": 1.044,
+      "removeSeconds": 0.196,
+      "clonedMiB": 53.06,
+      "hostAllocBeforeMiB": 268.38,
+      "hostAllocAfterBuildMiB": 282.62,
+      "hostReclaimed25sMiB": null
+    },
+    {
+      "n": 3,
+      "mode": "native",
+      "createSeconds": 0.18,
+      "buildSeconds": 1.206,
+      "removeSeconds": 0.194,
+      "clonedMiB": 0.0,
+      "hostAllocBeforeMiB": 284.06,
+      "hostAllocAfterBuildMiB": 292.0,
+      "hostReclaimed25sMiB": null
+    },
+    {
+      "n": 3,
+      "mode": "default",
+      "createSeconds": 0.732,
+      "buildSeconds": 1.115,
+      "removeSeconds": 0.544,
+      "clonedMiB": 0.0,
+      "hostAllocBeforeMiB": 304.94,
+      "hostAllocAfterBuildMiB": 315.56,
+      "hostReclaimed25sMiB": null
+    },
+    {
+      "n": 3,
+      "mode": "inherit",
+      "createSeconds": 2.376,
+      "buildSeconds": 1.265,
+      "removeSeconds": 0.683,
+      "clonedMiB": 159.19,
+      "hostAllocBeforeMiB": 316.69,
+      "hostAllocAfterBuildMiB": 367.31,
+      "hostReclaimed25sMiB": null
+    },
+    {
+      "n": 5,
+      "mode": "native",
+      "createSeconds": 0.274,
+      "buildSeconds": 1.338,
+      "removeSeconds": 0.192,
+      "clonedMiB": 0.0,
+      "hostAllocBeforeMiB": 372.19,
+      "hostAllocAfterBuildMiB": 379.88,
+      "hostReclaimed25sMiB": null
+    },
+    {
+      "n": 5,
+      "mode": "default",
+      "createSeconds": 1.356,
+      "buildSeconds": 1.361,
+      "removeSeconds": 1.032,
+      "clonedMiB": 0.0,
+      "hostAllocBeforeMiB": 384.81,
+      "hostAllocAfterBuildMiB": 399.5,
+      "hostReclaimed25sMiB": null
+    },
+    {
+      "n": 5,
+      "mode": "inherit",
+      "createSeconds": 3.944,
+      "buildSeconds": 1.229,
+      "removeSeconds": 1.244,
+      "clonedMiB": 265.31,
+      "hostAllocBeforeMiB": 403.69,
+      "hostAllocAfterBuildMiB": 465.0,
+      "hostReclaimed25sMiB": null
+    },
+    {
+      "n": 10,
+      "mode": "native",
+      "createSeconds": 0.535,
+      "buildSeconds": 1.91,
+      "removeSeconds": 0.597,
+      "clonedMiB": 0.0,
+      "hostAllocBeforeMiB": 480.5,
+      "hostAllocAfterBuildMiB": 513.0,
+      "hostReclaimed25sMiB": -21.06
+    },
+    {
+      "n": 10,
+      "mode": "default",
+      "createSeconds": 3.08,
+      "buildSeconds": 2.384,
+      "removeSeconds": 2.087,
+      "clonedMiB": 0.0,
+      "hostAllocBeforeMiB": 534.06,
+      "hostAllocAfterBuildMiB": 554.0,
+      "hostReclaimed25sMiB": -11.62
+    },
+    {
+      "n": 10,
+      "mode": "inherit",
+      "createSeconds": 8.135,
+      "buildSeconds": 2.025,
+      "removeSeconds": 2.622,
+      "clonedMiB": 530.62,
+      "hostAllocBeforeMiB": 565.62,
+      "hostAllocAfterBuildMiB": 683.06,
+      "hostReclaimed25sMiB": -30.81
+    }
+  ],
+  "toolCompatibility": {
+    "huacnleeCargo": {
+      "ok": true,
+      "output": "2193674933547010808",
+      "firstBuildSeconds": 1.632,
+      "noopRebuildSeconds": 0.344
+    },
+    "sccache": {
+      "ok": true,
+      "buildSeconds": 4.853,
+      "statsSnippet": "Compile requests                     16\nCompile requests executed             0\nCache hits                            0\nDirect cache hits                     0\nCache misses                          0\nDirect cache misses                   0\nCache hits rate                       -\nDirect cache hits rate                -"
+    }
+  }
+}

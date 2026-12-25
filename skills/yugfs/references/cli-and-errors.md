@@ -62,9 +62,9 @@ yugfs snapshot recover [目标] [--repo 路径] [--all] [--dry-run] [--json]
 ```powershell
 yugfs volume list [--json]
 yugfs volume info <volume-id> [--json]
-yugfs volume compact-preflight <volume-id> [--home <登记目录>] [--json]     # 纯只读预检
-yugfs volume create <宿主目录> --size <N>GB|<N>GiB [--auto-mount] [--json]  # 需管理员 & 授权
-yugfs volume mount <volume-id> [--home <登记目录>] [--json]                 # 需管理员 & 授权
+yugfs volume compact-preflight <volume-id> [--home <登记目录>] [--json]                             # 纯只读预检
+yugfs volume create <宿主目录> --size <N>GB|<N>GiB [--sparse | --no-sparse] [--auto-mount] [--json]  # 需管理员 & 授权；默认 --sparse
+yugfs volume mount <volume-id> [--home <登记目录>] [--json]                                         # 需管理员 & 授权
 yugfs volume recover [--dry-run] [--home <登记目录>] [<ID>] [--json]
 yugfs volume automount enable|disable|status <volume-id> [--json]
 ```
@@ -93,12 +93,13 @@ yugfs baseline create|list|info|remove|prune|recover|apply ...
 
 | 场景 | 关键字段定位 |
 |---|---|
-| **通用 `workspace create` / `derive`（`DeriveReport`）** | `data.workspaceId`、`data.path`、`data.actualMode`、`data.isGitRepo`、`data.stats`（含 `counts`、`timings`、`skipReasons`、`fallbackReasons`） |
-| **兼容模式 `workspace create`（`Workspace`）** | `data.workspaceId`、`data.path`、`data.actualMode`、`data.transfers[]`、`data.nextActions[]` |
+| **通用 `workspace create` / `derive`（`DeriveReport`）** | `data.workspaceId`、`data.path`、`data.requestedMode`、`data.actualMode`、`data.cloneSupported`、`data.cloneVerified`、`data.clonedBytes`、`data.copiedBytes`、`data.isGitRepo`、`data.stats` |
+| **兼容模式 `workspace create`（`Workspace`）** | `data.workspaceId`、`data.path`、`data.requestedMode`、`data.actualMode`、`data.cloneSupported`、`data.cloneVerified`、`data.clonedBytes`、`data.copiedBytes`、`data.transfers[]`、`data.nextActions[]` |
+| **外部 Worktree `workspace apply`（`ExternalApplyReport`）** | `data.targetPath`、`data.requestedMode`、`data.actualMode`、`data.cloneSupported`、`data.cloneVerified`、`data.clonedBytes`、`data.copiedBytes`、`data.stats`、`data.intentId` |
 | **`snapshot create/info/restore`** | `data.snapshotId`、`data.path`、`data.status`、`data.integrityVerified`、`data.storageStats`、`data.fileSemantics` |
-| **`stats [--deep]` / `workspace stats --deep`** | `data.deep`：`logicalBytes`、`allocatedBytes`、`clonedBytesReported`、`uniquePhysicalClusterBytes`、`sharedPhysicalClusterBytes`、`dedupedTotalPhysicalBytes`、`unallocatedOrDelayedBytes`、`caveats` |
-| **`volume compact-preflight`** | `data.canCompact`、`data.activeLeases`、`data.activeLocks`、`data.imageSparse`、`data.blockers`、`data.capacity` |
-| **批量 `prune` / `recover`** | 即使退出 `0`，须检查 `data.items`、`data.skipped`、`data.failed`、`data.errors` |
+| **`stats [--deep]` / `workspace stats --deep`** | 顶层模式契约字段（`requestedMode`/`actualMode`/`cloneSupported`/`cloneVerified`/`clonedBytes`/`copiedBytes`）与 `data.deep`：`logicalBytes`、`allocatedBytes`、`clonedBytesReported`、`uniquePhysicalClusterBytes`、`sharedPhysicalClusterBytes`、`dedupedTotalPhysicalBytes`、`unallocatedOrDelayedBytes`、`caveats` |
+| **`volume list/info` / `volume compact-preflight`** | `volumeUsedBytes`、`imageLength`、`hostAllocatedBytes`、`imageSparse`、`canCompact`、`activeLeases`、`activeLocks`、`blockers`、`capacity` |
+| **批量 `prune` / `recover`** | 即使退出 `0`，须检查 `data.items`、`data.skipped`、`data.failed`、`data.errors`（`workspace recover` 同时覆盖未完成工作空间与 `apply-intents` 残留） |
 
 ---
 
@@ -107,7 +108,7 @@ yugfs baseline create|list|info|remove|prune|recover|apply ...
 | 退出码 | 错误码 | 触发场景与 Agent 推荐动作 |
 |---:|---|---|
 | `0` | 无 | 成功（含 `--dry-run`）。以实际返回的 `data.path` / `data.workspaceId` 为准 |
-| `1` | `CONFLICTED_INDEX` | `--current` 或 `snapshot create` 检测到来源存在未解决 Git 合并冲突；先解决冲突再派生 |
+| `1` | `CONFLICTED_INDEX` | `--current`、`workspace apply` 或 `snapshot create` 检测到来源/目标存在未解决 Git 合并冲突；先解决冲突再执行 |
 | `1` | `STAGED_CHANGES_UNSUPPORTED` | `--current` 检测到来源存在暂存区改动；提交/取消暂存，或经确认后显式加 `--allow-staged-flatten` |
 | `1` | `SNAPSHOT_TAMPERED` / `BASELINE_TAMPERED` | 不可变快照或旧基线内容/清单校验失败；立即停止复用，排查外部写入后删除重建 |
 | `1` | `SOURCE_CHANGED` | 采集前后树签名或 HEAD 变化；确认来源完全停写后重试 |

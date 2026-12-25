@@ -12,15 +12,24 @@ Volume Manager 管理受管动态 VHDX 虚拟磁盘及其挂载身份、建卷�
 | 命令示例 | 行为与完成条件 |
 |---|---|
 | `yugfs volume list` | 区分受管镜像和已有 ReFS 卷。已登记但未挂载的卷仍可识别 |
-| `yugfs volume info <volume-id>` | 返回镜像路径、实际挂载点、卷身份、文件系统、簇大小、块克隆能力及双侧容量信息。未取得的值标未知 |
-| `yugfs volume create D:\YuG-Workspaces --size 100GB [--auto-mount]` | 显式新建动态 VHDX（最小 50 GiB 且 512 字节扇区对齐）、通过 Operation Journal 分阶段追踪初始化/分区/格式化 ReFS/目录挂载与实时核验，成功后原子写入正式登记；可选配置开机自动挂载 |
+| `yugfs volume info <volume-id>` | 返回镜像路径、实际挂载点、卷身份、文件系统、簇大小、块克隆能力、稀疏属性（`imageSparse`）及分离的三项空间指标（`volumeUsedBytes`、`imageLength`、`hostAllocatedBytes`）。未取得的值标未知 |
+| `yugfs volume create D:\YuG-Workspaces --size 100GB [--auto-mount] [--sparse\|--no-sparse]` | 显式新建动态 VHDX（最小 50 GiB 且 512 字节扇区对齐，**默认启用稀疏属性**以支持读写挂载期由 OS 原生 TRIM 在线自动回收宿主空间；传 `--no-sparse` 可创建普通动态 VHDX）、通过 Operation Journal 分阶段追踪初始化/分区/格式化 ReFS/目录挂载与实时核验，成功后原子写入正式登记；可选配置开机自动挂载 |
 | `yugfs volume mount <volume-id> [--home <路径>]` | 仅打开已登记且身份匹配的镜像，恢复目录挂载并复核。不得重新初始化、分区或格式化 |
 | `yugfs volume recover [--dry-run] [--home <路径>] [ID]` | 扫描正式登记记录、未清理建卷操作日志与无日志受管布局挂载卷，执行实时对象身份核验，输出诊断与保守恢复结果 |
 | `yugfs volume automount enable\|disable\|status <volume-id>` | 通过 Windows Task Scheduler 2.0 COM 原生接口管理 `\YuG-Agents-FS\Mount-<id>` 启动挂载任务（以 `NT AUTHORITY\SYSTEM` 运行，保留 `Authenticated Users` 只读状态查询） |
 
 业务命令支持 [CLI JSON Schema v1 及稳定退出码](../../schemas/README.md)。不提供自动卸载、删除、自动压缩（Shrink/Compact）或调整容量命令。查询、预览、重挂和恢复都不能隐式触发新建或格式化流程。
 
-## 2. 布局与登记结构
+## 2. 布局、稀疏 VHDX 在线回收与登记结构
+
+### 2.1 稀疏动态 VHDX 与原生在线空间回收
+
+新建受管卷默认启用 NTFS 稀疏文件属性（`--sparse`，可通过 `--no-sparse` 显式关闭）：
+
+1. **创建与重新打开**：`Disk::create_with_sparse` 先通过原生 `CreateVirtualDisk` 创建空白动态 VHDX，核验文件身份 `Id` 后调用 `FSCTL_SET_SPARSE` 标记 `FILE_ATTRIBUTE_SPARSE_FILE`，随后使用 Windows SDK `virtdisk.h` 常量 `OPEN_VIRTUAL_DISK_FLAG_SUPPORT_SPARSE_FILES_ANY_FS`（`0x00000400`）重新打开并完成附加、GPT 初始化、ReFS 格式化与目录挂载。
+2. **向后兼容已有普通动态 VHDX**：`Disk::open_once` 每次按镜像实际 `FILE_ATTRIBUTE_SPARSE_FILE` 属性决定打开标志——稀疏镜像传入 `OPEN_VIRTUAL_DISK_FLAG_SUPPORT_SPARSE_FILES_ANY_FS`，已有普通动态镜像保持 `OPEN_VIRTUAL_DISK_FLAG_NONE`，绝不擅自转换已有镜像；`volume mount`、开机自动挂载任务、`volume info/list`、`volume recover` 与 `doctor` 全链路统一走该逻辑。
+3. **三项空间指标独立探测**：`native::image_info` 对稀疏文件优先通过 `GetFileInformationByHandleEx(..., FileCompressionInfo)`（回退 `GetCompressedFileSizeW`）读取宿主真实物理分配空间（`hostAllocatedBytes`），与镜像逻辑长度（`imageLength` = `EndOfFile`）及卷内使用量（`volumeUsedBytes` = `GetDiskFreeSpaceExW` 总量减余量）严格分离。
+4. **无常驻服务**：释放空间依赖 Windows ReFS 与稀疏 VHDX 的操作系统原生在线 TRIM 回收机制，不引入后台守护进程，也不在每次删除工作空间后触发全卷 ReTrim；仍被其他工作空间引用的共享数据块绝不受影响。
 
 ```text
 <宿主登记目录>（volume::registry()）

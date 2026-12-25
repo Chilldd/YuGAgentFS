@@ -113,4 +113,30 @@ Statistics 作为观测能力贯穿 Storage Engine、Workspace Engine、Snapshot
   1. `default` 模式未继承 `target/` 时，`clonedBytes = 0`，`actualMode = "standard"`，如实反映未发生块克隆；
   2. `inherit` 模式在 `n=10` 并发下，首次并发构建耗时比 `native` 缩短 **62.4%**（21.13s vs 56.15s）、总 CPU 时间降低 **70.7%**、磁盘写降低 **44.7%**，宿主 VHDX 增长比 `copy` 降低 **58.7%**（3360 MiB vs 8128 MiB）；
   3. `huacnlee/cargo` 叠加 YuGFS 后，构建耗时、CPU、峰值内存与磁盘读写量与原生 Worktree 几乎一致，证明不干扰其全局缓存命中；
-  4. **已知开销说明**：`workspace remove --force` 在 `n=5/10` 时耗时（9.1s / 23.1s）显著高于原生 `git worktree remove --force`（1.0s / 1.7s），源于逐层句柄锚定防逃逸清空（`clear_dir_verified`）与记录/身份校验，属于安全优先设计下的可解释开销。
+  4. **历史开销根因（优化前）**：此前 `workspace remove --force` 在 `n=5/10` 时耗时（9.1s / 23.1s）呈 O(N²) 增长，经定位主要来自每次删除前全量巡检所有兄弟工作空间（O(N²) 次 `git status --ignored=matching` 与构建锁扫描）、`remove_tree_verified` 双遍全树遍历（先清只读再删除）以及串行逐文件多次元数据查询。
+
+### 3.3 稳定性收尾与性能优化后实测回归（2026-12-25，Release 构建 + 隔离稀疏 ReFS VHDX）
+
+> 原始数据：[report-verify-b5dbf472.json](../../benchmarks/results/stabilization-perf/report-verify-b5dbf472.json)
+> 测试条件：隔离 52 GiB 稀疏 ReFS VHDX（独立 `YUGFS_HOME`，未触碰已有工作卷），13-crate 隔离 Rust 仓库（`target/` 含 810 文件 / 55.6 MiB），正式 Release `yugfs.exe`，官方 Rust `1.96.0`（`cargo build -j 2 --offline`）。
+
+| 规模 (n) | 模式 | 创建 (s) | 首次并发构建 (s) | 移除 (s) | 单工作空间平均移除 (s) | 块克隆 (MiB) |
+|---:|---|---:|---:|---:|---:|---:|
+| 1 | `native` | 0.060 | 0.885 | 0.038 | 0.038 | 0.0 |
+| 1 | `default` | 0.200 | 0.734 | **0.134** | 0.134 | 0.0 |
+| 1 | `inherit` | 0.803 | 1.044 | **0.196** | 0.196 | 53.1 |
+| 3 | `native` | 0.180 | 1.206 | 0.194 | 0.065 | 0.0 |
+| 3 | `default` | 0.732 | 1.115 | **0.544** | 0.181 | 0.0 |
+| 3 | `inherit` | 2.376 | 1.265 | **0.683** | 0.228 | 159.2 |
+| 5 | `native` | 0.274 | 1.338 | 0.192 | 0.038 | 0.0 |
+| 5 | `default` | 1.356 | 1.361 | **1.032** | 0.206 | 0.0 |
+| 5 | `inherit` | 3.944 | 1.229 | **1.244** | 0.249 | 265.3 |
+| 10 | `native` | 0.535 | 1.910 | 0.597 | 0.060 | 0.0 |
+| 10 | `default` | 3.080 | 2.384 | **2.087** | **0.209** | 0.0 |
+| 10 | `inherit` | 8.135 | 2.025 | **2.622** | **0.262** | **530.6** |
+
+- **优化实效与对比**：
+  1. **删除性能消除 O(N²) 崩塌**：通过轻量 JSON 单目标定位（O(1)）、复用 `list_worktrees` 与预检状态、`clear_dir_verified` 单遍复缓冲 + `FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE` + 有界并发安全删树，`n=10` 删除耗时从优化前 `22.57s / 23.07s`（单工作空间 2.31s）降至 **`2.09s / 2.62s`**（单工作空间稳定 **0.21s–0.26s**，完全线性扩展，提速约 **8.8x–11x**，安全校验零妥协）。
+  2. **创建性能优化**：通过合并 `git rev-parse`、跳过 `Paths` 继承下的冗余 `git status --ignored=matching`、批量父目录句柄锚定缓存（`src_dir_cache`/`dst_dir_cache`）及基于 `FileIdExtdDirectoryInfo` 的零文件句柄指纹扫描，`n=10` 规模创建耗时呈严格线性扩展（`default` `3.08s`、`inherit` `8.14s` 并真实块克隆 `530.6 MiB`）。
+  3. **外部工具透明兼容验证**：同隔离 ReFS 卷上验证官方 Cargo、`huacnlee/cargo`（首次 `1.632s`、无修改复编 `0.344s`、可执行输出一致）与 `sccache`（局部子进程 `RUSTC_WRAPPER`，16 次编译请求正常完成），未修改任何外部工具全局配置或环境变量。
+  4. **稀疏 VHDX 在线自动回收**：详见 [online-reclaim.md](../experiments/online-reclaim.md)——三轮 512 MiB 写入删除后，默认稀疏卷在读写挂载状态下每轮 25 秒内自动归还 ~479–480 MiB 宿主空间（最终宿主分配 `171.0 MiB` vs 普通动态 VHDX `2116.0 MiB`），且 64 MiB 共享 COW 数据块 100% 完好。

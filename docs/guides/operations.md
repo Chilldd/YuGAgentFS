@@ -60,12 +60,13 @@ yugfs volume automount enable <volume-id>
 
 ---
 
-## 4. 双侧容量预警与动态 VHDX 膨胀监控
+## 4. 双侧容量预警、稀疏 VHDX 在线自动回收与离线压缩
 
 ### 4.1 为什么必须同时监控 ReFS 卷内与宿主 NTFS 双侧空间？
-- 删除工作空间或旧基线后，失去最后引用的数据块会在 **ReFS 卷内部立即释放并可复用**。
-- 但动态 VHDX 文件（`storage.vhdx`）在宿主 NTFS 分区上的实际分配空间**不会自动收缩**。
-- 即使 ReFS 卷内仍显示有上百 GiB 剩余空间，一旦底层宿主 NTFS 分区剩余空间耗尽，动态 VHDX 扩容仍会写入失败甚至导致卷脱机。
+- 删除工作空间、Snapshot 或旧基线后，失去最后引用的数据块会在 **ReFS 卷内部立即释放并可复用**。
+- **新建稀疏动态 VHDX（`volume create` 默认 `--sparse`）**：`yugfs` 为镜像设置 NTFS 稀疏位并通过原生参数 `OPEN_VIRTUAL_DISK_FLAG_SUPPORT_SPARSE_FILES_ANY_FS`（`0x400`）打开/挂载；在保持卷读写挂载且**不引入常驻服务**的前提下，ReFS/NTFS 会在删除后由操作系统原生自动将已释放簇归还给宿主磁盘（不会影响仍被其他工作空间引用的共享 COW 数据块）。
+- **既有普通动态 VHDX（或显式 `--no-sparse` 创建）**：为避免风险，**`yugfs` 绝不擅自转换已有普通 VHDX**；这类镜像在宿主 NTFS 分区上的实际分配空间不会自动收缩，需要借助 `volume compact-preflight` 与离线 `Optimize-VHD` 回收。
+- 无论稀疏还是普通动态 VHDX，均须同时监控**三个独立指标**：`volumeUsedBytes`（卷内使用量）、`imageLength`（镜像逻辑大小）与 `hostAllocatedBytes`（宿主实际分配空间）；若底层宿主 NTFS 剩余空间耗尽，写入仍会失败。
 
 ### 4.2 内置双侧容量阈值与预检行为
 `yugfs` 已将双侧容量评估接入 `doctor`、`volume create`、`workspace create`、`baseline create` 与 `baseline apply`：
@@ -74,7 +75,7 @@ yugfs volume automount enable <volume-id>
 |---|---|---|---|
 | **ReFS / 目标卷内剩余空间** | 操作后剩余 `< 5 GiB` | 剩余 `< 512 MiB` 或 `< 需求 + 512 MiB` | `VOLUME_SPACE_LOW` / `VOLUME_SPACE_INSUFFICIENT` |
 | **宿主 NTFS 剩余空间（受管 VHDX）** | 操作后剩余 `< 10 GiB` | 剩余 `< 1 GiB` 或 `< 需求 + 1 GiB` | `HOST_SPACE_LOW` / `HOST_SPACE_INSUFFICIENT` |
-| **动态 VHDX 分配膨胀** | 宿主分配 `≥ 4 GiB`、大于卷内实际占用 `2x` 且估算可回收 `≥ 2 GiB` | 仅告警不硬阻断 | `VHDX_BLOAT` |
+| **动态 VHDX 分配膨胀** | 宿主实际分配 `≥ 4 GiB`、大于卷内实际占用 `2x` 且估算可回收 `≥ 2 GiB`（稀疏卷按 `CompressedFileSize` 真实宿主分配量判定） | 仅告警不硬阻断 | `VHDX_BLOAT` |
 
 触发硬阻断时，命令会拒绝写入并返回 `error.code: "DISK_FULL"`，同时在 JSON `data` 中附带完整 `CapacityReport` 供运维或编排脚本判断具体瓶颈在卷内还是宿主盘。
 
@@ -87,10 +88,9 @@ yugfs volume info <volume-id> --json
 yugfs volume compact-preflight <volume-id> --json
 ```
 重点关注：
-- `managedVolumes[].capacity` 中的 `risk`、`volumeFreeBytes`、`hostFreeBytes`、`bloatRatio`、`reclaimableEstimateBytes`、`imageSparse`、`isPhysicalDevDrive` 与 `suggestions`；
+- `managedVolumes[].capacity` 中的 `risk`、`volumeUsedBytes`、`volumeFreeBytes`、`imageLength`、`hostAllocatedBytes`、`hostFreeBytes`、`bloatRatio`、`reclaimableEstimateBytes`、`imageSparse`、`isPhysicalDevDrive` 与 `suggestions`；
 - `volume compact-preflight` 输出的 `canCompact`、`activeLeases`、`activeLocks` 与 `blockers`（该命令纯只读，绝不会卸载或压缩 VHDX）。
-
-当 `canCompact == true` 且确认需要回收宿主盘 VHDX 膨胀空间时，严格按以下顺序手工操作：
+- 对于稀疏 VHDX（`imageSparse: true`），日常删除后通常无需离线压缩（删除后系统会在数十秒内原生回收）；仅当传统非稀疏 VHDX（`imageSparse: false`）膨胀明显或稀疏卷长期运行后仍出现高膨胀告警且确认需要彻底紧缩时，再严格按以下顺序手工离线压缩：
 1. **先清理卷内冗余数据**：移除不再使用的工作空间（`yugfs workspace remove`）、过期快照（`yugfs snapshot prune --keep N`）与过期旧基线（`yugfs baseline prune --keep N`）。
 2. **确认零占用**：重新执行 `yugfs volume compact-preflight <volume-id> --json` 确认 `activeLeases == 0` 且 `activeLocks == 0`，并关闭所有访问该卷的 IDE、终端、构建进程与 Agent。
 3. **安全卸载镜像**（管理员 PowerShell）：确认安全分离 VHDX（`Dismount-VHD -Path <storage.vhdx>`），切勿在仍有写入或挂载异常时强行断开。
@@ -225,9 +225,9 @@ yugfs workspace info <目标> --json
 
 ---
 
-## 8. 工作空间、Snapshot 与基线中断恢复流程
+## 8. 工作空间、External Apply、Snapshot 与基线中断恢复流程
 
-当 `workspace create`、`snapshot create`、`baseline create` 或大目录传输因 `Ctrl+C`、`Ctrl+Break` 或进程崩溃中断时：
+当 `workspace create`、`workspace apply`、`snapshot create`、`baseline create` 或大目录传输因 `Ctrl+C`、`Ctrl+Break` 或进程崩溃中断时：
 
 1. **先只读预览残留范围**（绝不盲目手工 `rm -rf`）：
    ```powershell
@@ -235,7 +235,7 @@ yugfs workspace info <目标> --json
    yugfs snapshot recover --dry-run --json
    yugfs baseline recover --dry-run --json
    ```
-2. **核对输出**：确认待清理项仅包含未完成（`Creating` / `Incomplete` / `Failed`）的残缺对象与孤立暂存目录。
+2. **核对输出**：确认待清理项仅包含未完成（`Creating` / `Incomplete` / `Failed`）的残缺对象、孤立暂存目录与未完成的 External Apply `apply-intents` 记录。
 3. **执行安全清理**：
    ```powershell
    yugfs workspace recover --json
@@ -245,6 +245,7 @@ yugfs workspace info <目标> --json
 
 ### 恢复安全保护机制
 - **默认保护用户成果**：已处于 `Ready` 状态、持活跃锁或活跃租约中、含未提交修改/未知忽略文件/未保存 detached 提交的工作空间不会被自动删除。
+- **External Apply 精准回滚**：`workspace recover` 读取 `<root>/.yug/apply-intents/*.json`，核验目标目录 `Id` 后仅清理对应 `.yugfs-b-<op_id>-*` 暂存文件，并仅删除对象 `Id` 仍匹配且未命中目标 Git HEAD/Index/暂存保护集合的本次新建文件与空目录；已被用户替换的文件或原本存在的目录绝不删除。
 - **损坏记录保护**：若检测到登记记录文件损坏，引擎会自动暂停孤立临时目录清理并明确报错，防止误删归属不明的数据。
 - **创建失败现场核对**：若 `workspace create` 失败，请检查返回 JSON 中 `data.workspace` 下的 `directoryCreated`、`workspaceCreated`、`sourceReady`、`cacheComplete` 以及 `transfers[].plan.published` 和 `data.failure`，确认 Git 登记与清理状态后再重试。
 

@@ -6,7 +6,7 @@ description: >-
   当用户明确要求使用 yugfs、在 ReFS 卷上并发运行多个 Agent 工作空间、派生或快照工作空间、
   排查 yugfs 创建/移除/恢复失败，或检查/管理受管 ReFS 卷时触发；普通单目录 Git 分支操作无需触发。
 metadata:
-  version: 0.4.0
+  version: 0.4.1
   type: skill
 ---
 
@@ -54,7 +54,7 @@ yugfs doctor --json
 
 | 意图 | 命令 | 说明 |
 |---|---|---|
-| **指定 Git 版本（默认）** | `yugfs workspace create --name agent-a [--ref HEAD\|develop]` | 所有跟踪源码均交由原生 Git 检出保证 CRLF/attributes/filter/LFS/submodule/大小写正确；默认不继承 ignored 文件（未发生块克隆时如实报告 `actualMode: "standard"` 与 `cloneVerified: null`） |
+| **指定 Git 版本（默认）** | `yugfs workspace create --name agent-a [--ref HEAD\|develop]` | 所有跟踪源码均交由原生 Git 检出保证 CRLF/attributes/filter/LFS/submodule/大小写正确；默认不继承 ignored 文件（未发生实际块克隆时如实报告 `requestedMode: "lightweight"`、`actualMode: "standard"`、`cloneSupported`、`cloneVerified: false`、`clonedBytes: 0`） |
 | **派生当前工作空间状态** | `yugfs workspace create --name agent-b --current [--inherit-ignored safe]` | 在协作式来源 Lease 与递归元数据指纹复核下捕获当前源码、未提交修改及允许继承的未跟踪/ignored 文件（全树递归过滤 `.git`/`.env*`/密钥及临时锁文件，拒绝冲突 Index 与中途变更） |
 | **从不可变 Snapshot 派生** | `yugfs workspace create --name agent-c --snapshot v1` | 适用于需要稳定状态、多次重复派生或来源无法停写的场景（发布前对暂存树二次校验 SHA-256；按需使用，非前置条件） |
 | **显式兼容模式（Standard）** | `yugfs workspace create --name agent-d --mode standard` | 仅在不支持 COW、跨卷或显式要求普通 Git Worktree 时使用 |
@@ -66,12 +66,12 @@ yugfs workspace create --name agent-a --ref HEAD --new-branch feat/a --dry-run -
 yugfs workspace create --name agent-a --ref HEAD --new-branch feat/a --json
 ```
 
-- 为外部工具（如 T3 Code）已建好的同卷 Git Worktree 安全继承非跟踪状态（默认 `SkipExisting`，检查目标 HEAD/Index/磁盘文件与祖先路径，绝不覆盖已有用户文件与跟踪源码）：
+- 为外部工具（如 T3 Code）已建好的同卷 Git Worktree 安全继承非跟踪状态（默认 `SkipExisting`，检查目标 HEAD/Index/暂存改动与重解析点身份；目标目录已存在时安全进入并仅继承其中尚不存在的文件，绝不覆盖已有用户文件与跟踪源码，中断残留可通过 `yugfs workspace recover` 精准回滚）：
   ```powershell
   yugfs workspace apply --worktree <路径> --source <来源> --dry-run --json
   yugfs workspace apply --worktree <路径> --snapshot <快照ID或名称> --dry-run --json
   ```
-- **创建成功后**：核对 `data.workspaceId`、`data.path`、`data.actualMode` 与 `data.stats`，**后续所有编辑、构建与测试必须显式在 `data.path` 下执行**。
+- **创建成功后**：核对 `data.workspaceId`、`data.path`、`data.requestedMode`、`data.actualMode`、`data.cloneVerified`、`data.clonedBytes` 与 `data.stats`，**后续所有编辑、构建与测试必须显式在 `data.path` 下执行**。
 
 ### 第三步：Snapshot（可选，按需使用）
 

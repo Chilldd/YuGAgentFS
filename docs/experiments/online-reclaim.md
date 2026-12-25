@@ -35,3 +35,22 @@
 [汇总 CSV](../../benchmarks/results/trim-summary.csv) 可用 python -B benchmarks/scripts/trim_summary.py 重算。netFreedMiB 从 written 至 settled，第三轮自然组含额外维护。比较纯自然回收请看 passive10MiB 与 passive20MiB。原始日志自然组早期脚本的前两轮 trim 标签仅为采样，无对应维护命令。初次普通组 325427f3 的 CLI 重挂失败，另用系统重挂可读取，未计为完整通过。5c6e151d 因进度混入 JSON 中断。部分早期 PowerShell 输出编码异常，数字来自独立采样。
 
 重新实验需管理员权限，分别用 python -B benchmarks/scripts/trim_lab.py 加 normal、sparse 或 passive。实验脚本保留已卸载镜像供核查。本轮已逐一对照日志、完整路径和卸载状态，清理全部七份临时镜像及其独立登记目录。工作卷脚本默认仅采样，显式 -Run 才执行在线维护。
+
+## 正式 Volume Manager 集成验证（2026-12-25）
+
+稀疏 VHDX 方案现已正式集成至 Volume Manager（`crates/core/src/volume/{native,mod,ops,journal,capacity,recovery}.rs`），新建受管卷默认启用稀疏属性（`yugfs volume create <宿主> --size <N>GiB [--sparse|--no-sparse]`）：
+
+- 创建阶段先以 `CreateVirtualDisk` 生成空白动态 VHDX，校验文件对象 `Id` 后调用原生 `FSCTL_SET_SPARSE`，再以 `OPEN_VIRTUAL_DISK_FLAG_SUPPORT_SPARSE_FILES_ANY_FS`（`0x400`）重新打开并完成初始化、分区、ReFS 格式化与目录挂载；
+- 打开、重挂（`volume mount`）、开机自动挂载任务、`volume info/list`、`volume recover` 与 `doctor` 自动按镜像稀疏属性选择打开标志，已有普通动态 VHDX 保持 `OPEN_VIRTUAL_DISK_FLAG_NONE` 原样兼容，绝不擅自转换；
+- `image_info` 对稀疏文件通过 `FileCompressionInfo`（回退 `GetCompressedFileSizeW`）读取宿主真实物理分配空间（`hostAllocatedBytes`），并与镜像逻辑大小（`imageLength`）及卷内占用（`volumeUsedBytes`）分离统计。
+
+### 正式 Release CLI 三轮在线自动回收对照实验
+
+使用正式 Release `yugfs.exe` 在 D 盘独立隔离路径与独立 `YUGFS_HOME` 下分别创建 52 GiB 默认稀疏卷（`--sparse`）与普通动态卷（`--no-sparse`），各保留 64 MiB COW 种子及两份块克隆副本（修改副本 1 前 4 字节验证写隔离），随后连续三轮写入 512 MiB 不可压缩随机文件、删除并等待 25 秒观察系统原生自然回收（全程读写挂载不卸载、无常驻服务、无主动 ReTrim），最后卸载并通过正式 `yugfs volume mount` 重新挂载核对全部 SHA-256 与 `volume recover --dry-run`。原始数据见 [report-verify-b5dbf472.json](../../benchmarks/results/stabilization-perf/report-verify-b5dbf472.json)。
+
+| 镜像类型（正式 CLI） | 初始宿主分配 (MiB) | 建 64 MiB COW 种子后 (MiB) | R1 写入 → 删后 25s (MiB) | R2 写入 → 删后 25s (MiB) | R3 写入 → 删后 25s (MiB) | 末轮逻辑大小 `imageLength` (MiB) | 卸载后 `yugfs volume mount` & 共享块校验 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| **默认稀疏 VHDX（`--sparse`）** | **7.8** | 71.9 | 584.8 → **105.6**（回收 479.1） | 617.9 → **138.6**（回收 479.3） | 650.8 → **171.0**（回收 479.8） | 2116.0 | 通过（重挂 0.363s，共享块 SHA-256 100% 一致） |
+| **普通动态 VHDX（`--no-sparse`）** | 356.0 | 484.0 | 996.0 → 1028.0（回收 0） | 1572.0 → 1572.0（回收 0） | 2116.0 → **2116.0**（回收 0） | 2116.0 | 通过（重挂 0.078s，共享块 SHA-256 100% 一致） |
+
+- **结论与边界**：三轮写入 1536 MiB 临时数据后，默认稀疏 VHDX 最终宿主实际分配仅 **171.0 MiB**（对比普通动态 VHDX 的 **2116.0 MiB** 降低 **91.9%**），每轮释放率约 **93.6%**，且 64 MiB 共享 COW 数据块完好无损；受 32 MiB VHDX 分配块粒度与 ReFS 元数据增量影响，每轮残留约 ~32 MiB 属正常边界。真实系统重启、多日连续并发构建及低磁盘空间极端场景仍须在长期运维中继续观察。

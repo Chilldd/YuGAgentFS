@@ -35,7 +35,7 @@ yugfs init [--repo 路径] [--root 同卷目录] [--dry-run] [--json]
 
 ```powershell
 # 默认轻量化工作空间（基于 HEAD；所有跟踪源码均交由原生 Git 检出，默认不继承 ignored 文件）
-# 注：未发生实际块克隆时，JSON 报告如实输出 actualMode: "standard" 与 cloneVerified: null
+# 注：未发生实际块克隆（clonedBytes == 0）时，JSON 报告统一输出 requestedMode: "lightweight"、actualMode: "standard"、cloneSupported、cloneVerified: false、clonedBytes: 0、copiedBytes
 yugfs workspace create [--repo 路径] [--name 名称] [--path 同卷路径] [--dry-run] [--json]
 
 # 指定 Git 版本（--ref 与 --from 等价）
@@ -58,11 +58,16 @@ yugfs workspace create --name plain-wt --mode standard [--from 版本] [--new-br
 > - 旧版显式参数组合（`--mode cached-copy|auto`、`--task`、`--baseline`、`--source --source-stable`、`--trust-config`）继续保持向后兼容。
 
 ### `yugfs workspace apply`（外部同卷 Worktree 状态继承）
-面向外部工具（如 T3 Code）已创建的同卷 Git Worktree，默认采用 `SkipExisting` 冲突策略并结合目标 HEAD、Index、已有磁盘文件/目录及祖先路径检查，绝不覆盖、删除或修改已有用户文件与跟踪源码，且统一递归过滤敏感文件与临时锁文件：
+面向外部工具（如 T3 Code）已创建的同卷 Git Worktree，默认采用 `SkipExisting` 冲突策略并结合目标 HEAD、Index（冲突 Index 报 `CONFLICTED_INDEX`）、暂存区改动、已有磁盘文件/目录及重解析点身份检查：
+- 当目标目录已存在且未命中重解析点重定向时，安全进入该目录并仅继承其中尚不存在的文件，绝不覆盖、删除或修改已有用户文件、目录与跟踪源码；
+- 执行前写入持久化 `apply-intents` 记录并在失败、取消或进程中断后仅回滚可由对象 ID 确认为本次操作创建的 staging、文件与空目录（中断残留由 `yugfs workspace recover` 自动收敛）；
+- 统一递归过滤敏感文件与临时锁文件：
 ```powershell
 yugfs workspace apply --worktree <工作树路径> (--source <来源目录> | --snapshot <快照ID或名称>) `
   [--inherit-ignored none|safe|paths] [--inherit <相对路径>]... [--allow-copy] [--dry-run] [--json]
 ```
+
+> 统一模式与块克隆状态契约：`workspace create` / `derive` / `apply` / `list` / `info` / `stats` 统一区分 `requestedMode`（用户请求模式）、`actualMode`（实际执行模式）、`cloneSupported`（当前卷是否支持块克隆）、`cloneVerified`（本次是否真实发生块克隆）、`clonedBytes` 与 `copiedBytes`。当 `clonedBytes == 0` 时，绝不报告虚假的 `lightweight` 收益。
 
 ### `yugfs workspace stats` / `list` / `info` / `remove` / `recover` / `prune-git` / `lease`
 ```powershell
@@ -119,12 +124,13 @@ yugfs stats --deep [--repo 路径] [--all] [--json]
 ```powershell
 yugfs volume list [--json]
 yugfs volume info <volume-id> [--json]
-yugfs volume compact-preflight <volume-id> [--home <登记目录>] [--json]     # 纯只读预检，绝不卸载/压缩
-yugfs volume create <宿主目录> --size <N>GB|<N>GiB [--auto-mount] [--json]  # 需管理员
-yugfs volume mount <volume-id> [--home <登记目录>] [--json]                 # 需管理员
-yugfs volume recover [--dry-run] [--home <登记目录>] [<ID>] [--json]        # 完整核验需管理员
-yugfs volume automount enable|disable|status <volume-id> [--json]           # enable/disable 需管理员
+yugfs volume compact-preflight <volume-id> [--home <登记目录>] [--json]                             # 纯只读预检，绝不卸载/压缩
+yugfs volume create <宿主目录> --size <N>GB|<N>GiB [--sparse | --no-sparse] [--auto-mount] [--json]  # 需管理员；默认 --sparse
+yugfs volume mount <volume-id> [--home <登记目录>] [--json]                                         # 需管理员
+yugfs volume recover [--dry-run] [--home <登记目录>] [<ID>] [--json]                                # 完整核验需管理员
+yugfs volume automount enable|disable|status <volume-id> [--json]                                   # enable/disable 需管理员
 ```
+> 稀疏 VHDX 说明：`volume create` 默认创建稀疏动态 VHDX（`--sparse`），在保持卷读写挂载的同时依赖 Windows/NTFS/ReFS 原生路径自动回收宿主盘已释放空间（无常驻服务）；需要传统非稀疏动态 VHDX 时可显式传 `--no-sparse`。已有普通动态 VHDX 保持原样兼容，不会被自动转换。`volume list/info` 与 `doctor` 分别汇报 `volumeUsedBytes`（卷内使用量）、`imageLength`（VHDX 逻辑大小）与 `hostAllocatedBytes`（宿主实际分配空间）。
 
 ---
 

@@ -9,9 +9,20 @@
 
 ## 1. 背景与现状分析
 
-### 1.1 当前的强耦合根因
+### 1.1 当前实现现状与尚未完成的能力
 
-在当前实现中，`workspace` 层所有入口均在最前端强依赖 ReFS 块克隆能力，核心耦合点集中在两处：
+截至 2026-12-25，代码库对 `Standard` 模式与 ReFS 解耦的**实际实现现状**如下：
+
+- **已部分具备的能力**：
+  - `Engine::workspace` 在 `Mode::Standard` 路径下（`crates/core/src/workspace/mod.rs`）已跳过 `volume_of` 检查，改由 `capabilities` + `inspect_layout` 解析卷身份；
+  - `workspace::lifecycle::record::resolve_scope` 在当前卷已存在管理根登记记录（`registration(&volume)?.is_some()`）时不再调用 `volume_of`；
+  - 统一模式契约已将 `cloneSupported` / `cloneVerified` / `clonedBytes` / `copiedBytes` 与 `requestedMode` / `actualMode` 纳入 `Workspace`、`DeriveReport`、`ExternalApplyReport`、`WorkspaceRecord`、`WorkspaceInfo` 与 `workspace stats`，在未发生块克隆时绝不报告 `lightweight`。
+- **尚未实现的能力（仍属后续 M5 里程碑）**：
+  1. `yugfs init` 入口仍调用 `layout()` → `volume_of()`，在普通 NTFS 卷上直接返回 `CLONE_UNSUPPORTED`；
+  2. `resolve_scope` 在尚未初始化管理根的 NTFS 卷上执行 `workspace list/info/remove/recover/lease` 或 `baseline list` 时仍调用 `volume_of()` 返回 `CLONE_UNSUPPORTED`；
+  3. `workspace create --mode auto / cached-copy` 的跨 NTFS 能力协商、`StorageCapability` 显式结构体与 NTFS 端到端全生命周期回归尚未实施。
+
+因此，当前核心耦合点仍集中在 `volume_of(p)` 的两处入口：
 
 1. **`crates/core/src/workspace/mod.rs` 中的 `volume_of(p)`**：
    ```rust

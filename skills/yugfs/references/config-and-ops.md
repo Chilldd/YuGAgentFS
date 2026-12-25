@@ -3,7 +3,7 @@
 ## 1. 受管工作卷权限与日常运维
 
 ### 权限分工
-- **需要管理员权限（须用户明确授权，不支持 `--dry-run`）**：`yugfs volume create`（至少 50 GiB、按 512 B 对齐、NTFS 宿主可用 ≥ 1 GiB，可选 `--auto-mount`）、`yugfs volume mount`、`yugfs volume automount enable|disable`。
+- **需要管理员权限（须用户明确授权，不支持 `--dry-run`）**：`yugfs volume create`（至少 50 GiB、按 512 B 对齐、NTFS 宿主可用 ≥ 1 GiB，默认 `--sparse` 支持在线自动回收，可选 `--no-sparse` 与 `--auto-mount`）、`yugfs volume mount`、`yugfs volume automount enable|disable`。
 - **普通用户可用**：受管卷挂载后，全部 `doctor`、`stats`、`volume list/info/compact-preflight`、`volume automount status`、`clone`、`init`、`workspace *`、`snapshot *`、`baseline *` 命令均可正常运行。
 
 ### 重启后恢复与开机自动挂载
@@ -11,8 +11,11 @@
 - 推荐管理员在建卷时加 `--auto-mount`，或对已有卷执行 `yugfs volume automount enable <volume-id>`，注册系统任务 `\YuG-Agents-FS\Mount-<volume-id>`（以 `SYSTEM` 权限开机静默执行 `yugfs.exe volume mount <id> --home <登记目录>`）。
 - 手动恢复：管理员终端先 `yugfs volume list --json` 核对 ID，再运行 `yugfs volume mount <volume-id>`（仅核验身份并重挂，绝不重新格式化）。
 
-### 动态 VHDX 膨胀诊断与安全 Compact 预检
-删除工作空间或 Snapshot 后，ReFS 卷内空间可立即复用，但普通动态 VHDX（`storage.vhdx`）在宿主 NTFS 上的实际分配量不会自动收缩（物理 ReFS Dev Drive 无此问题）。
+### 稀疏 VHDX 在线自动回收与离线 Compact 预检
+删除工作空间或 Snapshot 后，ReFS 卷内空间可立即复用：
+- **默认稀疏动态 VHDX（`imageSparse: true`）**：使用 Windows 原生 `FSCTL_SET_SPARSE` + `OPEN_VIRTUAL_DISK_FLAG_SUPPORT_SPARSE_FILES_ANY_FS` 挂载，在保持卷读写挂载且无常驻服务的前提下由系统自动将已释放空间归还宿主盘，不影响仍被引用的 COW 共享块。
+- **既有普通动态 VHDX（`imageSparse: false`）**：保持兼容不被自动转换，宿主 NTFS 实际分配量不会自动收缩，需要离线压缩回收（物理 ReFS Dev Drive 无此问题）。
+- `volume list/info` 与 `doctor` 分别汇报 `volumeUsedBytes`（卷内使用量）、`imageLength`（镜像逻辑大小）与 `hostAllocatedBytes`（宿主实际分配量）。
 
 1. **只读预检**（检查管理员权限、对象身份、活跃工作空间租约/锁是否为 0、挂载状态、膨胀比与宿主余量）：
    ```powershell
