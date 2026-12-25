@@ -140,6 +140,10 @@ fn relative(s: &str) -> Result<()> {
     }
     Ok(())
 }
+fn inside_directory(path: &Path, root: &Path) -> bool {
+    Path::new(&path.to_string_lossy().replace('/', "\\").to_lowercase())
+        .starts_with(root.to_string_lossy().replace('/', "\\").to_lowercase())
+}
 fn overlaps(a: &Path, b: &Path) -> bool {
     let a = a.to_string_lossy().replace('/', "\\").to_lowercase();
     let b = b.to_string_lossy().replace('/', "\\").to_lowercase();
@@ -250,7 +254,7 @@ fn registration(v: &str) -> Result<Option<Registration>> {
     }
     Ok(Some(r))
 }
-// 布局预检和发布分别持锁，避免在扫描缓存期间阻塞其他工作空间。
+// 布局预检只读，初始化时持锁并重新核对登记身份。
 // 使用跨权限安全的文件锁（LockFileEx），避免 Global\ 互斥体在非管理员与提权进程间出现权限冲突，且进程异常退出由内核自动释放。
 fn with_volume_lock<T>(volume: &str, f: impl FnOnce() -> Result<T>) -> Result<T> {
     let locks_dir = volume::registry()?.join("locks");
@@ -272,9 +276,9 @@ fn with_volume_lock<T>(volume: &str, f: impl FnOnce() -> Result<T>) -> Result<T>
 }
 fn layout(repo: &Path, custom: Option<&Path>) -> Result<Initialization> {
     let volume = volume_of(repo)?;
-    with_volume_lock(&volume, || layout_locked(repo, custom, volume.clone()))
+    inspect_layout(repo, custom, volume)
 }
-fn layout_locked(repo: &Path, custom: Option<&Path>, volume: String) -> Result<Initialization> {
+fn inspect_layout(repo: &Path, custom: Option<&Path>, volume: String) -> Result<Initialization> {
     let existing = registration(&volume)?;
     let mut base = repo;
     while let Some(up) = base.parent() {
@@ -569,7 +573,12 @@ impl Engine {
     fn workspace(&self, o: &Options, run: bool) -> Result<Workspace> {
         o.cancel.check()?;
         let repo = Repo::load(o)?;
-        let info = layout(&repo.main, None)?;
+        let info = if o.mode == Mode::Standard {
+            let volume = capabilities(Chain::open(&repo.main)?.last())?.volume;
+            inspect_layout(&repo.main, None, volume)?
+        } else {
+            layout(&repo.main, None)?
+        };
         same(&repo.path, &info.volume)?;
         let uid = operation_id();
         let short = &digest(&uid)[..12];
@@ -655,26 +664,25 @@ impl Engine {
                 None
             };
             let _validated = check_destination(&ws.path, &repo, &ws.management)?;
-            let dst = mkdir(&ws.path, true)?;
-            ws.directory_created = true;
+
             let ts = now_ms();
             let mut rec = WorkspaceRecord {
                 version: 1,
                 workspace_id: ws.workspace_id.clone(),
                 name: Some(ws.name.clone()),
                 path: ws.path.clone(),
-                id: id(dst.last())?,
+                id: Id(0, [0; 16]),
                 project: Some(ws.project.clone()),
                 repo: ws.repo.clone(),
                 main_repo: Some(repo.main.clone()),
                 commit: ws.commit.clone(),
                 branch: ws.branch.clone(),
-                branch_created: o.new_branch.is_some(),
+                branch_created: false,
                 requested_mode: Some(ws.requested_mode),
                 actual_mode: Some(ws.actual_mode),
                 baseline_id: ws.baseline_id.clone(),
                 state: Some(RecordState::Creating),
-                directory_created: true,
+                directory_created: false,
                 workspace_created: false,
                 source_ready: false,
                 cache_complete: false,
@@ -690,6 +698,11 @@ impl Engine {
                 stats_summary: None,
             };
             save_record(records.last(), &rec, false)?;
+            let dst = mkdir(&ws.path, true)?;
+            ws.directory_created = true;
+            rec.id = id(dst.last())?;
+            rec.directory_created = true;
+            save_record(records.last(), &rec, true)?;
             records_pin = Some(records);
             saved_record = Some(rec.clone());
             o.cancel.check()?;
@@ -697,6 +710,7 @@ impl Engine {
             ws.workspace_created = true;
             repo.verify_checkout(&ws.path)?;
             ws.source_ready = true;
+            rec.branch_created = o.new_branch.is_some();
             rec.workspace_created = true;
             rec.source_ready = true;
             rec.updated_at_ms = Some(now_ms());
@@ -802,4 +816,12 @@ mod tests {
             130
         );
     }
+}
+
+#[test]
+fn current_directory_may_be_a_parent_of_the_workspace() {
+    let root = Path::new("D:/workspace");
+    assert!(!inside_directory(root, &root.join("child")));
+    assert!(inside_directory(&root.join("child"), root));
+    assert!(inside_directory(root, root));
 }

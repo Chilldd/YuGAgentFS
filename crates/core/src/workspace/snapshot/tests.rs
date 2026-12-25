@@ -203,6 +203,8 @@ fn snapshot_plain_dir_lifecycle_readonly_distinction_and_source_deletion_isolati
     // 敏感文件应被过滤，不进入 Snapshot。
     fs::write(src.join(".env"), b"SECRET=1").unwrap();
     fs::write(src.join("private.key"), b"KEYDATA").unwrap();
+    fs::create_dir_all(src.join("nested/path/.aws")).unwrap();
+    fs::write(src.join("nested/path/.aws/config"), b"secret").unwrap();
 
     let engine = Engine::new();
     let snap = create_snapshot_with_layout(
@@ -221,6 +223,7 @@ fn snapshot_plain_dir_lifecycle_readonly_distinction_and_source_deletion_isolati
     .unwrap();
 
     assert!(snap.ready);
+    assert!(!snap.manifest.path.join("tree/nested/path/.aws").exists());
     assert_eq!(snap.manifest.format_version, SNAPSHOT_FORMAT_VERSION);
     assert!(!snap.manifest.is_git_repo);
     assert_eq!(snap.manifest.file_count, 2);
@@ -930,7 +933,7 @@ fn snapshot_preserves_cross_directory_internal_hardlinks_across_create_and_resto
 }
 
 #[test]
-fn snapshot_restore_rolls_back_git_worktree_on_materialize_failure() {
+fn snapshot_restore_checks_clone_support_before_registering_worktree() {
     let area = TempArea::new("restore-rollback");
     let mgmt = area.mgmt();
     let cap = capabilities(Chain::open(area.path()).unwrap().last()).unwrap();
@@ -960,8 +963,8 @@ fn snapshot_restore_rolls_back_git_worktree_on_materialize_failure() {
     .unwrap();
 
     // 在非 ReFS 卷上以 allow_copy=false 恢复含大文件的 Git Snapshot：
-    // git worktree add 会先成功，随后 materialize_to_dir 因 CLONE_UNSUPPORTED 失败，
-    // 必须自动回滚清理 Git Worktree 登记与目标目录。
+    // 必须在注册 Worktree 之前发现 CLONE_UNSUPPORTED，
+    // 不得残留 Git Worktree 登记与目标目录。
     let restored = area.path().join("should-rollback-wt");
     let err = restore_snapshot_with_layout(
         &engine,
@@ -983,4 +986,66 @@ fn snapshot_restore_rolls_back_git_worktree_on_materialize_failure() {
         !wt_list.contains("should-rollback-wt"),
         "失败回滚后主仓不得残留脏 worktree 登记：{wt_list}"
     );
+}
+
+#[test]
+fn changed_keep_ref_survives_snapshot_cleanup() {
+    use super::record::{pin_git_commit, unpin_git_commit};
+    let area = TempArea::new("ref-cas");
+    let repo = area.path().to_owned();
+    test_git(&repo, &["init", "-b", "main"]);
+    test_git(&repo, &["commit", "--allow-empty", "-m", "first"]);
+    let expected = test_git(&repo, &["rev-parse", "HEAD"]);
+    let key = operation_id();
+    let reference = pin_git_commit(&repo, &key, expected.trim()).unwrap();
+    assert!(pin_git_commit(&repo, &key, expected.trim()).is_err());
+    test_git(&repo, &["commit", "--allow-empty", "-m", "second"]);
+    test_git(&repo, &["update-ref", &reference, "HEAD"]);
+    assert!(unpin_git_commit(Some(&repo), Some(&reference), &key, Some(expected.trim())).is_err());
+    assert_eq!(
+        test_git(&repo, &["rev-parse", &reference]),
+        test_git(&repo, &["rev-parse", "HEAD"])
+    );
+}
+
+#[test]
+fn modification_after_verification_blocks_snapshot_publication() {
+    let area = TempArea::new("verify-race");
+    let mgmt = area.mgmt();
+    let src = area.path().join("repo");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("file"), b"before").unwrap();
+    let engine = Engine::new();
+    let cancel = CancelToken::default();
+    let snap = create_snapshot_with_layout(
+        &engine,
+        &SnapshotCreateOptions {
+            source: src,
+            source_stable: true,
+            allow_copy: true,
+            ..Default::default()
+        },
+        mgmt.clone(),
+        false,
+    )
+    .unwrap();
+    let locked = super::resolve::resolve_and_lock_snapshot(
+        &mgmt,
+        None,
+        &snap.manifest.snapshot_id,
+        VerifyMode::FullSha256,
+        &cancel,
+    )
+    .unwrap();
+    overwrite_same_size_preserve_timestamps_and_readonly(
+        &snap.manifest.path.join("tree/file"),
+        b"edited",
+    );
+    let dst = area.path().join("destination");
+    fs::create_dir(&dst).unwrap();
+    let id = crate::storage::platform::id(Chain::open(&dst).unwrap().last()).unwrap();
+    let err =
+        super::resolve::materialize_to_dir(&engine, &locked, &dst, &id, true, &cancel).unwrap_err();
+    assert_eq!(err.code, "SOURCE_CHANGED");
+    assert!(!dst.join("file").exists());
 }

@@ -437,6 +437,7 @@ pub struct SnapshotRecoverReport {
 /// 持有共享读锁的已校验 Snapshot 句柄，供 `workspace::derive` 安全派生使用。
 #[derive(Debug)]
 pub(in crate::workspace) struct ResolvedSnapshot {
+    pub(super) stamp: String,
     pub manifest: SnapshotManifest,
     pub integrity: SnapshotIntegrityReport,
     pub warnings: Vec<String>,

@@ -175,7 +175,10 @@ pub(super) fn git_keep_ref_name(snapshot_id: &str) -> Result<String> {
 /// 在主仓库创建受管隐藏引用，确保 `git gc` 不会回收 Snapshot 依赖的提交与对象。
 pub(super) fn pin_git_commit(main_repo: &Path, snapshot_id: &str, commit: &str) -> Result<String> {
     let refname = git_keep_ref_name(snapshot_id)?;
-    git::git(main_repo, &["update-ref", &refname, commit])?;
+    git::git(
+        main_repo,
+        &["update-ref", "--no-deref", &refname, commit, ""],
+    )?;
     Ok(refname)
 }
 
@@ -183,20 +186,33 @@ pub(super) fn pin_git_commit(main_repo: &Path, snapshot_id: &str, commit: &str) 
 pub(super) fn unpin_git_commit(
     main_repo: Option<&PathBuf>,
     keep_ref: Option<&str>,
+    snapshot_id: &str,
+    expected: Option<&str>,
 ) -> Result<bool> {
     let (Some(repo), Some(refname)) = (main_repo, keep_ref) else {
         return Ok(false);
     };
-    if !refname.starts_with("refs/yugfs/snapshots/") {
+    if refname != git_keep_ref_name(snapshot_id)? {
         return Err(unsafe_path("拒绝删除非受管 Snapshot Git 引用"));
     }
     if !repo.exists() {
         return Ok(false);
     }
-    let exists = git::git(repo, &["rev-parse", "--verify", "--quiet", refname]).is_ok();
-    if !exists {
+    let expected = expected.ok_or_else(|| unsafe_path("缺少 Snapshot 原始提交"))?;
+    let current = git::git(
+        repo,
+        &[
+            "for-each-ref",
+            "--format=%(refname) %(objectname) %(symref)",
+            refname,
+        ],
+    )?;
+    if current.is_empty() {
         return Ok(false);
     }
-    git::git(repo, &["update-ref", "-d", refname])?;
+    if current.trim_end() != format!("{refname} {expected}") {
+        return Err(unsafe_path("Snapshot 保活引用已变化，拒绝删除"));
+    }
+    git::git(repo, &["update-ref", "--no-deref", "-d", refname, expected])?;
     Ok(true)
 }

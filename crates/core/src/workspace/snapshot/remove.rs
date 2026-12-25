@@ -107,7 +107,7 @@ pub(super) fn remove_snapshot_in_root(
         });
     }
 
-    let mut warnings = info.warnings.clone();
+    let warnings = info.warnings.clone();
     rec.state = RecordState::Removing;
     rec.updated_at_ms = now_ms();
     save_snapshot_manifest(records_chain.last(), &rec, true)?;
@@ -119,14 +119,12 @@ pub(super) fn remove_snapshot_in_root(
         directory_removed = true;
     }
 
-    let git_ref_removed =
-        match unpin_git_commit(rec.main_repo.as_ref(), rec.git_keep_ref.as_deref()) {
-            Ok(removed) => removed,
-            Err(e) => {
-                warnings.push(format!("清理 Snapshot Git 保活引用失败：{}", e.message));
-                false
-            }
-        };
+    let git_ref_removed = unpin_git_commit(
+        rec.main_repo.as_ref(),
+        rec.git_keep_ref.as_deref(),
+        &rec.snapshot_id,
+        rec.source_commit.as_deref(),
+    )?;
 
     let record_removed = delete_snapshot_manifest(records_chain.last(), &rec.snapshot_id)?;
     cleanup_empty_snapshot_project_dir(root, &info.project, volume);
@@ -410,7 +408,7 @@ pub(super) fn prune_snapshots_in_root(
         let mut updating = fresh_rec;
         updating.state = RecordState::Removing;
         updating.updated_at_ms = now_ms();
-        let mut item_warnings = fresh.warnings.clone();
+        let item_warnings = fresh.warnings.clone();
         let exec = (|| -> Result<(bool, bool, bool)> {
             save_snapshot_manifest(rec_dir, &updating, true)?;
             let mut dir_removed = false;
@@ -424,16 +422,12 @@ pub(super) fn prune_snapshots_in_root(
                 )?;
                 dir_removed = true;
             }
-            let git_ref_removed = match unpin_git_commit(
+            let git_ref_removed = unpin_git_commit(
                 updating.main_repo.as_ref(),
                 updating.git_keep_ref.as_deref(),
-            ) {
-                Ok(removed) => removed,
-                Err(e) => {
-                    item_warnings.push(format!("清理 Snapshot Git 保活引用失败：{}", e.message));
-                    false
-                }
-            };
+                &updating.snapshot_id,
+                updating.source_commit.as_deref(),
+            )?;
             let rec_removed = delete_snapshot_manifest(rec_dir, &updating.snapshot_id)?;
             cleanup_empty_snapshot_project_dir(root, &fresh.project, volume);
             Ok((dir_removed, rec_removed, git_ref_removed))

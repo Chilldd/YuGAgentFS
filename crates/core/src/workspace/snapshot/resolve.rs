@@ -21,7 +21,7 @@ use crate::{
             ImmutableLock,
             integrity::{VerifyMode, clear_tree_readonly},
         },
-        initialize, is_not_found, leaf,
+        initialize, is_not_found,
         lifecycle::resolve_scope,
         mkdir, parent, same,
     },
@@ -98,9 +98,11 @@ pub(in crate::workspace) fn resolve_and_lock_snapshot(
         .at(&fresh_info.path));
     }
 
+    let stamp = crate::workspace::derive::tree_stamp(&fresh_rec.path, cancel)?;
     let integrity = ensure_snapshot_integrity(&fresh_rec, volume, verify_mode, cancel)?;
     let warnings = integrity.warnings.clone();
     Ok(ResolvedSnapshot {
+        stamp,
         manifest: fresh_rec,
         integrity,
         warnings,
@@ -108,12 +110,25 @@ pub(in crate::workspace) fn resolve_and_lock_snapshot(
     })
 }
 
+impl ResolvedSnapshot {
+    pub(in crate::workspace) fn check_unchanged(&self, cancel: &CancelToken) -> Result<()> {
+        if self.stamp != crate::workspace::derive::tree_stamp(&self.manifest.path, cancel)? {
+            return Err(Error::new(
+                "SOURCE_CHANGED",
+                "verify",
+                "Snapshot 在完整性校验或派生期间发生变化",
+            )
+            .at(&self.manifest.path));
+        }
+        Ok(())
+    }
+}
 /// 将已持共享读锁且校验通过的 Snapshot 内容物化到目标目录 `dst`（不覆盖已有 `.git`）。
 ///
 /// 采用整树同卷暂存克隆 + 句柄原子移入（`publish`）：
 /// - 整棵 `tree/` 作为单个闭合树克隆，完整保留跨顶层目录及顶层与子目录间的闭合硬链接与内部 Junction；
 /// - 严禁在 `allow_copy == false` 时对非 ReFS 大文件静默物理复制；
-/// - 移动完成后清除快照保护性只读位，并精确恢复 Snapshot 中记录的原始只读文件属性。
+/// - 发布前在暂存区清除快照保护性只读位，并精确恢复 Snapshot 中记录的原始只读文件属性。
 pub(in crate::workspace) fn materialize_to_dir(
     engine: &Engine,
     resolved: &ResolvedSnapshot,
@@ -137,7 +152,8 @@ pub(in crate::workspace) fn materialize_to_dir(
 
     let src_entries = names(tree_chain.last(), cancel)?;
     let has_non_git = src_entries.iter().any(|e| !e.eq_ignore_ascii_case(".git"));
-    if !has_non_git {
+    if !has_non_git && resolved.manifest.file_count == 0 && resolved.manifest.dir_count == 0 {
+        resolved.check_unchanged(cancel)?;
         return Ok(MaterializeReport {
             counts: Counts::default(),
             transfer_ms: started.elapsed().as_millis() as u64,
@@ -177,6 +193,40 @@ pub(in crate::workspace) fn materialize_to_dir(
 
     // 将暂存树顶层非 `.git` 条目同卷原子移入 `dst`（O(1) 元数据重命名，不破坏跨目录硬链接）。
     let move_res = (|| -> Result<()> {
+        resolved.check_unchanged(cancel)?;
+        let staged = crate::storage::platform::hash_tree_at_prefix(
+            stage_chain.last(),
+            &stage_id,
+            Some(&crate::storage::platform::final_path(dst_chain.last())?),
+            allow_junctions,
+            true,
+            cancel,
+            SNAPSHOT_TREE_SUBDIR,
+        )?;
+        if staged.digest != resolved.manifest.integrity.tree_digest
+            || staged.file_count != resolved.manifest.file_count
+        {
+            return Err(Error::new(
+                "SOURCE_CHANGED",
+                "verify",
+                "暂存树内容与 Snapshot 清单不一致，拒绝发布",
+            ));
+        }
+        // 1. 清除从只读 Snapshot 克隆/复制带来的保护性只读位。
+        clear_tree_readonly(stage_chain.last(), &stage_id, cancel)?;
+
+        // 2. 精确恢复原始只读文件的只读属性（区分原始只读与 Snapshot 保护只读）。
+        let orig_ro: BTreeSet<String> = resolved
+            .manifest
+            .file_semantics
+            .original_readonly_paths
+            .iter()
+            .cloned()
+            .collect();
+        if !orig_ro.is_empty() {
+            restore_readonly_flags(stage_chain.last(), &stage_id, &orig_ro, cancel)?;
+        }
+
         let mut staged_entries = names(stage_chain.last(), cancel)?;
         staged_entries.sort();
         for entry in staged_entries {
@@ -206,21 +256,6 @@ pub(in crate::workspace) fn materialize_to_dir(
         return Err(e);
     }
     cleanup_res?;
-
-    // 1. 清除从只读 Snapshot 克隆/复制带来的保护性只读位。
-    clear_tree_readonly(dst_chain.last(), dst_id, cancel)?;
-
-    // 2. 精确恢复原始只读文件的只读属性（区分原始只读与 Snapshot 保护只读）。
-    let orig_ro: BTreeSet<String> = resolved
-        .manifest
-        .file_semantics
-        .original_readonly_paths
-        .iter()
-        .cloned()
-        .collect();
-    if !orig_ro.is_empty() {
-        restore_readonly_flags(dst_chain.last(), dst_id, &orig_ro, cancel)?;
-    }
 
     Ok(MaterializeReport {
         counts: report.actual,
@@ -288,6 +323,14 @@ pub(super) fn restore_snapshot_with_layout(
         .at(&target_path));
     }
 
+    if !opts.allow_copy && !capabilities(Chain::open(&resolved.manifest.path)?.last())?.can_clone()
+    {
+        return Err(Error::new(
+            "CLONE_UNSUPPORTED",
+            "plan",
+            "恢复需要支持块克隆的卷或显式允许复制",
+        ));
+    }
     if opts.dry_run {
         return Ok(SnapshotRestoreResult {
             snapshot_id: resolved.manifest.snapshot_id.clone(),
@@ -316,7 +359,7 @@ pub(super) fn restore_snapshot_with_layout(
     }
 
     // 若来源为 Git 仓且主仓与保活提交存在，通过 `git worktree add --no-checkout --detach`
-    // 创建合法的独立 Git Worktree，再物化快照文件与原始只读属性；若物化失败则尽力回滚清理。
+    // 创建合法的独立 Git Worktree，再物化快照文件与原始只读属性；物化失败时保留现场，避免误删并发新增数据。
     let mut created_git_worktree_main: Option<&Path> = None;
     let dst_chain = if resolved.manifest.is_git_repo {
         if let (Some(main_repo), Some(commit)) = (
@@ -362,38 +405,17 @@ pub(super) fn restore_snapshot_with_layout(
     ) {
         Ok(m) => m,
         Err(mut e) => {
-            let mut rollback_warnings = vec![];
-            if let Some(main_repo) = created_git_worktree_main
-                && let Some(target_str) = target_path.to_str()
-                && let Err(wt_err) =
-                    git::git(main_repo, &["worktree", "remove", "--force", target_str])
-            {
-                rollback_warnings.push(format!("回滚 Git Worktree 登记失败：{}", wt_err.message));
-            }
-            if target_path.exists()
-                && let Ok(p) = parent(&target_path)
-                && let Ok(p_chain) = same(p, &mgmt.volume)
-                && let Ok(leaf_name) = leaf(&target_path)
-                && let Err(rm_err) = remove_tree_verified(
-                    p_chain.last(),
-                    leaf_name,
-                    &dst_id,
-                    &CancelToken::default(),
-                )
-            {
-                rollback_warnings.push(format!("清理半成品恢复目录失败：{}", rm_err.message));
-            }
-            if !rollback_warnings.is_empty() {
-                e.message
-                    .push_str(&format!("（{}）", rollback_warnings.join("；")));
-            }
+            e.message.push_str(&format!(
+                "，已保留恢复现场 {}，请检查后再清理",
+                target_path.display()
+            ));
             return Err(e);
         }
     };
     if created_git_worktree_main.is_some() {
         // 刷新 Git Index stat 缓存，使未改动的跟踪文件在 `git status` 中正确显示为 clean
         // （若快照包含未提交修改，`update-index --refresh` 返回非零退出码属于正常状态）。
-        let _ = git::refresh_index(&target_path);
+        git::refresh_index(&target_path)?;
     }
     warnings.extend(mat.warnings);
 

@@ -426,7 +426,7 @@ pub(super) fn remove_in_root_inner(
         if std::env::current_dir()
             .ok()
             .and_then(|cwd| local(&cwd).ok())
-            .is_some_and(|cwd| overlaps(&cwd, &info.path))
+            .is_some_and(|cwd| crate::workspace::inside_directory(&cwd, &info.path))
         {
             return Err(Error::new(
                 "FILE_IN_USE",

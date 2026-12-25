@@ -139,6 +139,23 @@ pub struct DeriveReport {
     pub warnings: Vec<String>,
 }
 
+impl DeriveReport {
+    /// 通过实际完成的块克隆确认能力，计划字节和纯 Git 检出不构成验证。
+    pub fn clone_verified(&self) -> Option<bool> {
+        (!self.dry_run && self.stats.counts.cloned_bytes > 0).then_some(true)
+    }
+    pub fn actual_mode(&self) -> &'static str {
+        if self.dry_run {
+            "planned"
+        } else if self.stats.counts.cloned_bytes > 0 {
+            "lightweight"
+        } else if self.stats.actual_strategy == "git-worktree" {
+            "standard"
+        } else {
+            "no-block-clone"
+        }
+    }
+}
 /// 向外部工具（如 T3 Code）已创建的同卷 Git Worktree 安全应用状态。
 #[derive(Clone, Debug)]
 pub struct ExternalApplyOptions {
@@ -186,102 +203,15 @@ pub struct ExternalApplyReport {
     pub warnings: Vec<String>,
 }
 
-/// 内置敏感文件/目录判定：严禁静默带入工作空间或快照。
-pub(crate) fn is_sensitive_path(p: &Path) -> bool {
-    for part in p.iter() {
-        let n = part.to_string_lossy().to_ascii_lowercase();
-        if n == ".git"
-            || n.starts_with(".env")
-            || matches!(
-                n.as_str(),
-                ".npmrc"
-                    | ".netrc"
-                    | ".git-credentials"
-                    | "credentials"
-                    | "credentials.toml"
-                    | "id_rsa"
-                    | "id_dsa"
-                    | "id_ecdsa"
-                    | "id_ed25519"
-                    | ".ssh"
-                    | ".aws"
-            )
-            || [".pem", ".key", ".pfx", ".p12", ".p8", ".jks", ".keystore"]
-                .iter()
-                .any(|ext| n.ends_with(ext))
-        {
-            return true;
-        }
-    }
-    false
-}
-
-/// 检查相对路径是否与 Git 跟踪文件、或其祖先/子孙路径冲突。
-fn conflicts_with_tracked(rel: &str, tracked_lower: &HashSet<String>) -> bool {
-    let norm = normalize_rel_path(rel).to_ascii_lowercase();
-    if norm.is_empty() {
-        return true;
-    }
-    if tracked_lower.contains(&norm) {
-        return true;
-    }
-    // 检查 rel 是否是某个跟踪文件的祖先目录
-    let prefix = format!("{norm}/");
-    if tracked_lower.iter().any(|t| t.starts_with(&prefix)) {
-        return true;
-    }
-    // 检查 rel 的某个祖先是否是跟踪文件
-    for (idx, _) in norm.match_indices('/') {
-        if tracked_lower.contains(&norm[..idx]) {
-            return true;
-        }
-    }
-    false
-}
-
-/// 计算单文件或目录浅层稳定性指纹，用于采集前后复核来源未发生并发变更。
-fn fingerprint_rel_paths(
-    root: &Path,
-    rel_paths: &[String],
-    cancel: &CancelToken,
-) -> Result<String> {
-    let mut hasher = Sha256::new();
-    let mut sorted: Vec<&str> = rel_paths.iter().map(String::as_str).collect();
-    sorted.sort();
-    for rel in sorted {
-        cancel.check()?;
-        let norm = normalize_rel_path(rel);
-        if norm.is_empty() {
-            continue;
-        }
-        let full = root.join(&norm);
-        let chain = match Chain::open(&full) {
-            Ok(c) => c,
-            Err(e) if is_not_found(&e) => {
-                hasher.update(format!("{norm}:missing\n").as_bytes());
-                continue;
-            }
-            Err(e) => return Err(e),
-        };
-        let obj_id = id(chain.last())?;
-        let meta = chain.last().metadata()?;
-        let is_dir = meta.is_dir();
-        let len = meta.len();
-        hasher.update(format!("{norm}:{obj_id:?}:{is_dir}:{len}\n").as_bytes());
-        if is_dir {
-            // 仅采集直接子项列表与顶层文件长度/身份以快速检测目录级变更
-            let mut children = names(chain.last(), cancel)?;
-            children.sort();
-            hasher.update(format!("children={}\n", children.len()).as_bytes());
-            for child_name in children.iter().take(256) {
-                hasher.update(child_name.as_bytes());
-                hasher.update(b"\0");
-            }
-        }
-    }
-    Ok(format!("{:x}", hasher.finalize()))
-}
-
+mod consistency;
+mod policy;
+mod transfer;
+use consistency::fingerprint_rel_paths;
+pub(super) use consistency::{source_lease, tree_stamp};
+use policy::conflicts_with_tracked;
+pub(super) use policy::excluded_extra;
+pub(crate) use policy::is_sensitive_path;
+use transfer::*;
 fn record_skip_reason(reasons: &mut Vec<ReasonCount>, reason: &str, rel: &str) {
     if let Some(existing) = reasons.iter_mut().find(|r| r.reason == reason) {
         existing.count += 1;
@@ -293,144 +223,6 @@ fn record_skip_reason(reasons: &mut Vec<ReasonCount>, reason: &str, rel: &str) {
         rc.sample_paths.push(rel.to_owned());
         reasons.push(rc);
     }
-}
-
-/// 在目标工作空间内安全删除单个相对路径（用于同步 `--current` 下的工作树未提交删除）。
-fn safe_remove_rel_file(dst_root: &Path, rel: &str) -> Result<()> {
-    let norm = normalize_rel_path(rel);
-    relative(&norm)?;
-    let parts: Vec<&str> = norm.split('/').collect();
-    if parts.is_empty() {
-        return Ok(());
-    }
-    let root_chain = Chain::open(dst_root)?;
-    let mut cur: Option<File> = None;
-    for (idx, part) in parts.iter().enumerate() {
-        let parent_ref = cur.as_ref().unwrap_or(root_chain.last());
-        let is_last = idx + 1 == parts.len();
-        let next = if is_last {
-            reopen_owned(parent_ref, part)
-        } else {
-            child(parent_ref, part, None, false)
-        };
-        match next {
-            Ok(f) => {
-                reject_link(&f)?;
-                if is_last {
-                    if f.metadata()?.is_file() {
-                        crate::storage::platform::remove(&f)?;
-                    }
-                    return Ok(());
-                }
-                cur = Some(f);
-            }
-            Err(e) if is_not_found(&e) => return Ok(()),
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(())
-}
-
-fn clone_mode_for_derive(allow_copy: bool) -> CloneMode {
-    if allow_copy {
-        CloneMode::Auto
-    } else {
-        CloneMode::Clone
-    }
-}
-
-/// 执行批量相对路径从 `src_root` 到 `dst_root` 的安全派生（进程内单次 probe + 线程池批量 COW/小文件复制）。
-#[allow(clippy::too_many_arguments)]
-fn transfer_rel_entries(
-    engine: &Engine,
-    src_root: &Path,
-    dst_root: &Path,
-    rel_paths: &[String],
-    hardlink_policy: HardlinkPolicy,
-    allow_copy: bool,
-    dry_run: bool,
-    cancel: &CancelToken,
-    counts: &mut Counts,
-    skip_reasons: &mut Vec<ReasonCount>,
-    warnings: &mut Vec<String>,
-) -> Result<Vec<String>> {
-    if rel_paths.is_empty() {
-        return Ok(vec![]);
-    }
-    let mut batch_entries = Vec::with_capacity(rel_paths.len());
-    let mut transferred = Vec::with_capacity(rel_paths.len());
-    for rel in rel_paths {
-        cancel.check()?;
-        let norm = normalize_rel_path(rel);
-        if norm.is_empty() {
-            continue;
-        }
-        if is_sensitive_path(Path::new(&norm)) {
-            record_skip_reason(skip_reasons, "sensitive-file", &norm);
-            continue;
-        }
-        relative(&norm)?;
-        let src = src_root.join(&norm);
-        let chain = match Chain::open(&src) {
-            Ok(c) => c,
-            Err(e) if is_not_found(&e) => continue,
-            Err(e) => return Err(e),
-        };
-        let kind = if chain.last().metadata()?.is_dir() {
-            BatchEntryKind::Directory
-        } else {
-            BatchEntryKind::File
-        };
-        let rel_buf = PathBuf::from(&norm);
-        batch_entries.push(BatchEntry {
-            src_rel: rel_buf.clone(),
-            dst_rel: rel_buf,
-            kind,
-        });
-        transferred.push(norm);
-    }
-    if batch_entries.is_empty() {
-        return Ok(vec![]);
-    }
-    let opts = BatchOptions {
-        mode: clone_mode_for_derive(allow_copy),
-        hardlink_policy,
-        allow_internal_junctions: true,
-        min_clone_bytes: None,
-        collect_readonly_paths: false,
-        cancel: cancel.clone(),
-    };
-    if dry_run {
-        // 预览阶段目标目录或其项目子目录可能尚未创建，沿目标祖先链寻找首个已存在且不与源重叠的目录做同卷探测。
-        let probe_dst = dst_root
-            .ancestors()
-            .find(|anc| anc.exists() && !overlaps(anc, src_root))
-            .ok_or_else(|| unsafe_path("无法找到与来源不重叠的目标卷探测路径").at(dst_root))?;
-        let plan = engine.plan_batch(src_root, probe_dst, &batch_entries, &opts)?;
-        merge_counts(counts, &plan.planned);
-        for sk in plan.skipped {
-            record_skip_reason(skip_reasons, &sk.reason, &sk.path.to_string_lossy());
-        }
-        warnings.extend(plan.warnings);
-        return Ok(transferred);
-    }
-    // 若目标已有旧普通文件（如 --current 覆盖工作树修改），先按句柄安全移除以便重建。
-    for entry in &batch_entries {
-        if entry.kind == BatchEntryKind::File {
-            let _ = safe_remove_rel_file(dst_root, &entry.dst_rel.to_string_lossy());
-        }
-    }
-    let report = engine.execute_batch(src_root, dst_root, &batch_entries, &opts)?;
-    merge_counts(counts, &report.actual);
-    for sk in report.skipped {
-        record_skip_reason(skip_reasons, &sk.reason, &sk.path.to_string_lossy());
-    }
-    warnings.extend(report.warnings);
-    Ok(transferred)
-}
-
-fn merge_counts(acc: &mut Counts, delta: &Counts) {
-    acc.merge(delta);
 }
 
 /// 收集普通非 Git 目录的顶层允许派生条目（跳过 `.git`、敏感文件及外部链接）。
@@ -445,7 +237,7 @@ fn collect_plain_dir_entries(
     let mut allowed = vec![];
     for entry in items {
         cancel.check()?;
-        if is_sensitive_path(Path::new(&entry)) {
+        if excluded_extra(Path::new(&entry)) {
             record_skip_reason(skip_reasons, "sensitive-file", &entry);
             continue;
         }
@@ -464,6 +256,60 @@ fn collect_plain_dir_entries(
     Ok(allowed)
 }
 
+/// 预检仅访问最近的已有父目录。执行时从同一边界逐级创建，并重新验证最终父目录。
+fn destination_parent(path: &Path, volume: &str, create: bool) -> Result<Chain> {
+    let mut current = parent(path)?;
+    let mut missing = vec![];
+    let mut pin = loop {
+        match same(current, volume) {
+            Ok(pin) => break pin,
+            Err(e) if is_not_found(&e) => {
+                let entry = leaf(current)?;
+                if entry.eq_ignore_ascii_case(".git")
+                    || entry.eq_ignore_ascii_case(crate::MOUNT_NAME)
+                {
+                    return Err(unsafe_path("目标祖先使用保留名称").at(current));
+                }
+                missing.push(current);
+                current = parent(current)?;
+            }
+            Err(e) => return Err(e),
+        }
+    };
+    if !pin.last().metadata()?.is_dir() {
+        return Err(unsafe_path("目标祖先不是目录").at(current));
+    }
+    outside_worktree(&pin, path)?;
+    if create {
+        for next in missing.iter().rev() {
+            pin = mkdir(next, true)?;
+            outside_worktree(&pin, path)?;
+        }
+    }
+    if create || missing.is_empty() {
+        absent(pin.last(), leaf(path)?)?;
+    }
+    Ok(pin)
+}
+
+fn begin_workspace(
+    records: &File,
+    rec: &mut WorkspaceRecord,
+    volume: &str,
+    cancel: &CancelToken,
+) -> Result<Chain> {
+    save_record(records, rec, false)?;
+    crate::maybe_fail("derive.after_intent", Some(&rec.path))?;
+    cancel.check()?;
+    let _parent = destination_parent(&rec.path, volume, true)?;
+    let dst = mkdir(&rec.path, true)?;
+    crate::maybe_fail("derive.after_mkdir", Some(&rec.path))?;
+    rec.id = id(dst.last())?;
+    rec.directory_created = true;
+    save_record(records, rec, true)?;
+    Ok(dst)
+}
+
 fn check_plain_destination(
     path: &Path,
     source_root: &Path,
@@ -474,13 +320,10 @@ fn check_plain_destination(
     {
         return Err(unsafe_path("受管入口名称不能作为工作空间"));
     }
-    if overlaps(path, source_root) {
+    if overlaps(path, source_root) || overlaps(path, &info.root) {
         return Err(unsafe_path("目标工作空间路径与来源目录重叠"));
     }
-    let pin = same(parent(path)?, &info.volume)?;
-    absent(pin.last(), leaf(path)?)?;
-    outside_worktree(&pin, path)?;
-    Ok(pin)
+    destination_parent(path, &info.volume, false)
 }
 
 pub fn plan_derive(engine: &Engine, opts: &DeriveOptions) -> Result<DeriveReport> {
@@ -591,15 +434,24 @@ pub fn derive_workspace(engine: &Engine, opts: &DeriveOptions) -> Result<DeriveR
         {
             return Err(unsafe_path("显式路径与主仓、工作树或管理根重叠"));
         }
-        let pin = same(parent(&dst_path)?, &mgmt.volume)?;
-        absent(pin.last(), leaf(&dst_path)?)?;
-        outside_worktree(&pin, &dst_path)?;
+        destination_parent(&dst_path, &mgmt.volume, false)?;
     } else if let Ok(pin) = Chain::open(&project_dir) {
         outside_worktree(&pin, &dst_path)?;
         absent(pin.last(), &dir_name)?;
     }
 
     let scan_start = Instant::now();
+    let current = matches!(opts.source, DeriveSource::Current { .. });
+    let inherit = !matches!(opts.inherit_ignored, InheritIgnoredPolicy::None);
+    let _lease = source_lease(&repo_ref.path, opts.dry_run || !(current || inherit))?;
+    let git_state = || -> Result<_> {
+        Ok((
+            git::resolve(&repo_ref.path, "HEAD")?,
+            git::git(&repo_ref.path, &["ls-files", "--stage", "-v", "-z"])?,
+            git::preflight_detailed_status(&repo_ref.path)?,
+        ))
+    };
+    let before = (current || inherit).then(git_state).transpose()?;
     let (target_oid, derive_kind_str, overlay_files, deleted_files, pre_sig_paths) = match &opts
         .source
     {
@@ -621,14 +473,15 @@ pub fn derive_workspace(engine: &Engine, opts: &DeriveOptions) -> Result<DeriveR
                 .collect();
 
             let mut extra_inherit = vec![];
-            let raw_status = git::preflight_detailed_status(&repo_ref.path)?;
-            collect_ignored_candidates(
-                &opts.inherit_ignored,
-                &raw_status.ignored,
-                &tracked_lower,
-                &mut extra_inherit,
-                &mut skip_reasons,
-            )?;
+            if let Some((_, _, status)) = &before {
+                collect_ignored_candidates(
+                    &opts.inherit_ignored,
+                    &status.ignored,
+                    &tracked_lower,
+                    &mut extra_inherit,
+                    &mut skip_reasons,
+                )?;
+            }
             (oid, "ref", extra_inherit.clone(), vec![], extra_inherit)
         }
         DeriveSource::Current {
@@ -636,8 +489,8 @@ pub fn derive_workspace(engine: &Engine, opts: &DeriveOptions) -> Result<DeriveR
             inherit_ignored,
             allow_staged_flatten,
         } => {
-            let head_oid = git::resolve(&repo_ref.path, "HEAD")?;
-            let st = git::preflight_detailed_status(&repo_ref.path)?;
+            let head_oid = before.as_ref().unwrap().0.clone();
+            let st = before.as_ref().unwrap().2.clone();
             if st.has_conflicts() {
                 return Err(Error::new(
                     "CONFLICTED_INDEX",
@@ -691,7 +544,7 @@ pub fn derive_workspace(engine: &Engine, opts: &DeriveOptions) -> Result<DeriveR
             if *include_untracked {
                 for f in &st.untracked {
                     let norm = normalize_rel_path(f);
-                    if is_sensitive_path(Path::new(&norm)) {
+                    if excluded_extra(Path::new(&norm)) {
                         record_skip_reason(&mut skip_reasons, "sensitive-file", &norm);
                     } else {
                         overlays.insert(norm);
@@ -734,7 +587,14 @@ pub fn derive_workspace(engine: &Engine, opts: &DeriveOptions) -> Result<DeriveR
         DeriveSource::Snapshot { .. } => unreachable!(),
     };
 
-    let sig_paths = pre_sig_paths;
+    let mut sig_paths = pre_sig_paths;
+    sig_paths.extend(deleted_files.iter().cloned());
+    if current && overlay_files.iter().any(|p| excluded_extra(Path::new(p))) {
+        return Err(unsafe_path(
+            "当前修改命中继承排除规则，无法完整派生，请先提交或移出相关变更",
+        ));
+    }
+
     let pre_signature = fingerprint_rel_paths(&repo_ref.path, &sig_paths, &opts.cancel)?;
     let pre_head_oid = git::resolve(&repo_ref.path, "HEAD")?;
     timings.scan_ms = scan_start.elapsed().as_millis();
@@ -747,6 +607,7 @@ pub fn derive_workspace(engine: &Engine, opts: &DeriveOptions) -> Result<DeriveR
             &repo_ref.path,
             &dst_path,
             &overlay_files,
+            Conflict::Reject,
             opts.hardlink_policy,
             opts.allow_copy,
             true,
@@ -762,7 +623,7 @@ pub fn derive_workspace(engine: &Engine, opts: &DeriveOptions) -> Result<DeriveR
             target_path: Some(dst_path.clone()),
             workspace_id: Some(uid.clone()),
             requested_strategy: requested_strategy.clone(),
-            actual_strategy: if overlay_files.is_empty() {
+            actual_strategy: if overlay_files.is_empty() && deleted_files.is_empty() {
                 "git-worktree".into()
             } else {
                 requested_strategy
@@ -789,7 +650,7 @@ pub fn derive_workspace(engine: &Engine, opts: &DeriveOptions) -> Result<DeriveR
             directory_created: false,
             workspace_created: false,
             source_ready: false,
-            git_cow_files: 0 as u64,
+            git_cow_files: 0,
             inherited_entries: planned_entries,
             stats,
             warnings,
@@ -815,27 +676,24 @@ pub fn derive_workspace(engine: &Engine, opts: &DeriveOptions) -> Result<DeriveR
             let _ = mkdir(parent(&project_dir)?, false)?;
             let _ = mkdir(&project_dir, false)?;
         }
-        let dst_chain = mkdir(&dst_path, true)?;
-        directory_created = true;
-
         let ts = now_ms();
         let mut rec = WorkspaceRecord {
             version: 1,
             workspace_id: uid.clone(),
             name: Some(opts.name.clone().unwrap_or_else(|| dir_name.clone())),
             path: dst_path.clone(),
-            id: id(dst_chain.last())?,
+            id: Id(0, [0; 16]),
             project: Some(repo_ref.key.clone()),
             repo: repo_ref.path.clone(),
             main_repo: Some(repo_ref.main.clone()),
             commit: target_oid.clone(),
             branch: opts.branch.clone().or_else(|| opts.new_branch.clone()),
-            branch_created: opts.new_branch.is_some(),
+            branch_created: false,
             requested_mode: Some(Mode::Lightweight),
             actual_mode: Some(Mode::Lightweight),
             baseline_id: None,
             state: Some(RecordState::Creating),
-            directory_created: true,
+            directory_created: false,
             workspace_created: false,
             source_ready: false,
             cache_complete: false,
@@ -850,7 +708,8 @@ pub fn derive_workspace(engine: &Engine, opts: &DeriveOptions) -> Result<DeriveR
             source_path: Some(repo_ref.path.clone()),
             stats_summary: None,
         };
-        save_record(records.last(), &rec, false)?;
+        let _dst_chain = begin_workspace(records.last(), &mut rec, &mgmt.volume, &opts.cancel)?;
+        directory_created = true;
         records_pin = Some(records);
         saved_record = Some(rec.clone());
 
@@ -870,6 +729,7 @@ pub fn derive_workspace(engine: &Engine, opts: &DeriveOptions) -> Result<DeriveR
                     .ok_or_else(|| unsafe_path("路径编码异常"))?,
                 opts.branch.as_deref().unwrap_or(&target_oid),
             ]);
+            crate::maybe_fail("derive.before_checkout", Some(&dst_path))?;
             git::git(&repo_ref.path, &args)?;
         }
         workspace_created = true;
@@ -890,6 +750,7 @@ pub fn derive_workspace(engine: &Engine, opts: &DeriveOptions) -> Result<DeriveR
         source_ready = true;
         timings.git_ms = git_start.elapsed().as_millis();
 
+        rec.branch_created = opts.new_branch.is_some();
         rec.workspace_created = true;
         rec.source_ready = true;
         rec.updated_at_ms = Some(now_ms());
@@ -898,9 +759,24 @@ pub fn derive_workspace(engine: &Engine, opts: &DeriveOptions) -> Result<DeriveR
 
         // Step 2: 应用工作树删除（仅 --current）及覆盖/继承文件
         let storage_start = Instant::now();
+        let mut owned = BTreeMap::new();
+        if current {
+            let tracked: HashSet<_> = git::list_tree_entries(&dst_path, &target_oid)?
+                .into_iter()
+                .map(|e| e.path)
+                .collect();
+            for path in overlay_files.iter().chain(&deleted_files) {
+                relative(path)?;
+                if tracked.contains(path) {
+                    owned.insert(path.clone(), id(Chain::open(&dst_path.join(path))?.last())?);
+                }
+            }
+        }
         for del in &deleted_files {
             opts.cancel.check()?;
-            safe_remove_rel_file(&dst_path, del)?;
+            if let Some(expected) = owned.get(del) {
+                safe_remove_rel_file(&dst_path, del, expected)?;
+            }
         }
         if !overlay_files.is_empty() {
             inherited_entries = transfer_rel_entries(
@@ -908,6 +784,7 @@ pub fn derive_workspace(engine: &Engine, opts: &DeriveOptions) -> Result<DeriveR
                 &repo_ref.path,
                 &dst_path,
                 &overlay_files,
+                Conflict::ReplaceOwned(&owned),
                 opts.hardlink_policy,
                 opts.allow_copy,
                 false,
@@ -921,10 +798,14 @@ pub fn derive_workspace(engine: &Engine, opts: &DeriveOptions) -> Result<DeriveR
 
         // Step 3: 源稳定性复核（防止采集过程中来源并发写入导致混合时间点状态）
         let verify_start = Instant::now();
+        crate::maybe_fail("derive.before_verify", Some(&repo_ref.path))?;
         let post_head_oid = git::resolve(&repo_ref.path, "HEAD")?;
         let post_signature = fingerprint_rel_paths(&repo_ref.path, &sig_paths, &opts.cancel)?;
         timings.verify_ms = verify_start.elapsed().as_millis();
-        if post_head_oid != pre_head_oid || post_signature != pre_signature {
+        if post_head_oid != pre_head_oid
+            || post_signature != pre_signature
+            || before != (current || inherit).then(git_state).transpose()?
+        {
             return Err(
                 Error::new("SOURCE_CHANGED", "verify", "派生期间来源发生变化").at(&repo_ref.path),
             );
@@ -935,7 +816,7 @@ pub fn derive_workspace(engine: &Engine, opts: &DeriveOptions) -> Result<DeriveR
             target_path: Some(dst_path.clone()),
             workspace_id: Some(uid.clone()),
             requested_strategy: requested_strategy.clone(),
-            actual_strategy: if overlay_files.is_empty() {
+            actual_strategy: if overlay_files.is_empty() && deleted_files.is_empty() {
                 "git-worktree".into()
             } else {
                 requested_strategy.clone()
@@ -947,6 +828,9 @@ pub fn derive_workspace(engine: &Engine, opts: &DeriveOptions) -> Result<DeriveR
             fallback_reasons: fallback_reasons.clone(),
         };
 
+        if stats_summary.actual_strategy == "git-worktree" {
+            rec.actual_mode = Some(Mode::Standard);
+        }
         rec.state = Some(RecordState::Ready);
         rec.cache_complete = !inherited_entries.is_empty() || git_cow_files > 0;
         rec.stats_summary = Some(stats_summary);
@@ -968,7 +852,7 @@ pub fn derive_workspace(engine: &Engine, opts: &DeriveOptions) -> Result<DeriveR
             });
             rec.updated_at_ms = Some(now_ms());
             rec.last_error = Some(RecordError::from(&e));
-            let _ = save_record(records.last(), &rec, true);
+            save_record(records.last(), &rec, true)?;
         }
         e.data = Some(Box::new(serde_json::json!({
             "workspaceId": uid,
@@ -985,7 +869,7 @@ pub fn derive_workspace(engine: &Engine, opts: &DeriveOptions) -> Result<DeriveR
         target_path: Some(dst_path.clone()),
         workspace_id: Some(uid.clone()),
         requested_strategy: requested_strategy.clone(),
-        actual_strategy: if overlay_files.is_empty() {
+        actual_strategy: if overlay_files.is_empty() && deleted_files.is_empty() {
             "git-worktree".into()
         } else {
             requested_strategy
@@ -1035,7 +919,7 @@ fn collect_ignored_candidates(
                 if norm.is_empty() {
                     continue;
                 }
-                if is_sensitive_path(Path::new(&norm)) {
+                if excluded_extra(Path::new(&norm)) {
                     record_skip_reason(skip_reasons, "sensitive-file", &norm);
                     continue;
                 }
@@ -1049,9 +933,12 @@ fn collect_ignored_candidates(
         }
         InheritIgnoredPolicy::Paths(paths) => {
             for raw in paths {
+                if Path::new(raw).has_root() || raw.starts_with(['/', '\\']) {
+                    return Err(unsafe_path("继承路径必须是相对路径"));
+                }
                 let norm = normalize_rel_path(raw);
                 relative(&norm)?;
-                if is_sensitive_path(Path::new(&norm)) {
+                if excluded_extra(Path::new(&norm)) {
                     return Err(unsafe_path("显式继承路径包含敏感文件").at(&norm));
                 }
                 if conflicts_with_tracked(&norm, tracked_lower) {
@@ -1099,6 +986,7 @@ fn derive_plain_directory(
     }
 
     let scan_start = Instant::now();
+    let _lease = source_lease(src_root, opts.dry_run)?;
     let entries = collect_plain_dir_entries(src_root, &opts.cancel, &mut skip_reasons)?;
     let pre_sig = fingerprint_rel_paths(src_root, &entries, &opts.cancel)?;
     timings.scan_ms = scan_start.elapsed().as_millis();
@@ -1110,6 +998,7 @@ fn derive_plain_directory(
             src_root,
             &dst_path,
             &entries,
+            Conflict::Reject,
             opts.hardlink_policy,
             opts.allow_copy,
             true,
@@ -1163,14 +1052,13 @@ fn derive_plain_directory(
         let _ = mkdir(parent(&project_dir)?, false)?;
         let _ = mkdir(&project_dir, false)?;
     }
-    let dst_chain = mkdir(&dst_path, true)?;
     let ts = now_ms();
     let mut rec = WorkspaceRecord {
         version: 1,
         workspace_id: uid.clone(),
         name: Some(opts.name.clone().unwrap_or_else(|| dir_name.clone())),
         path: dst_path.clone(),
-        id: id(dst_chain.last())?,
+        id: Id(0, [0; 16]),
         project: Some(project_key.clone()),
         repo: src_root.to_path_buf(),
         main_repo: None,
@@ -1181,7 +1069,7 @@ fn derive_plain_directory(
         actual_mode: Some(Mode::Lightweight),
         baseline_id: None,
         state: Some(RecordState::Creating),
-        directory_created: true,
+        directory_created: false,
         workspace_created: false,
         source_ready: false,
         cache_complete: false,
@@ -1196,7 +1084,7 @@ fn derive_plain_directory(
         source_path: Some(src_root.to_path_buf()),
         stats_summary: None,
     };
-    save_record(records.last(), &rec, false)?;
+    let _dst_chain = begin_workspace(records.last(), &mut rec, &mgmt.volume, &opts.cancel)?;
 
     let storage_start = Instant::now();
     let transferred = match transfer_rel_entries(
@@ -1204,6 +1092,7 @@ fn derive_plain_directory(
         src_root,
         &dst_path,
         &entries,
+        Conflict::Reject,
         opts.hardlink_policy,
         opts.allow_copy,
         false,
@@ -1221,14 +1110,16 @@ fn derive_plain_directory(
             });
             rec.last_error = Some(RecordError::from(&e));
             rec.updated_at_ms = Some(now_ms());
-            let _ = save_record(records.last(), &rec, true);
+            save_record(records.last(), &rec, true)?;
             return Err(e);
         }
     };
     timings.storage_ms = storage_start.elapsed().as_millis();
 
     let verify_start = Instant::now();
-    let post_sig = fingerprint_rel_paths(src_root, &entries, &opts.cancel)?;
+    crate::maybe_fail("derive.before_verify", Some(src_root))?;
+    let current = collect_plain_dir_entries(src_root, &opts.cancel, &mut vec![])?;
+    let post_sig = fingerprint_rel_paths(src_root, &current, &opts.cancel)?;
     timings.verify_ms = verify_start.elapsed().as_millis();
     if post_sig != pre_sig {
         let e = Error::new(
@@ -1240,7 +1131,7 @@ fn derive_plain_directory(
         rec.state = Some(RecordState::Failed);
         rec.last_error = Some(RecordError::from(&e));
         rec.updated_at_ms = Some(now_ms());
-        let _ = save_record(records.last(), &rec, true);
+        save_record(records.last(), &rec, true)?;
         return Err(e);
     }
 
@@ -1257,6 +1148,7 @@ fn derive_plain_directory(
         skip_reasons,
         fallback_reasons: vec![],
     };
+    rec.branch_created = opts.new_branch.is_some();
     rec.workspace_created = true;
     rec.source_ready = true;
     rec.cache_complete = true;
@@ -1346,9 +1238,7 @@ fn derive_from_snapshot(
         {
             return Err(unsafe_path("显式路径与快照、来源、主仓或管理根重叠"));
         }
-        let pin = same(parent(&dst_path)?, &mgmt.volume)?;
-        absent(pin.last(), leaf(&dst_path)?)?;
-        outside_worktree(&pin, &dst_path)?;
+        destination_parent(&dst_path, &mgmt.volume, false)?;
     } else if let Ok(pin) = Chain::open(&project_dir) {
         outside_worktree(&pin, &dst_path)?;
         absent(pin.last(), &dir_name)?;
@@ -1399,27 +1289,24 @@ fn derive_from_snapshot(
         let _ = mkdir(parent(&project_dir)?, false)?;
         let _ = mkdir(&project_dir, false)?;
     }
-    let dst_chain = mkdir(&dst_path, true)?;
-    let dst_id = id(dst_chain.last())?;
-
     let ts = now_ms();
     let mut rec = WorkspaceRecord {
         version: 1,
         workspace_id: uid.clone(),
         name: Some(opts.name.clone().unwrap_or_else(|| dir_name.clone())),
         path: dst_path.clone(),
-        id: dst_id.clone(),
+        id: Id(0, [0; 16]),
         project: Some(manifest.project.clone()),
         repo: manifest.source_workspace.clone(),
         main_repo: manifest.main_repo.clone(),
         commit: manifest.source_commit.clone().unwrap_or_default(),
         branch: opts.branch.clone().or_else(|| opts.new_branch.clone()),
-        branch_created: opts.new_branch.is_some(),
+        branch_created: false,
         requested_mode: Some(Mode::Lightweight),
         actual_mode: Some(Mode::Lightweight),
         baseline_id: None,
         state: Some(RecordState::Creating),
-        directory_created: true,
+        directory_created: false,
         workspace_created: false,
         source_ready: false,
         cache_complete: false,
@@ -1434,7 +1321,8 @@ fn derive_from_snapshot(
         source_path: Some(manifest.path.clone()),
         stats_summary: None,
     };
-    save_record(records.last(), &rec, false)?;
+    let _dst_chain = begin_workspace(records.last(), &mut rec, &mgmt.volume, &opts.cancel)?;
+    let dst_id = rec.id.clone();
 
     let mut workspace_created = false;
     let exec_result = (|| -> Result<Counts> {
@@ -1457,6 +1345,7 @@ fn derive_from_snapshot(
             )?;
             timings.git_ms = git_start.elapsed().as_millis();
             workspace_created = true;
+            rec.branch_created = opts.new_branch.is_some();
             rec.workspace_created = true;
             rec.updated_at_ms = Some(now_ms());
             save_record(records.last(), &rec, true)?;
@@ -1488,7 +1377,7 @@ fn derive_from_snapshot(
             });
             rec.last_error = Some(RecordError::from(&e));
             rec.updated_at_ms = Some(now_ms());
-            let _ = save_record(records.last(), &rec, true);
+            save_record(records.last(), &rec, true)?;
             return Err(e);
         }
     };
@@ -1506,6 +1395,7 @@ fn derive_from_snapshot(
         skip_reasons: vec![],
         fallback_reasons: vec![],
     };
+    rec.branch_created = opts.new_branch.is_some();
     rec.workspace_created = true;
     rec.source_ready = true;
     rec.cache_complete = true;
@@ -1537,244 +1427,187 @@ fn derive_from_snapshot(
     })
 }
 
-/// 向外部工具（如 T3 Code）已创建的同卷 Git Worktree 安全应用状态（支持来源目录或 Snapshot）。
-pub fn apply_state_to_worktree(
-    engine: &Engine,
-    opts: &ExternalApplyOptions,
-) -> Result<ExternalApplyReport> {
-    opts.cancel.check()?;
-    let total_start = Instant::now();
-    let op_id = operation_id();
-    let (wt_path, wt_chain) = resolve_external_worktree_path(&opts.worktree)?;
-    let _wt_id = id(wt_chain.last())?;
-    let wt_vol = volume_of(&wt_path)?;
-    let repo_ref = RepoRef::load(&wt_path)?;
-    same(&repo_ref.main, &wt_vol)?;
-
-    if opts.source.is_some() == opts.snapshot.is_some() {
-        return Err(invalid("必须且只能指定 --source 或 --snapshot 其中之一"));
-    }
-
-    let mut timings = StageTimings::default();
-    let mut counts = Counts::default();
-    let mut skip_reasons = vec![];
-    let mut warnings = vec![];
-
-    if let Some(snap_target) = &opts.snapshot {
-        let mgmt = layout(&repo_ref.main, None)?;
-        let verify_start = Instant::now();
-        let resolved = snapshot::resolve_and_lock_snapshot(
-            &mgmt,
-            Some(&repo_ref.key),
-            snap_target,
-            opts.verify_mode,
-            &opts.cancel,
-        )?;
-        timings.verify_ms = verify_start.elapsed().as_millis();
-        warnings.extend(resolved.warnings.clone());
-        let snap_id = resolved.manifest.snapshot_id.clone();
-
-        // 外部已有 Worktree 已包含 Git 跟踪源码：只筛选非跟踪、非敏感且目标不存在的条目应用，严禁覆盖跟踪源码。
-        let scan_start = Instant::now();
-        let target_head = git::resolve(&wt_path, "HEAD")?;
-        let target_entries = git::list_tree_entries(&wt_path, &target_head)?;
-        let tracked_lower: HashSet<String> = target_entries
-            .iter()
-            .map(|e| e.path.to_ascii_lowercase())
-            .collect();
-        let snap_tree = resolved.manifest.path.join("tree");
-        let tree_chain = Chain::open(&snap_tree)?;
-        let mut candidates = vec![];
-        for entry in names(tree_chain.last(), &opts.cancel)? {
-            opts.cancel.check()?;
-            let norm = normalize_rel_path(&entry);
-            if norm.is_empty() {
-                continue;
-            }
-            if is_sensitive_path(Path::new(&norm)) {
-                record_skip_reason(&mut skip_reasons, "sensitive-file", &norm);
-                continue;
-            }
-            if conflicts_with_tracked(&norm, &tracked_lower) {
-                record_skip_reason(&mut skip_reasons, "tracked-path-conflict", &norm);
-                continue;
-            }
-            if wt_path.join(&norm).exists() {
-                record_skip_reason(&mut skip_reasons, "target-already-exists", &norm);
-                continue;
-            }
-            candidates.push(norm);
-        }
-        candidates.sort();
-        timings.scan_ms = scan_start.elapsed().as_millis();
-
-        let storage_start = Instant::now();
-        let applied = transfer_rel_entries(
-            engine,
-            &snap_tree,
-            &wt_path,
-            &candidates,
-            opts.hardlink_policy,
-            opts.allow_copy,
-            opts.dry_run,
-            &opts.cancel,
-            &mut counts,
-            &mut skip_reasons,
-            &mut warnings,
-        )?;
-        if !opts.dry_run && !applied.is_empty() {
-            // 清除 Snapshot 保护只读属性，并恢复落盘条目原有的只读子集。
-            let orig_ro: BTreeSet<String> = resolved
-                .manifest
-                .file_semantics
-                .original_readonly_paths
-                .iter()
-                .map(|p| normalize_rel_path(p).to_ascii_lowercase())
-                .collect();
-            for entry in &applied {
-                let entry_dst = wt_path.join(entry);
-                if let Ok(c) = Chain::open(&entry_dst)
-                    && let Ok(eid) = id(c.last())
-                {
-                    if c.last().metadata().is_ok_and(|m| m.is_dir()) {
-                        let _ = set_tree_readonly_verified(c.last(), &eid, false, &opts.cancel);
-                        let prefix = format!("{}/", entry.to_ascii_lowercase());
-                        let subset: BTreeSet<String> = orig_ro
-                            .iter()
-                            .filter_map(|p| p.strip_prefix(&prefix).map(str::to_owned))
-                            .collect();
-                        if !subset.is_empty() {
-                            let _ = restore_readonly_flags(c.last(), &eid, &subset, &opts.cancel);
-                        }
-                    } else if !orig_ro.contains(&entry.to_ascii_lowercase())
-                        && let Ok(meta) = c.last().metadata()
-                    {
-                        let mut perms = meta.permissions();
-                        #[allow(clippy::permissions_set_readonly_false)]
-                        perms.set_readonly(false);
-                        let _ = c.last().set_permissions(perms);
-                    }
-                }
-            }
-        }
-        timings.storage_ms = storage_start.elapsed().as_millis();
-        timings.total_ms = total_start.elapsed().as_millis();
-        return Ok(ExternalApplyReport {
-            operation_id: op_id,
-            worktree: wt_path.clone(),
-            requested_worktree: opts.worktree.clone(),
-            source_kind: "snapshot",
-            snapshot_id: Some(snap_id),
-            dry_run: opts.dry_run,
-            applied_entries: applied,
-            stats: OperationStats {
-                source_path: Some(resolved.manifest.path.clone()),
-                target_path: Some(wt_path),
-                workspace_id: None,
-                requested_strategy: "external-worktree-snapshot".into(),
-                actual_strategy: "external-worktree-snapshot".into(),
-                scanned_files: candidates.len() as u64,
-                counts,
-                timings,
-                skip_reasons,
-                fallback_reasons: vec![],
-            },
-            warnings,
-        });
-    }
-
-    let src_root = local(opts.source.as_ref().unwrap())?;
-    same(&src_root, &wt_vol)?;
-    if overlaps(&src_root, &wt_path) {
-        return Err(unsafe_path("来源路径与目标外部工作树重叠"));
-    }
-
-    let scan_start = Instant::now();
-    let target_head = git::resolve(&wt_path, "HEAD")?;
-    let target_entries = git::list_tree_entries(&wt_path, &target_head)?;
-    let tracked_lower: HashSet<String> = target_entries
-        .iter()
-        .map(|e| e.path.to_ascii_lowercase())
-        .collect();
-    let src_status = git::preflight_detailed_status(&src_root)?;
-    let mut candidates = vec![];
-    if opts.include_untracked {
-        for f in &src_status.untracked {
-            let norm = normalize_rel_path(f);
-            if is_sensitive_path(Path::new(&norm)) {
-                record_skip_reason(&mut skip_reasons, "sensitive-file", &norm);
-            } else if conflicts_with_tracked(&norm, &tracked_lower) {
-                record_skip_reason(&mut skip_reasons, "tracked-path-conflict", &norm);
-            } else {
-                candidates.push(norm);
-            }
-        }
-    }
-    collect_ignored_candidates(
-        &opts.inherit_ignored,
-        &src_status.ignored,
-        &tracked_lower,
-        &mut candidates,
-        &mut skip_reasons,
-    )?;
-    timings.scan_ms = scan_start.elapsed().as_millis();
-
-    let storage_start = Instant::now();
-    let applied = transfer_rel_entries(
-        engine,
-        &src_root,
-        &wt_path,
-        &candidates,
-        opts.hardlink_policy,
-        opts.allow_copy,
-        opts.dry_run,
-        &opts.cancel,
-        &mut counts,
-        &mut skip_reasons,
-        &mut warnings,
-    )?;
-    timings.storage_ms = storage_start.elapsed().as_millis();
-    timings.total_ms = total_start.elapsed().as_millis();
-
-    Ok(ExternalApplyReport {
-        operation_id: op_id,
-        worktree: wt_path.clone(),
-        requested_worktree: opts.worktree.clone(),
-        source_kind: "source",
-        snapshot_id: None,
-        dry_run: opts.dry_run,
-        applied_entries: applied,
-        stats: OperationStats {
-            source_path: Some(src_root),
-            target_path: Some(wt_path),
-            workspace_id: None,
-            requested_strategy: "external-worktree-inherit".into(),
-            actual_strategy: "external-worktree-inherit".into(),
-            scanned_files: candidates.len() as u64,
-            counts,
-            timings,
-            skip_reasons,
-            fallback_reasons: vec![],
-        },
-        warnings,
-    })
-}
+mod apply;
+pub use apply::apply_state_to_worktree;
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    fn planned_parent_does_not_create_or_confuse_siblings() {
+        let t = tempfile::tempdir().unwrap();
+        let source = t.path().join("src");
+        std::fs::create_dir(&source).unwrap();
+        let dst = t.path().join("a/b/new");
+        let volume = capabilities(Chain::open(t.path()).unwrap().last())
+            .unwrap()
+            .volume;
+        destination_parent(&dst, &volume, false).unwrap();
+        assert!(!t.path().join("a").exists());
+        destination_parent(&dst, &volume, true).unwrap();
+        assert!(dst.parent().unwrap().exists());
+        assert!(!dst.exists());
+    }
+    #[test]
+    fn concurrent_target_creation_survives_publication_and_transfer_failures() {
+        let t = tempfile::tempdir().unwrap();
+        let src = t.path().join("src");
+        let dst = t.path().join("dst");
+        for p in [&src, &dst] {
+            std::fs::create_dir(p).unwrap();
+        }
+        std::fs::write(src.join("file"), b"source").unwrap();
+        let run = || {
+            transfer_rel_entries(
+                &Engine::new(),
+                &src,
+                &dst,
+                &["file".into()],
+                Conflict::SkipExisting(None),
+                HardlinkPolicy::Reject,
+                true,
+                false,
+                &CancelToken::default(),
+                &mut Counts::default(),
+                &mut vec![],
+                &mut vec![],
+            )
+        };
+        for fault in [fault::FaultKind::DiskFull, fault::FaultKind::AccessDenied] {
+            let guard = fault::once("batch.before_transfer", fault);
+            assert!(run().is_err());
+            assert_eq!(guard.hit_count(), 1);
+            assert!(!dst.join("file").exists());
+        }
+        let path = dst.join("file");
+        let race = path.clone();
+        let _guard = fault::with_hook("batch.before_transfer", move |_| {
+            std::fs::write(&race, b"concurrent").unwrap();
+            None
+        });
+        assert!(run().is_err());
+        assert_eq!(
+            Sha256::digest(std::fs::read(path).unwrap()),
+            Sha256::digest(b"concurrent")
+        );
+    }
+    #[test]
+    fn nested_transfer_preserves_existing_bytes_and_skips_secrets() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("source");
+        let dst = tmp.path().join("target");
+        std::fs::create_dir_all(src.join("out/a/b/.ssh")).unwrap();
+        for name in [
+            "out/a/b/.ssh/config",
+            "out/a/b/.env.local",
+            "out/a/b/client.pem",
+            "out/a/b/ok",
+            "existing",
+        ] {
+            std::fs::write(src.join(name), b"source").unwrap();
+        }
+        let run = |dry| {
+            transfer_rel_entries(
+                &Engine::new(),
+                &src,
+                &dst,
+                &["out".into(), "existing".into()],
+                if dry {
+                    Conflict::Reject
+                } else {
+                    Conflict::SkipExisting(None)
+                },
+                HardlinkPolicy::Reject,
+                true,
+                dry,
+                &CancelToken::default(),
+                &mut Counts::default(),
+                &mut vec![],
+                &mut vec![],
+            )
+        };
+        run(true).unwrap();
+        assert!(!dst.exists());
+        std::fs::create_dir(&dst).unwrap();
+        let existing = dst.join("existing");
+        std::fs::write(&existing, b"user").unwrap();
+        let hash = || Sha256::digest(std::fs::read(&existing).unwrap());
+        let before = hash();
+        run(false).unwrap();
+        assert_eq!(hash(), before);
+        assert_eq!(std::fs::read(&existing).unwrap(), b"user");
+        assert_eq!(std::fs::read(dst.join("out/a/b/ok")).unwrap(), b"source");
+        assert_eq!(std::fs::read_dir(dst.join("out/a/b")).unwrap().count(), 1);
+        assert!(target_conflict(&dst, "existing/child").unwrap());
+    }
+    #[test]
+    fn recursive_fingerprint_detects_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let dir = root.join("tree/a/b");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("item");
+        std::fs::write(&file, b"old").unwrap();
+        let sig =
+            || fingerprint_rel_paths(root, &["tree".into()], &CancelToken::default()).unwrap();
+        let mut prev = sig();
+        let mut changed = || {
+            let next = sig();
+            assert_ne!(prev, next);
+            prev = next;
+        };
+        // Windows 文件系统时间戳按系统时钟滴答更新（约 15.6ms），等待跨过一个滴答以稳定验证元数据指纹
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        std::fs::write(&file, b"new").unwrap();
+        changed();
+        std::fs::rename(&file, dir.join("old")).unwrap();
+        changed();
+        // Windows 文件系统时间戳按系统时钟滴答更新（约 15.6ms），等待跨过一个滴答以稳定验证元数据指纹
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        std::fs::write(&file, b"new").unwrap();
+        changed();
+        std::fs::remove_file(&file).unwrap();
+        changed();
+    }
+    #[test]
+    fn staged_path_missing_on_disk_is_protected() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = tmp.path();
+        git::git(r, &["init"]).unwrap();
+        git::git(
+            r,
+            &[
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@example.org",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "base",
+            ],
+        )
+        .unwrap();
+        std::fs::write(r.join("staged"), b"index").unwrap();
+        git::git(r, &["add", "staged"]).unwrap();
+        std::fs::remove_file(r.join("staged")).unwrap();
+        assert!(conflicts_with_tracked(
+            "STAGED",
+            &protected_paths(r).unwrap()
+        ));
+    }
+    #[test]
     fn sensitive_path_detection_blocks_secrets_and_git() {
-        assert!(is_sensitive_path(Path::new(".git")));
-        assert!(is_sensitive_path(Path::new(".git/config")));
-        assert!(is_sensitive_path(Path::new(".env")));
-        assert!(is_sensitive_path(Path::new("sub/.env.local")));
-        assert!(is_sensitive_path(Path::new("certs/server.pem")));
-        assert!(is_sensitive_path(Path::new("keys/id_ed25519")));
-        assert!(is_sensitive_path(Path::new(".ssh/config")));
-        assert!(!is_sensitive_path(Path::new("src/main.rs")));
-        assert!(!is_sensitive_path(Path::new("assets/logo.png")));
+        assert!(excluded_extra(Path::new(".git")));
+        assert!(excluded_extra(Path::new(".git/config")));
+        assert!(excluded_extra(Path::new(".env")));
+        assert!(excluded_extra(Path::new("sub/.env.local")));
+        assert!(excluded_extra(Path::new("certs/server.pem")));
+        assert!(excluded_extra(Path::new("keys/id_ed25519")));
+        assert!(excluded_extra(Path::new(".ssh/config")));
+        assert!(!excluded_extra(Path::new("src/main.rs")));
+        assert!(!excluded_extra(Path::new("assets/logo.png")));
     }
 
     #[test]

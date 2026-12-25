@@ -33,40 +33,7 @@ pub(super) const SNAPSHOT_TREE_SUBDIR: &str = "tree";
 
 /// 内置敏感文件/目录过滤规则：禁止将 `.git`、私钥、凭证文件及内部临时文件静默带入 Snapshot。
 pub(super) fn is_excluded_snapshot_path(rel: &Path) -> bool {
-    let mut components = rel.components();
-    let Some(first) = components.next() else {
-        return false;
-    };
-    let first_str = first.as_os_str().to_string_lossy();
-    if first_str.eq_ignore_ascii_case(".git") {
-        return true;
-    }
-    for comp in rel.components() {
-        if let Component::Normal(seg) = comp {
-            let s = seg.to_string_lossy();
-            let lower = s.to_ascii_lowercase();
-            if lower.starts_with(".yugfs-") || lower.starts_with(".yug-") {
-                return true;
-            }
-        }
-    }
-    let Some(file_name) = rel.file_name().and_then(|s| s.to_str()) else {
-        return false;
-    };
-    let lower = file_name.to_ascii_lowercase();
-    if lower == ".env"
-        || lower.starts_with(".env.")
-        || lower == "id_rsa"
-        || lower == "id_ed25519"
-        || lower == "id_ecdsa"
-        || lower == "id_dsa"
-    {
-        return true;
-    }
-    matches!(
-        Path::new(&lower).extension().and_then(|e| e.to_str()),
-        Some("pem" | "key" | "pfx" | "p12")
-    )
+    super::super::derive::excluded_extra(rel)
 }
 
 fn normalize_rel_slash(path: &Path) -> String {
@@ -268,6 +235,7 @@ pub(super) fn create_snapshot_with_layout(
     if !src_chain.last().metadata()?.is_dir() {
         return Err(unsafe_path("Snapshot 来源必须是目录").at(&src));
     }
+    let _lease = super::super::derive::source_lease(&src, opts.dry_run)?;
     let src_id = id(src_chain.last())?;
     same(&src, &mgmt.volume)?;
 
@@ -288,6 +256,8 @@ pub(super) fn create_snapshot_with_layout(
         }
     };
 
+    let read_index = || git::git(&src, &["ls-files", "--stage", "-v", "-z"]);
+    let index_before = is_git_repo.then(read_index).transpose()?;
     let uid = operation_id();
     let short = &digest(&uid)[..12];
     let label = opts.name.as_deref().unwrap_or("snap");
@@ -408,15 +378,17 @@ pub(super) fn create_snapshot_with_layout(
             mkdir(parent(&project_dir)?, false)?,
             mkdir(&project_dir, false)?,
         );
+        let mut manifest = placeholder_manifest;
+        manifest.id = crate::storage::platform::Id(0, [0; 16]);
+        save_snapshot_manifest(records.last(), &manifest, false)?;
         let snap_dir_chain = mkdir(&snap_path, true)?;
         let snap_root_id = id(snap_dir_chain.last())?;
         let snap_root_final = final_path(snap_dir_chain.last())?;
         directory_created = true;
 
-        let mut manifest = placeholder_manifest;
         manifest.id = snap_root_id.clone();
         manifest.updated_at_ms = now_ms();
-        save_snapshot_manifest(records.last(), &manifest, false)?;
+        save_snapshot_manifest(records.last(), &manifest, true)?;
         records_pin = Some(records);
         saved_manifest = Some(manifest.clone());
 
@@ -454,6 +426,7 @@ pub(super) fn create_snapshot_with_layout(
         protect_tree_readonly(snap_dir_chain.last(), &snap_root_id, &opts.cancel)?;
 
         // 4. 计算全量流式 SHA-256 树内容完整性摘要。
+        let stamp = super::super::derive::tree_stamp(&snap_path, &opts.cancel)?;
         let tree_digest = hash_tree_contents_with_hardlinks(
             snap_dir_chain.last(),
             &snap_root_id,
@@ -477,6 +450,8 @@ pub(super) fn create_snapshot_with_layout(
             let keep_ref = pin_git_commit(main, &uid, commit)?;
             created_keep_ref = Some(keep_ref.clone());
             manifest.git_keep_ref = Some(keep_ref);
+            saved_manifest = Some(manifest.clone());
+            save_snapshot_manifest(records_pin.as_ref().unwrap().last(), &manifest, true)?;
         }
 
         // 6. 发布前再次复核来源目录树签名，确保来源在采集期间未发生外部并发写入。
@@ -491,7 +466,11 @@ pub(super) fn create_snapshot_with_layout(
             .hardlink_policy(HardlinkPolicy::PreserveInternal)
             .allow_small_file_copy();
         let post_plan = post_req.filtered_detailed(post_filter, None)?;
-        if post_plan.signature != pre_signature {
+        if stamp != super::super::derive::tree_stamp(&snap_path, &opts.cancel)?
+            || post_plan.signature != pre_signature
+            || index_before != is_git_repo.then(read_index).transpose()?
+            || (is_git_repo && Some(git::resolve(&src, "HEAD")?) != source_commit)
+        {
             return Err(Error::new(
                 "SOURCE_CHANGED",
                 "verify",
@@ -538,7 +517,12 @@ pub(super) fn create_snapshot_with_layout(
         }),
         Err(mut e) => {
             if let Some(keep_ref) = created_keep_ref.as_deref()
-                && let Err(unpin_err) = unpin_git_commit(main_repo.as_ref(), Some(keep_ref))
+                && let Err(unpin_err) = unpin_git_commit(
+                    main_repo.as_ref(),
+                    Some(keep_ref),
+                    &uid,
+                    source_commit.as_deref(),
+                )
             {
                 warnings.push(format!(
                     "Snapshot 失败回滚时清理 Git 保活引用失败：{}",
@@ -546,7 +530,7 @@ pub(super) fn create_snapshot_with_layout(
                 ));
             }
             if let (Some(records), Some(mut rec)) = (records_pin.as_ref(), saved_manifest) {
-                rec.git_keep_ref = None;
+                rec.git_keep_ref = created_keep_ref;
                 rec.state = if e.code == "CANCELLED" {
                     RecordState::Cancelled
                 } else {

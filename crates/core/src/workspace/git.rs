@@ -260,6 +260,7 @@ pub(crate) fn preflight_detailed_status(repo: &Path) -> Result<DetailedStatus> {
 pub(crate) fn list_tree_entries(repo: &Path, oid: &str) -> Result<Vec<TreeFileEntry>> {
     let raw = run_raw(command(repo), repo, &["ls-tree", "-rz", oid])?;
     let mut entries = vec![];
+    let mut paths = TreePaths::default();
     for row in raw.split_terminator('\0') {
         let (meta, file) = row
             .split_once('\t')
@@ -274,6 +275,7 @@ pub(crate) fn list_tree_entries(repo: &Path, oid: &str) -> Result<Vec<TreeFileEn
             .next()
             .ok_or_else(|| failure("目标树缺少对象哈希"))?
             .to_owned();
+        paths.insert(file)?;
         entries.push(TreeFileEntry {
             mode,
             oid: blob_oid,
@@ -370,13 +372,16 @@ pub(crate) fn checkout_index_missing(dst: &Path, already_placed: &[String]) -> R
 
 /// 刷新 Index 中 stat 缓存，确保 COW 落盘文件不会触发后续无谓全量重读。
 pub(crate) fn refresh_index(dst: &Path) -> Result<()> {
-    let _ = command(dst)
+    let output = command(dst)
         .args(["update-index", "-q", "--refresh"])
-        .output();
+        .output()?;
+    if !matches!(output.status.code(), Some(0 | 1)) {
+        return Err(failure(String::from_utf8_lossy(&output.stderr)).at(dst));
+    }
     Ok(())
 }
 
-// status 在时间戳变化时也可能启动 clean/process。预检按原始内容保守判断，
+// status 在时间戳变化时也可能启动 clean/process。预检保留仓库的转换规则，
 // 不进入子模块执行其自己的过滤器。正式检出和检出后的校验保留 Git 转换。
 pub(crate) fn preflight_status(repo: &Path) -> Result<WorktreeStatus> {
     let cmd = command(repo);

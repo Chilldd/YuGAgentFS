@@ -198,7 +198,10 @@ pub(in crate::workspace) struct Scope {
 pub(in crate::workspace) fn resolve_scope(repo: &Path, all: bool) -> Result<Scope> {
     let (volume, project_filter) = match RepoRef::load(repo) {
         Ok(r) => {
-            let v = volume_of(&r.main)?;
+            let v = capabilities(Chain::open(&r.main)?.last())?.volume;
+            if registration(&v)?.is_none() {
+                volume_of(&r.main)?;
+            }
             same(&r.path, &v)?;
             (v, if all { None } else { Some(r.key) })
         }

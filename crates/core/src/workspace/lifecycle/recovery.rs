@@ -309,7 +309,7 @@ pub(super) fn recover_in_root(
             if std::env::current_dir()
                 .ok()
                 .and_then(|cwd| local(&cwd).ok())
-                .is_some_and(|cwd| overlaps(&cwd, &fresh.path))
+                .is_some_and(|cwd| crate::workspace::inside_directory(&cwd, &fresh.path))
             {
                 let err = Error::new(
                     "FILE_IN_USE",
