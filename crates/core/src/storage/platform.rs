@@ -528,12 +528,19 @@ pub(super) fn inspect_junction(f: &File) -> Result<super::Meta> {
 pub fn names(f: &File, cancel: &super::CancelToken) -> Result<Vec<String>> {
     let mut buf = vec![0u64; 8192];
     let mut names = vec![];
+    let mut first = true;
     loop {
         cancel.check()?;
+        let class = if first {
+            first = false;
+            FileIdBothDirectoryRestartInfo
+        } else {
+            FileIdBothDirectoryInfo
+        };
         match unsafe {
             GetFileInformationByHandleEx(
                 handle(f),
-                FileIdBothDirectoryInfo,
+                class,
                 buf.as_mut_ptr().cast(),
                 (buf.len() * 8) as _,
             )
@@ -626,8 +633,333 @@ pub(crate) fn remove_tree_verified(
 ) -> Result<()> {
     cancel.check()?;
     let root = reopen_owned(parent, n)?;
+    // 清理前先在已核验身份的归属目录树上安全清除普通文件只读属性（不跟随任何重解析点）。
+    set_tree_readonly_verified(&root, expected, false, cancel)?;
     clear_dir_verified(&root, expected, None, cancel)?;
     remove(&root)
+}
+
+fn open_for_attributes(parent: &File, s: &str) -> Result<File> {
+    name(s)?;
+    let mut buf: Vec<_> = s.encode_utf16().collect();
+    let len = u16::try_from(buf.len() * 2).map_err(|_| unsafe_path("名称过长"))?;
+    let mut us = UNICODE_STRING {
+        Length: len,
+        MaximumLength: len,
+        Buffer: PWSTR(buf.as_mut_ptr()),
+    };
+    let oa = OBJECT_ATTRIBUTES {
+        Length: size_of::<OBJECT_ATTRIBUTES>() as _,
+        RootDirectory: handle(parent),
+        ObjectName: &mut us,
+        Attributes: OBJECT_ATTRIBUTE_FLAGS(0x40),
+        ..Default::default()
+    };
+    let mut h = HANDLE::default();
+    let opts = nt::FILE_OPEN_REPARSE_POINT | nt::FILE_SYNCHRONOUS_IO_NONALERT;
+    let access = FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE;
+    let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    unsafe {
+        let status = nt::NtCreateFile(
+            &mut h,
+            access,
+            &oa,
+            &mut IO_STATUS_BLOCK::default(),
+            None,
+            FILE_ATTRIBUTE_NORMAL,
+            share,
+            nt::FILE_OPEN,
+            opts,
+            None,
+            0,
+        );
+        if status.is_err() {
+            return Err(io::Error::from_raw_os_error(RtlNtStatusToDosError(status) as i32).into());
+        }
+        Ok(File::from_raw_handle(h.0))
+    }
+}
+
+fn set_file_readonly_handle(f: &File, readonly: bool) -> Result<()> {
+    let cur = basic(f)?;
+    let base = cur.FileAttributes
+        & !(FILE_ATTRIBUTE_DIRECTORY.0
+            | FILE_ATTRIBUTE_SPARSE_FILE.0
+            | FILE_ATTRIBUTE_REPARSE_POINT.0);
+    let desired = if readonly {
+        base | FILE_ATTRIBUTE_READONLY.0
+    } else {
+        base & !FILE_ATTRIBUTE_READONLY.0
+    };
+    let has_ro = cur.FileAttributes & FILE_ATTRIBUTE_READONLY.0 != 0;
+    if has_ro == readonly {
+        return Ok(());
+    }
+    let data = FILE_BASIC_INFO {
+        FileAttributes: if desired == 0 {
+            FILE_ATTRIBUTE_NORMAL.0
+        } else {
+            desired
+        },
+        ..Default::default()
+    };
+    unsafe {
+        SetFileInformationByHandle(
+            handle(f),
+            FileBasicInfo,
+            (&data as *const FILE_BASIC_INFO).cast(),
+            size_of_val(&data) as _,
+        )?
+    }
+    Ok(())
+}
+
+/// 在已验证目录身份的句柄树上设置或清除普通文件的 `FILE_ATTRIBUTE_READONLY`。
+/// 遇到任何重解析点均直接跳过，绝不跟随链接；仅用于防止普通误写，不替代 OS 级权限隔离。
+pub(crate) fn set_tree_readonly_verified(
+    dir: &File,
+    expected: &Id,
+    readonly: bool,
+    cancel: &super::CancelToken,
+) -> Result<()> {
+    cancel.check()?;
+    reject_link(dir)?;
+    if id(dir)? != *expected {
+        return Err(unsafe_path("目录身份已改变，停止修改只读属性"));
+    }
+    if !dir.metadata()?.is_dir() {
+        return Err(unsafe_path("目标不是目录"));
+    }
+    set_tree_readonly_inner(dir, readonly, cancel)
+}
+
+fn set_tree_readonly_inner(dir: &File, readonly: bool, cancel: &super::CancelToken) -> Result<()> {
+    for entry in names(dir, cancel)? {
+        cancel.check()?;
+        let item = child(dir, &entry, None, false)?;
+        if is_link(&item)? {
+            continue;
+        }
+        let item_id = id(&item)?;
+        if item.metadata()?.is_dir() {
+            set_tree_readonly_inner(&item, readonly, cancel)?;
+            if !readonly {
+                let attr_handle = open_for_attributes(dir, &entry)?;
+                if !is_link(&attr_handle)? && id(&attr_handle)? == item_id {
+                    set_file_readonly_handle(&attr_handle, false)?;
+                }
+            }
+        } else {
+            let attr_handle = open_for_attributes(dir, &entry)?;
+            reject_link(&attr_handle)?;
+            if id(&attr_handle)? != item_id {
+                return Err(unsafe_path("文件身份在修改只读属性期间发生变化").at(&entry));
+            }
+            set_file_readonly_handle(&attr_handle, readonly)?;
+        }
+    }
+    Ok(())
+}
+
+/// 树内容完整性摘要（流式 SHA-256，不将整文件读入内存）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TreeContentDigest {
+    pub digest: String,
+    pub file_count: u64,
+    pub logical_bytes: u64,
+}
+
+fn relative_target_within(target_final: &str, bound_final: &str) -> Option<String> {
+    let t_norm = target_final.trim_end_matches('\\');
+    let b_norm = bound_final.trim_end_matches('\\');
+    let t_parts: Vec<&str> = t_norm.split('\\').collect();
+    let b_parts: Vec<&str> = b_norm.split('\\').collect();
+    if t_parts.len() < b_parts.len() {
+        return None;
+    }
+    for (tp, bp) in t_parts.iter().zip(&b_parts) {
+        if !tp.eq_ignore_ascii_case(bp) {
+            return None;
+        }
+    }
+    Some(
+        t_parts[b_parts.len()..]
+            .iter()
+            .filter(|p| !p.is_empty())
+            .copied()
+            .collect::<Vec<_>>()
+            .join("/"),
+    )
+}
+
+/// 基于安全目录句柄递归计算确定性树内容 SHA-256 摘要（含相对路径、条目类型、长度、稀疏属性、
+/// 允许的内部 Junction 目标及所有普通文件实际内容字节的流式 SHA-256）。
+pub(crate) fn hash_tree_contents_verified(
+    dir: &File,
+    expected: &Id,
+    junction_boundary_final: Option<&str>,
+    allow_internal_junctions: bool,
+    cancel: &super::CancelToken,
+) -> Result<TreeContentDigest> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Seek, SeekFrom};
+
+    cancel.check()?;
+    reject_link(dir)?;
+    if id(dir)? != *expected {
+        return Err(unsafe_path("目录身份与记录不符"));
+    }
+    if !dir.metadata()?.is_dir() {
+        return Err(unsafe_path("目标不是目录"));
+    }
+
+    let mut entry_digests: Vec<[u8; 32]> = Vec::new();
+    let mut file_count = 0u64;
+    let mut logical_bytes = 0u64;
+    let mut buf = vec![0u8; 64 * 1024];
+
+    // 先处理根目录自身的子项，再通过显式栈深度遍历子目录（克隆句柄无需额外路径解析）。
+    let mut stack: Vec<(String, Option<File>)> = vec![(String::new(), None)];
+    while let Some((rel_prefix, owned_dir)) = stack.pop() {
+        cancel.check()?;
+        let cur_dir = owned_dir.as_ref().unwrap_or(dir);
+        if !rel_prefix.is_empty() {
+            let mut h = Sha256::new();
+            h.update(b"dir\0");
+            h.update(rel_prefix.as_bytes());
+            entry_digests.push(h.finalize().into());
+        }
+        let mut children = names(cur_dir, cancel)?;
+        children.sort_by(|a, b| {
+            a.to_lowercase()
+                .cmp(&b.to_lowercase())
+                .then_with(|| a.cmp(b))
+        });
+        let mut seen = std::collections::HashSet::with_capacity(children.len());
+        for entry in children {
+            cancel.check()?;
+            let rel = if rel_prefix.is_empty() {
+                entry.clone()
+            } else {
+                format!("{rel_prefix}/{entry}")
+            };
+            if !seen.insert(entry.to_lowercase()) {
+                return Err(unsafe_path("目录中存在大小写冲突项").at(&rel));
+            }
+            let mut item = child(cur_dir, &entry, None, true).map_err(|e| e.at(&rel))?;
+            if is_link(&item).map_err(|e| e.at(&rel))? {
+                if !allow_internal_junctions {
+                    return Err(unsafe_path("受检目录包含非预期重解析点").at(&rel));
+                }
+                let Some(raw_target) = read_junction_target(&item).map_err(|e| e.at(&rel))? else {
+                    return Err(unsafe_path("重解析点状态已变化").at(&rel));
+                };
+                let target_local = local(&raw_target).map_err(|e| e.at(&rel))?;
+                let target_chain = Chain::open(&target_local).map_err(|e| e.at(&rel))?;
+                if !target_chain.last().metadata()?.is_dir() {
+                    return Err(unsafe_path("Junction 目标不是目录").at(&rel));
+                }
+                let target_final = final_path(target_chain.last()).map_err(|e| e.at(&rel))?;
+                let Some(bound) = junction_boundary_final else {
+                    return Err(unsafe_path("缺少 Junction 边界配置").at(&rel));
+                };
+                let Some(target_rel) = relative_target_within(&target_final, bound) else {
+                    return Err(unsafe_path("Junction 目标超出允许边界").at(&rel));
+                };
+                let mut h = Sha256::new();
+                h.update(b"junction\0");
+                h.update(rel.as_bytes());
+                h.update(b"\0");
+                h.update(target_rel.to_lowercase().as_bytes());
+                entry_digests.push(h.finalize().into());
+                continue;
+            }
+            let st: FILE_STANDARD_INFO = info(&item, FileStandardInfo).map_err(|e| e.at(&rel))?;
+            if st.Directory {
+                stack.push((rel, Some(item)));
+                continue;
+            }
+            if st.NumberOfLinks != 1 {
+                return Err(
+                    Error::new("UNSUPPORTED_FILE", "verify", "受检目录包含多硬链接文件").at(&rel),
+                );
+            }
+            let b = basic(&item).map_err(|e| e.at(&rel))?;
+            let is_sparse = b.FileAttributes & FILE_ATTRIBUTE_SPARSE_FILE.0 != 0;
+            let len =
+                u64::try_from(st.EndOfFile).map_err(|_| unsafe_path("文件长度异常").at(&rel))?;
+
+            let mut file_hasher = Sha256::new();
+            if is_sparse && len > 0 {
+                let ranges = query_allocated_ranges(&item, len).map_err(|e| e.at(&rel))?;
+                file_hasher.update(b"sparse:");
+                file_hasher.update(len.to_le_bytes());
+                for (off, rlen) in ranges {
+                    file_hasher.update(off.to_le_bytes());
+                    file_hasher.update(rlen.to_le_bytes());
+                    item.seek(SeekFrom::Start(off))
+                        .map_err(|e| Error::from(e).at(&rel))?;
+                    let mut rem = rlen;
+                    while rem > 0 {
+                        cancel.check()?;
+                        let want = rem.min(buf.len() as u64) as usize;
+                        item.read_exact(&mut buf[..want])
+                            .map_err(|e| Error::from(e).at(&rel))?;
+                        file_hasher.update(&buf[..want]);
+                        rem -= want as u64;
+                    }
+                }
+            } else {
+                let mut read_total = 0u64;
+                loop {
+                    cancel.check()?;
+                    let n = item.read(&mut buf).map_err(|e| Error::from(e).at(&rel))?;
+                    if n == 0 {
+                        break;
+                    }
+                    file_hasher.update(&buf[..n]);
+                    read_total = read_total
+                        .checked_add(n as u64)
+                        .ok_or_else(|| unsafe_path("文件读取字节溢出").at(&rel))?;
+                }
+                if read_total != len {
+                    return Err(Error::new(
+                        "VALIDATION_FAILED",
+                        "verify",
+                        "文件内容在哈希校验期间长度发生变化",
+                    )
+                    .at(&rel));
+                }
+            }
+
+            let content_hash = file_hasher.finalize();
+            let mut h = Sha256::new();
+            h.update(b"file\0");
+            h.update(rel.as_bytes());
+            h.update(b"\0");
+            h.update(len.to_le_bytes());
+            h.update([u8::from(is_sparse)]);
+            h.update(content_hash);
+            entry_digests.push(h.finalize().into());
+
+            file_count += 1;
+            logical_bytes = logical_bytes.saturating_add(len);
+        }
+    }
+
+    entry_digests.sort_unstable();
+    let mut root_hasher = Sha256::new();
+    root_hasher.update(b"yugfs-tree-content-v1\0");
+    root_hasher.update(file_count.to_le_bytes());
+    for d in entry_digests {
+        root_hasher.update(d);
+    }
+
+    Ok(TreeContentDigest {
+        digest: format!("{:x}", root_hasher.finalize()),
+        file_count,
+        logical_bytes,
+    })
 }
 pub fn publish(f: &File, parent: &File, n: &str) -> Result<()> {
     rename_relative(f, parent, n, false)

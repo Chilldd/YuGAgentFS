@@ -1,7 +1,10 @@
 pub(super) mod build_facts;
 pub(super) mod pnpm;
 
-pub use build_facts::{BuildFacts, CompatibilityResult, CompatibilityStatus};
+pub use build_facts::{
+    BuildFacts, CacheRootSemantics, CompatibilityResult, CompatibilityStatus, FactProvenance,
+    ReuseTier, StackCompatibilityPolicy, stack_compatibility_policy,
+};
 pub use pnpm::PnpmRebaseReport;
 
 use super::*;
@@ -17,6 +20,8 @@ const ALLOWED_COMPATIBILITY_KEYS: &[&str] = &[
     "lock_graph",
     "platform",
     "install_options",
+    "workspace_config",
+    "env",
     "sdk",
     "tfm",
     "project_graph",
@@ -1070,6 +1075,7 @@ pub(super) fn plan(
                     ws.tasks.sort();
                     ws.tasks.dedup();
                 }
+                ws.warnings.extend(bl.warnings.iter().cloned());
                 ws.baseline_id = Some(bl.baseline_id.clone());
                 Some(CacheSource::Baseline(bl))
             } else {
@@ -1185,7 +1191,11 @@ pub(super) fn plan(
                     let target_facts = build_facts::collect_facts(repo, p, spec, &full_outputs)?;
                     let rules: Vec<String> = match spec {
                         Some(t) if !t.compatibility.is_empty() => t.compatibility.clone(),
-                        _ => vec!["platform".into(), "lock_graph".into()],
+                        _ => vec![
+                            "platform".into(),
+                            "lock_graph".into(),
+                            "workspace_config".into(),
+                        ],
                     };
                     let mut incompatible_reasons: Vec<String> = vec![];
                     for bl_facts in matched_facts {
@@ -1371,9 +1381,9 @@ pub(super) fn plan(
                     && expected != signature
                 {
                     return Err(Error::new(
-                        "SOURCE_CHANGED",
-                        "plan",
-                        "受管 Baseline 缓存内容已变化或损坏，请重新创建 Baseline",
+                        "BASELINE_TAMPERED",
+                        "verify",
+                        "受管 Baseline 缓存元数据或内容已被外部篡改，请重新创建 Baseline",
                     )
                     .at(&from));
                 }
@@ -1554,6 +1564,13 @@ pub(super) fn execute(
         let executed = req.filtered_detailed(filter, Some(&t.signature))?;
         t.plan = executed.plan;
         t.actual = executed.actual;
+        // Baseline 内部普通文件带有 OS 只读保护属性，克隆到派生工作空间后需在受控句柄上安全清除只读属性，
+        // 以确保后续构建工具与 pnpm 元数据重写可正常写入，且不影响 Baseline 本身。
+        if matches!(src, CacheSource::Baseline(_)) {
+            let dst_pin = same(&dst, &ws.management.volume)?;
+            let dst_id = id(dst_pin.last())?;
+            set_tree_readonly_verified(dst_pin.last(), &dst_id, false, &o.cancel)?;
+        }
         if t.pnpm_restore {
             for j in &executed.junctions {
                 verify_targets.push(j.target_rel.clone());

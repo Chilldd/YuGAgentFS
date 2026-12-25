@@ -10,6 +10,27 @@ fn baseline_record_version() -> u32 {
     1
 }
 
+/// Baseline 不可变性保证边界标识：
+/// 1. 逻辑不可变：应用约定 Baseline 发布后只读消费，不原地修改；
+/// 2. 文件系统只读属性保护：发布后对基线内普通文件设置 `FILE_ATTRIBUTE_READONLY`，
+///    防止普通外部程序误写，但不替代同权限用户的 OS 隔离；
+/// 3. 内容完整性清单：发布时通过安全句柄计算流式 SHA-256 树摘要，读取/派生前在读锁下复核；
+/// 4. 非原子快照：ReFS 递归块克隆不提供 OS 级原子目录快照。
+pub(crate) const BASELINE_IMMUTABILITY_MODE: &str =
+    "logical-immutable+readonly-attribute+sha256-manifest";
+
+/// 来源稳定性保证边界说明：明确区分调用方声明、活跃构建锁/树签名复核与 OS 级冻结。
+pub(crate) const BASELINE_SOURCE_STABILITY_NOTE: &str = "来源稳定性基于调用方 --source-stable 声明、活跃构建锁检查与采集前后树签名复核；ReFS 递归块克隆不提供 OS 级原子目录快照，文件只读属性防普通误写但不替代 OS 权限隔离。";
+
+pub(crate) fn mode_label(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Standard => "standard",
+        Mode::Lightweight => "lightweight",
+        Mode::CachedCopy => "cached-copy",
+        Mode::Auto => "auto",
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BaselineEntry {
@@ -17,6 +38,10 @@ pub struct BaselineEntry {
     pub path: String,
     pub(crate) id: Id,
     pub signature: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_count: Option<u64>,
     pub logical_bytes: u64,
     pub cloned_bytes: u64,
     pub written_bytes: u64,
@@ -50,6 +75,12 @@ pub(super) struct BaselineRecord {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub build_facts: BTreeMap<String, BuildFacts>,
     #[serde(default)]
+    pub readonly_protected: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub immutability_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_stability_note: Option<String>,
+    #[serde(default)]
     pub created_at_ms: Option<u64>,
     #[serde(default)]
     pub updated_at_ms: Option<u64>,
@@ -65,6 +96,38 @@ pub enum BaselineStatus {
     Incomplete,
     Missing,
     IdentityMismatch,
+    Tampered,
+}
+
+/// 单个 Baseline 缓存条目的深度完整性校验结果。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BaselineIntegrityEntry {
+    pub path: String,
+    pub ok: bool,
+    pub identity_matched: bool,
+    pub content_verified: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actual_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_file_count: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actual_file_count: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// Baseline 深度内容完整性校验报告。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BaselineIntegrityReport {
+    pub baseline_id: String,
+    pub intact: bool,
+    pub legacy_digest_missing: bool,
+    pub entries: Vec<BaselineIntegrityEntry>,
+    pub warnings: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -133,6 +196,9 @@ pub struct Baseline {
     pub entries: Vec<BaselineEntry>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub build_facts: BTreeMap<String, BuildFacts>,
+    pub readonly_protected: bool,
+    pub immutability_mode: &'static str,
+    pub source_stability_note: &'static str,
     pub warnings: Vec<String>,
     pub directory_created: bool,
     pub ready: bool,
@@ -157,6 +223,16 @@ pub struct BaselineInfo {
     pub directory_exists: bool,
     pub identity_matched: bool,
     pub entries_intact: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub integrity_verified: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub integrity: Option<BaselineIntegrityReport>,
+    #[serde(default)]
+    pub readonly_protected: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub immutability_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_stability_note: Option<String>,
     pub entries: Vec<BaselineEntry>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub build_facts: BTreeMap<String, BuildFacts>,
@@ -199,6 +275,7 @@ pub struct BaselineInfoOptions {
     pub repo: PathBuf,
     pub target: String,
     pub all: bool,
+    pub verify: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -332,6 +409,7 @@ pub(super) struct ResolvedBaseline {
     pub tasks: Vec<String>,
     pub entries: HashMap<String, BaselineEntry>,
     pub build_facts: BTreeMap<String, BuildFacts>,
+    pub warnings: Vec<String>,
     pub _read_lock: BaselineLock,
 }
 
@@ -623,6 +701,11 @@ pub(super) fn inspect_baseline(
         directory_exists,
         identity_matched,
         entries_intact,
+        integrity_verified: None,
+        integrity: None,
+        readonly_protected: rec.readonly_protected,
+        immutability_mode: rec.immutability_mode.clone(),
+        source_stability_note: rec.source_stability_note.clone(),
         entries: rec.entries.clone(),
         build_facts: rec.build_facts.clone(),
         total_logical_bytes,
@@ -634,6 +717,253 @@ pub(super) fn inspect_baseline(
         last_error: rec.last_error.clone(),
         warnings,
     }
+}
+
+fn entry_allows_internal_junctions(rec: &BaselineRecord, entry: &BaselineEntry) -> bool {
+    if !entry.workspace_junctions.is_empty() {
+        return true;
+    }
+    entry.tasks.iter().any(|task| {
+        rec.build_facts.get(task).is_some_and(|f| {
+            f.stack.as_deref() == Some("pnpm") || f.tool.as_deref() == Some("pnpm")
+        })
+    })
+}
+
+/// 在已持有读锁或受控只读上下文下，对 Baseline 目录及各缓存条目执行深度内容完整性校验
+/// （核验目录身份、流式 SHA-256 内容摘要与文件数；旧版无摘要记录给出显式警告）。
+pub(super) fn verify_baseline_record_integrity(
+    rec: &BaselineRecord,
+    volume: &str,
+    only_paths: Option<&[String]>,
+    cancel: &CancelToken,
+) -> Result<BaselineIntegrityReport> {
+    cancel.check()?;
+    let mut warnings = vec![];
+    let mut entry_reports = Vec::new();
+    let mut legacy_digest_missing = false;
+
+    let root_chain = match same(&rec.path, volume) {
+        Ok(c) => c,
+        Err(e) => {
+            return Ok(BaselineIntegrityReport {
+                baseline_id: rec.baseline_id.clone(),
+                intact: false,
+                legacy_digest_missing: false,
+                entries: vec![],
+                warnings: vec![format!("无法安全打开 Baseline 根目录：{}", e.message)],
+            });
+        }
+    };
+    let root_is_dir = root_chain
+        .last()
+        .metadata()
+        .map(|m| m.is_dir())
+        .unwrap_or(false);
+    if !root_is_dir || id(root_chain.last())? != rec.id {
+        return Ok(BaselineIntegrityReport {
+            baseline_id: rec.baseline_id.clone(),
+            intact: false,
+            legacy_digest_missing: false,
+            entries: vec![],
+            warnings: vec!["Baseline 根目录身份或类型与登记记录不符".into()],
+        });
+    }
+    let root_final = final_path(root_chain.last())?;
+
+    if rec.entries.is_empty() {
+        return Ok(BaselineIntegrityReport {
+            baseline_id: rec.baseline_id.clone(),
+            intact: false,
+            legacy_digest_missing: false,
+            entries: vec![],
+            warnings: vec!["Baseline 未包含任何缓存条目".into()],
+        });
+    }
+
+    for entry in &rec.entries {
+        cancel.check()?;
+        if let Some(filter) = only_paths
+            && !filter.iter().any(|p| p.eq_ignore_ascii_case(&entry.path))
+        {
+            continue;
+        }
+        if let Err(e) = relative(&entry.path) {
+            entry_reports.push(BaselineIntegrityEntry {
+                path: entry.path.clone(),
+                ok: false,
+                identity_matched: false,
+                content_verified: false,
+                expected_digest: entry.content_digest.clone(),
+                actual_digest: None,
+                expected_file_count: entry.file_count,
+                actual_file_count: None,
+                reason: Some(format!("条目路径非法：{}", e.message)),
+            });
+            continue;
+        }
+
+        let entry_path = rec.path.join(&entry.path);
+        let entry_chain = match same(&entry_path, volume) {
+            Ok(c) => c,
+            Err(e) => {
+                entry_reports.push(BaselineIntegrityEntry {
+                    path: entry.path.clone(),
+                    ok: false,
+                    identity_matched: false,
+                    content_verified: false,
+                    expected_digest: entry.content_digest.clone(),
+                    actual_digest: None,
+                    expected_file_count: entry.file_count,
+                    actual_file_count: None,
+                    reason: Some(format!("缓存条目缺失或无法安全打开：{}", e.message)),
+                });
+                continue;
+            }
+        };
+
+        let identity_matched = entry_chain.ids.contains(&rec.id)
+            && entry_chain
+                .last()
+                .metadata()
+                .map(|m| m.is_dir())
+                .unwrap_or(false)
+            && id(entry_chain.last()).is_ok_and(|actual| actual == entry.id);
+
+        if !identity_matched {
+            entry_reports.push(BaselineIntegrityEntry {
+                path: entry.path.clone(),
+                ok: false,
+                identity_matched: false,
+                content_verified: false,
+                expected_digest: entry.content_digest.clone(),
+                actual_digest: None,
+                expected_file_count: entry.file_count,
+                actual_file_count: None,
+                reason: Some("缓存条目目录身份与 Baseline 登记不符".into()),
+            });
+            continue;
+        }
+
+        let Some(expected_digest) = entry.content_digest.as_deref() else {
+            legacy_digest_missing = true;
+            warnings.push(format!(
+                "Baseline 条目 {} 为旧版记录，缺少内容哈希摘要，仅完成目录身份与元数据核验",
+                entry.path
+            ));
+            entry_reports.push(BaselineIntegrityEntry {
+                path: entry.path.clone(),
+                ok: true,
+                identity_matched: true,
+                content_verified: false,
+                expected_digest: None,
+                actual_digest: None,
+                expected_file_count: entry.file_count,
+                actual_file_count: None,
+                reason: None,
+            });
+            continue;
+        };
+
+        let allow_junctions = entry_allows_internal_junctions(rec, entry);
+        match hash_tree_contents_verified(
+            entry_chain.last(),
+            &entry.id,
+            Some(&root_final),
+            allow_junctions,
+            cancel,
+        ) {
+            Ok(actual) => {
+                let digest_ok = actual.digest == expected_digest;
+                let count_ok = entry
+                    .file_count
+                    .is_none_or(|expected_count| expected_count == actual.file_count);
+                let ok = digest_ok && count_ok;
+                let reason = if ok {
+                    None
+                } else if !digest_ok {
+                    Some("条目文件内容 SHA-256 摘要与发布清单不匹配，检测到外部篡改".into())
+                } else {
+                    Some(format!(
+                        "条目文件数量与发布清单不匹配（预期 {:?}，实际 {}）",
+                        entry.file_count, actual.file_count
+                    ))
+                };
+                entry_reports.push(BaselineIntegrityEntry {
+                    path: entry.path.clone(),
+                    ok,
+                    identity_matched: true,
+                    content_verified: true,
+                    expected_digest: Some(expected_digest.to_owned()),
+                    actual_digest: Some(actual.digest),
+                    expected_file_count: entry.file_count,
+                    actual_file_count: Some(actual.file_count),
+                    reason,
+                });
+            }
+            Err(e) => {
+                entry_reports.push(BaselineIntegrityEntry {
+                    path: entry.path.clone(),
+                    ok: false,
+                    identity_matched: true,
+                    content_verified: true,
+                    expected_digest: Some(expected_digest.to_owned()),
+                    actual_digest: None,
+                    expected_file_count: entry.file_count,
+                    actual_file_count: None,
+                    reason: Some(format!("条目内容完整性校验失败：{}", e.message)),
+                });
+            }
+        }
+    }
+
+    let intact = !entry_reports.is_empty() && entry_reports.iter().all(|e| e.ok);
+    Ok(BaselineIntegrityReport {
+        baseline_id: rec.baseline_id.clone(),
+        intact,
+        legacy_digest_missing,
+        entries: entry_reports,
+        warnings,
+    })
+}
+
+/// 强制校验 Baseline 内容完整性；若发现外部篡改，返回明确的 `BASELINE_TAMPERED` 错误，绝不静默使用。
+pub(super) fn ensure_baseline_integrity(
+    rec: &BaselineRecord,
+    volume: &str,
+    only_paths: Option<&[String]>,
+    cancel: &CancelToken,
+) -> Result<Vec<String>> {
+    let report = verify_baseline_record_integrity(rec, volume, only_paths, cancel)?;
+    if !report.intact {
+        let mut details: Vec<String> = report
+            .entries
+            .iter()
+            .filter(|e| !e.ok)
+            .map(|e| {
+                format!(
+                    "{}: {}",
+                    e.path,
+                    e.reason.as_deref().unwrap_or("完整性校验失败")
+                )
+            })
+            .collect();
+        if details.is_empty() {
+            details.extend(report.warnings.iter().cloned());
+        }
+        let mut err = Error::new(
+            "BASELINE_TAMPERED",
+            "verify",
+            format!(
+                "检测到受管 Baseline 已被外部篡改，拒绝使用（{}）",
+                details.join("；")
+            ),
+        )
+        .at(&rec.path);
+        err.data = Some(Box::new(serde_json::json!(report)));
+        return Err(err);
+    }
+    Ok(report.warnings)
 }
 
 pub(super) fn select_baseline<'a>(
@@ -791,6 +1121,10 @@ pub(super) fn resolve_for_workspace(
             }
             Err(e) => return Err(e),
         };
+        if fresh_rec.project != project {
+            return Err(unsafe_path("指定 Baseline 不属于当前仓库").at(&fresh_rec.path));
+        }
+        validate_baseline_path(&fresh_rec.path, root, project)?;
         let fresh_info = inspect_baseline(&fresh_rec, volume, None);
         if fresh_info.status != BaselineStatus::Ready {
             return Err(Error::new(
@@ -808,7 +1142,9 @@ pub(super) fn resolve_for_workspace(
             )
             .at(&fresh_info.path));
         }
-        return Ok(Some(to_resolved(&fresh_rec, read_lock)));
+        // 在已持有共享读锁期间核验目录身份与流式 SHA-256 内容完整性，防止校验与克隆间并发删改。
+        let integrity_warnings = ensure_baseline_integrity(&fresh_rec, volume, None, cancel)?;
+        return Ok(Some(to_resolved(&fresh_rec, read_lock, integrity_warnings)));
     }
 
     if expected_paths.is_empty() {
@@ -848,6 +1184,11 @@ pub(super) fn resolve_for_workspace(
         let Ok(fresh_rec) = read_baseline_record(records_dir.last(), &fname) else {
             continue;
         };
+        if fresh_rec.project != project
+            || validate_baseline_path(&fresh_rec.path, root, project).is_err()
+        {
+            continue;
+        }
         let fresh_info = inspect_baseline(&fresh_rec, volume, None);
         if fresh_info.status != BaselineStatus::Ready || fresh_rec.commit != commit {
             continue;
@@ -862,13 +1203,18 @@ pub(super) fn resolve_for_workspace(
             .iter()
             .any(|exp| has_entry_path(&fresh_rec, exp))
         {
-            return Ok(Some(to_resolved(&fresh_rec, read_lock)));
+            let integrity_warnings = ensure_baseline_integrity(&fresh_rec, volume, None, cancel)?;
+            return Ok(Some(to_resolved(&fresh_rec, read_lock, integrity_warnings)));
         }
     }
     Ok(None)
 }
 
-pub(super) fn to_resolved(rec: &BaselineRecord, read_lock: BaselineLock) -> ResolvedBaseline {
+pub(super) fn to_resolved(
+    rec: &BaselineRecord,
+    read_lock: BaselineLock,
+    warnings: Vec<String>,
+) -> ResolvedBaseline {
     let mut entries = HashMap::new();
     for e in &rec.entries {
         entries.insert(e.path.clone(), e.clone());
@@ -881,6 +1227,7 @@ pub(super) fn to_resolved(rec: &BaselineRecord, read_lock: BaselineLock) -> Reso
         tasks: rec.tasks.clone(),
         entries,
         build_facts: rec.build_facts.clone(),
+        warnings,
         _read_lock: read_lock,
     }
 }
@@ -1112,6 +1459,11 @@ pub(super) fn create_baseline_with_layout(
         }
     };
 
+    let cache_profile = mode_label(actual_mode);
+    for facts in build_facts_map.values_mut() {
+        facts.cache_profile = Some(cache_profile.to_owned());
+    }
+
     let mut bl = Baseline {
         baseline_id: uid,
         name: o.name.clone().unwrap_or(dir),
@@ -1127,6 +1479,9 @@ pub(super) fn create_baseline_with_layout(
         transfers,
         entries: vec![],
         build_facts: build_facts_map.clone(),
+        readonly_protected: false,
+        immutability_mode: BASELINE_IMMUTABILITY_MODE,
+        source_stability_note: BASELINE_SOURCE_STABILITY_NOTE,
         warnings,
         directory_created: false,
         ready: false,
@@ -1157,6 +1512,7 @@ pub(super) fn create_baseline_with_layout(
             mkdir(&project_dir, false)?,
         );
         let dst = mkdir(&bl.path, true)?;
+        let bl_root_final = final_path(dst.last())?;
         bl.directory_created = true;
         let ts = now_ms();
         let mut rec = BaselineRecord {
@@ -1175,6 +1531,9 @@ pub(super) fn create_baseline_with_layout(
             state: RecordState::Creating,
             entries: vec![],
             build_facts: build_facts_map,
+            readonly_protected: false,
+            immutability_mode: Some(BASELINE_IMMUTABILITY_MODE.to_owned()),
+            source_stability_note: Some(BASELINE_SOURCE_STABILITY_NOTE.to_owned()),
             created_at_ms: Some(ts),
             updated_at_ms: Some(ts),
             last_error: None,
@@ -1239,7 +1598,10 @@ pub(super) fn create_baseline_with_layout(
             if !entry_pin.ids.contains(&rec.id) {
                 return Err(unsafe_path("Baseline 缓存条目逃逸"));
             }
-            // 锚定已发布受管目录自身的树签名（含目标 File ID 与元数据），后续继承时用于防篡改校验。
+            let entry_id = id(entry_pin.last())?;
+            // 1) 为已冻结基线内的普通文件设置 OS 只读属性（防普通误写，不替代 OS 权限隔离）。
+            set_tree_readonly_verified(entry_pin.last(), &entry_id, true, &o.cancel)?;
+            // 2) 锚定已冻结受管目录自身的树元数据签名（包含只读属性与目标 File ID）。
             let frozen_preview = bl.path.join(format!(".yug-bl-seal-{}", bl.baseline_id));
             let seal_filter = profiles::make_entry_filter(t.path.clone(), t.excludes().to_vec());
             let mut seal_req = o
@@ -1249,11 +1611,21 @@ pub(super) fn create_baseline_with_layout(
                 seal_req = seal_req.internal_junctions(bl.path.clone(), bl.path.clone());
             }
             let (_, frozen_sig, _) = seal_req.filtered(seal_filter, None)?;
+            // 3) 计算流式 SHA-256 树内容完整性摘要（用于检出同大小同时间戳的内容篡改）。
+            let tree_digest = hash_tree_contents_verified(
+                entry_pin.last(),
+                &entry_id,
+                Some(&bl_root_final),
+                t.pnpm_restore,
+                &o.cancel,
+            )?;
             let entry = BaselineEntry {
                 tasks: t.tasks.clone(),
                 path: t.path.clone(),
-                id: id(entry_pin.last())?,
+                id: entry_id,
                 signature: frozen_sig,
+                content_digest: Some(tree_digest.digest),
+                file_count: Some(tree_digest.file_count),
                 logical_bytes: counts.logical_bytes,
                 cloned_bytes: counts.cloned_bytes,
                 written_bytes: counts.written_bytes,
@@ -1263,7 +1635,19 @@ pub(super) fn create_baseline_with_layout(
             rec.entries.push(entry);
         }
 
+        // 发布前复核源活跃构建锁与工作树稳定性。
+        for t in &bl.transfers {
+            if !t.activities().is_empty() {
+                super::lifecycle::check_activity_locks(
+                    &src,
+                    std::slice::from_ref(&t.path),
+                    t.activities(),
+                    &o.cancel,
+                )?;
+            }
+        }
         repo.check_source(&src)?;
+        rec.readonly_protected = true;
         rec.state = RecordState::Ready;
         rec.updated_at_ms = Some(now_ms());
         let rec_dir = records_pin
@@ -1272,6 +1656,7 @@ pub(super) fn create_baseline_with_layout(
             .last();
         save_baseline_record(rec_dir, &rec, true)?;
         saved_record = Some(rec);
+        bl.readonly_protected = true;
         bl.ready = true;
         Ok(())
     })();
@@ -1347,23 +1732,133 @@ pub fn baseline_info(opts: &BaselineInfoOptions) -> Result<BaselineInfo> {
             "当前卷尚未初始化工作空间管理根",
         )
     })?;
-    baseline_info_in_root(
+    baseline_info_in_root_verified(
         &mgmt.root,
         &scope.volume,
         scope.project_filter.as_deref(),
         &opts.target,
+        opts.verify,
     )
 }
 
+pub fn verify_baseline_integrity(opts: &BaselineInfoOptions) -> Result<BaselineIntegrityReport> {
+    let scope = resolve_scope(&opts.repo, opts.all)?;
+    let mgmt = scope.management.ok_or_else(|| {
+        Error::new(
+            "BASELINE_NOT_FOUND",
+            "locate",
+            "当前卷尚未初始化工作空间管理根",
+        )
+    })?;
+    verify_baseline_integrity_in_root(
+        &mgmt.root,
+        &scope.volume,
+        scope.project_filter.as_deref(),
+        &opts.target,
+        &CancelToken::default(),
+    )
+}
+
+pub(super) fn verify_baseline_integrity_in_root(
+    root: &Path,
+    volume: &str,
+    project_filter: Option<&str>,
+    target: &str,
+    cancel: &CancelToken,
+) -> Result<BaselineIntegrityReport> {
+    let (loaded, errors) = load_all_baselines(root, volume, project_filter, cancel)?;
+    let found = select_baseline(&loaded, &errors, target)?;
+    let records_chain = same(&root.join("baseline-records"), volume)?;
+    let Some(_read_lock) = BaselineLock::try_shared(records_chain.last(), &found.raw.baseline_id)?
+    else {
+        return Err(
+            Error::new("BASELINE_IN_USE", "verify", "Baseline 正在被创建或清理")
+                .at(&found.info.path),
+        );
+    };
+    let fname = baseline_record_file(&found.raw.baseline_id)?;
+    let fresh_rec = read_baseline_record(records_chain.last(), &fname)?;
+    let report = verify_baseline_record_integrity(&fresh_rec, volume, None, cancel)?;
+    if !report.intact {
+        let mut details: Vec<String> = report
+            .entries
+            .iter()
+            .filter(|e| !e.ok)
+            .map(|e| {
+                format!(
+                    "{}: {}",
+                    e.path,
+                    e.reason.as_deref().unwrap_or("完整性校验失败")
+                )
+            })
+            .collect();
+        if details.is_empty() {
+            details.extend(report.warnings.iter().cloned());
+        }
+        let mut err = Error::new(
+            "BASELINE_TAMPERED",
+            "verify",
+            format!("检测到受管 Baseline 已被外部篡改（{}）", details.join("；")),
+        )
+        .at(&fresh_rec.path);
+        err.data = Some(Box::new(serde_json::json!(report)));
+        return Err(err);
+    }
+    Ok(report)
+}
+
+#[allow(dead_code)]
 pub(super) fn baseline_info_in_root(
     root: &Path,
     volume: &str,
     project_filter: Option<&str>,
     target: &str,
 ) -> Result<BaselineInfo> {
-    let (loaded, errors) =
-        load_all_baselines(root, volume, project_filter, &CancelToken::default())?;
-    Ok(select_baseline(&loaded, &errors, target)?.info.clone())
+    baseline_info_in_root_verified(root, volume, project_filter, target, false)
+}
+
+pub(super) fn baseline_info_in_root_verified(
+    root: &Path,
+    volume: &str,
+    project_filter: Option<&str>,
+    target: &str,
+    verify: bool,
+) -> Result<BaselineInfo> {
+    let cancel = CancelToken::default();
+    let (loaded, errors) = load_all_baselines(root, volume, project_filter, &cancel)?;
+    let found = select_baseline(&loaded, &errors, target)?;
+    let mut info = found.info.clone();
+    if !verify || info.status != BaselineStatus::Ready {
+        return Ok(info);
+    }
+    let records_chain = same(&root.join("baseline-records"), volume)?;
+    let Some(_read_lock) = BaselineLock::try_shared(records_chain.last(), &found.raw.baseline_id)?
+    else {
+        info.status = BaselineStatus::InProgress;
+        info.active = true;
+        info.warnings
+            .push("Baseline 正在被创建或清理，无法执行深度内容完整性校验".into());
+        return Ok(info);
+    };
+    let fname = baseline_record_file(&found.raw.baseline_id)?;
+    let fresh_rec = read_baseline_record(records_chain.last(), &fname)?;
+    let report = verify_baseline_record_integrity(&fresh_rec, volume, None, &cancel)?;
+    info.warnings.extend(report.warnings.iter().cloned());
+    info.integrity_verified = Some(report.intact);
+    if !report.intact {
+        info.status = BaselineStatus::Tampered;
+        info.entries_intact = false;
+        info.prunable = false;
+        for entry in report.entries.iter().filter(|e| !e.ok) {
+            info.warnings.push(format!(
+                "Baseline 条目 {} 完整性校验失败：{}",
+                entry.path,
+                entry.reason.as_deref().unwrap_or("检测到外部篡改")
+            ));
+        }
+    }
+    info.integrity = Some(report);
+    Ok(info)
 }
 
 pub fn remove_baseline(opts: &BaselineRemoveOptions) -> Result<BaselineRemoveResult> {
@@ -1574,6 +2069,24 @@ pub(super) fn prune_baselines_in_root(
                     directory_removed: false,
                     record_removed: false,
                     reason: Some("Baseline 目录身份与登记不符，已跳过并需人工核实".into()),
+                    warnings: item.info.warnings,
+                    error: None,
+                });
+                continue;
+            }
+            BaselineStatus::Tampered => {
+                report.skipped += 1;
+                report.items.push(BaselinePruneItem {
+                    baseline_id: item.info.baseline_id,
+                    name: item.info.name,
+                    path: item.info.path,
+                    status: item.info.status,
+                    action: "skipped",
+                    directory_removed: false,
+                    record_removed: false,
+                    reason: Some(
+                        "Baseline 内容完整性校验失败，请核实后执行 baseline remove".into(),
+                    ),
                     warnings: item.info.warnings,
                     error: None,
                 });
@@ -1850,6 +2363,14 @@ pub(super) fn recover_baselines_in_root(
                         .at(&found.info.path),
                 );
             }
+            BaselineStatus::Tampered => {
+                return Err(Error::new(
+                    "BASELINE_TAMPERED",
+                    "recover",
+                    "Baseline 内容完整性校验失败，请核实后执行 baseline remove",
+                )
+                .at(&found.info.path));
+            }
             BaselineStatus::Incomplete | BaselineStatus::Missing => vec![found],
         }
     } else {
@@ -1904,6 +2425,25 @@ pub(super) fn recover_baselines_in_root(
                     status: item.info.status,
                     action: "skipped",
                     reason: Some("Baseline 目录身份与登记不符，已保守跳过并需人工核实".into()),
+                    directory_removed: false,
+                    record_removed: false,
+                    warnings: item.info.warnings.clone(),
+                    error: None,
+                });
+                continue;
+            }
+            BaselineStatus::Tampered => {
+                report.skipped += 1;
+                report.items.push(BaselineRecoverItem {
+                    baseline_id: item.info.baseline_id.clone(),
+                    name: item.info.name.clone(),
+                    path: item.info.path.clone(),
+                    status: item.info.status,
+                    action: "skipped",
+                    reason: Some(
+                        "Baseline 内容完整性校验失败，已保守跳过，请核实后执行 baseline remove"
+                            .into(),
+                    ),
                     directory_removed: false,
                     record_removed: false,
                     warnings: item.info.warnings.clone(),
@@ -2659,8 +3199,31 @@ mod tests {
             "INVALID_ARGUMENT"
         );
 
-        // 4) 篡改 Baseline 内部缓存内容，签名核对必须立刻拒绝
-        fs::write(bl.path.join("target/cache.bin"), b"tampered-by-outsider").unwrap();
+        // 4) 验证 Baseline 文件只读保护生效（普通写入被 OS 拒绝），外部清只读后篡改内容必须报 BASELINE_TAMPERED
+        let cache_bin = bl.path.join("target/cache.bin");
+        assert!(bl.readonly_protected);
+        assert!(fs::metadata(&cache_bin).unwrap().permissions().readonly());
+        let write_blocked = fs::write(&cache_bin, b"tampered-by-outsider").unwrap_err();
+        assert_eq!(write_blocked.kind(), std::io::ErrorKind::PermissionDenied);
+
+        // 验证派生工作空间中恢复的缓存文件已解除只读属性，可正常写入构建产物
+        assert!(
+            !fs::metadata(wt1.join("target/cache.bin"))
+                .unwrap()
+                .permissions()
+                .readonly()
+        );
+        fs::write(wt1.join("target/cache.bin"), b"ws-local-write").unwrap();
+
+        let clear_ro = |p: &Path| {
+            use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_NORMAL, SetFileAttributesW};
+            use windows::core::HSTRING;
+            unsafe {
+                SetFileAttributesW(&HSTRING::from(p.as_os_str()), FILE_ATTRIBUTE_NORMAL).unwrap();
+            }
+        };
+        clear_ro(&cache_bin);
+        fs::write(&cache_bin, b"tampered-by-outsider").unwrap();
         let mut ws3 = Workspace {
             workspace_id: operation_id(),
             name: "wt-tampered".into(),
@@ -2687,7 +3250,7 @@ mod tests {
         let tampered_err = profiles::plan(&engine, &repo, &auto_opts, &mut ws3)
             .err()
             .unwrap();
-        assert_eq!(tampered_err.code, "SOURCE_CHANGED");
+        assert_eq!(tampered_err.code, "BASELINE_TAMPERED");
 
         // 5) 新提交无匹配 Baseline 时：Auto 回退 Standard，CachedCopy 报 BASELINE_NOT_FOUND
         test_git(&fx.repo, &["add", "src.txt"]);
@@ -3683,7 +4246,7 @@ mod tests {
         assert!(src.is_some());
         drop(src);
 
-        // 4) 若事后在受管 Baseline 内人为新增硬链接，严格单链接基线读取必须拒绝。
+        // 4) 若事后在受管 Baseline 内人为新增硬链接，完整性校验必须立刻判定为 BASELINE_TAMPERED。
         fs::hard_link(
             bl.path.join("target/release/demo.exe"),
             bl.path.join("target/release/tampered-link.exe"),
@@ -3691,6 +4254,392 @@ mod tests {
         .unwrap();
         let mut ws2 = make_ws("ws-hl-tamper");
         let tamper_err = profiles::plan(&engine, &repo_obj, &opts, &mut ws2).unwrap_err();
-        assert_eq!(tamper_err.code, "UNSUPPORTED_FILE", "{tamper_err:?}");
+        assert_eq!(tamper_err.code, "BASELINE_TAMPERED", "{tamper_err:?}");
+    }
+
+    fn overwrite_same_size_preserve_timestamps_and_readonly(path: &Path, replacement: &[u8]) {
+        use std::fs::OpenOptions;
+        use std::io::Write;
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_READONLY, FILE_BASIC_INFO, FileBasicInfo, SetFileInformationByHandle,
+        };
+
+        let orig_meta = fs::metadata(path).unwrap();
+        assert_eq!(
+            orig_meta.len() as usize,
+            replacement.len(),
+            "测试篡改载荷必须与原文件字节长度完全一致"
+        );
+        let orig_handle = OpenOptions::new().read(true).open(path).unwrap();
+        let orig_basic = basic(&orig_handle).unwrap();
+        drop(orig_handle);
+
+        // 1. 外部程序清除只读属性
+        unsafe {
+            use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_NORMAL, SetFileAttributesW};
+            use windows::core::HSTRING;
+            SetFileAttributesW(&HSTRING::from(path.as_os_str()), FILE_ATTRIBUTE_NORMAL).unwrap();
+        }
+
+        // 2. 用完全相同的字节长度覆盖内容并精确回写原 mtime/atime/ctime 与只读属性
+        {
+            let mut f = OpenOptions::new().write(true).open(path).unwrap();
+            f.write_all(replacement).unwrap();
+            f.sync_all().unwrap();
+            let restore = FILE_BASIC_INFO {
+                CreationTime: orig_basic.CreationTime,
+                LastAccessTime: orig_basic.LastAccessTime,
+                LastWriteTime: orig_basic.LastWriteTime,
+                ChangeTime: 0,
+                FileAttributes: orig_basic.FileAttributes | FILE_ATTRIBUTE_READONLY.0,
+            };
+            unsafe {
+                SetFileInformationByHandle(
+                    HANDLE(f.as_raw_handle()),
+                    FileBasicInfo,
+                    (&restore as *const FILE_BASIC_INFO).cast(),
+                    std::mem::size_of_val(&restore) as u32,
+                )
+                .unwrap();
+            }
+        }
+
+        // 核对文件大小、mtime、atime 与只读属性均与原文件一致
+        let after_handle = OpenOptions::new().read(true).open(path).unwrap();
+        let after_basic = basic(&after_handle).unwrap();
+        assert_eq!(after_handle.metadata().unwrap().len(), orig_meta.len());
+        assert_eq!(after_basic.LastWriteTime, orig_basic.LastWriteTime);
+        assert_eq!(after_basic.LastAccessTime, orig_basic.LastAccessTime);
+        assert!(after_basic.FileAttributes & FILE_ATTRIBUTE_READONLY.0 != 0);
+    }
+
+    #[test]
+    fn baseline_detects_same_size_same_timestamp_content_tampering() {
+        let fx = Fixture::new();
+        let engine = Engine::new();
+        let bl = fx.capture("integrity", vec![".:cargo"], false).unwrap();
+        assert!(bl.ready);
+        assert!(bl.readonly_protected);
+        assert_eq!(bl.immutability_mode, BASELINE_IMMUTABILITY_MODE);
+        assert!(bl.entries[0].content_digest.is_some());
+        assert_eq!(bl.entries[0].file_count, Some(1));
+
+        // 篡改前深度完整性校验通过
+        let verified_ok = baseline_info_in_root_verified(
+            &fx.root,
+            &fx.volume,
+            Some(&fx.project_key),
+            &bl.baseline_id,
+            true,
+        )
+        .unwrap();
+        assert_eq!(verified_ok.status, BaselineStatus::Ready);
+        assert_eq!(verified_ok.integrity_verified, Some(true));
+        let report_ok = verify_baseline_integrity_in_root(
+            &fx.root,
+            &fx.volume,
+            Some(&fx.project_key),
+            &bl.baseline_id,
+            &CancelToken::default(),
+        )
+        .unwrap();
+        assert!(report_ok.intact);
+
+        // 外部清除只读、以相同字节长度（15 B）覆盖内容并精确回写 mtime/atime 与只读属性
+        let target_file = bl.path.join("target/cache.bin");
+        let tampered_bytes = b"TAMPER-cargo-v1"; // 与 "cached-cargo-v1" 同为 15 字节
+        overwrite_same_size_preserve_timestamps_and_readonly(&target_file, tampered_bytes);
+
+        // 1) baseline info --verify 必须检出 Tampered 状态
+        let verified_bad = baseline_info_in_root_verified(
+            &fx.root,
+            &fx.volume,
+            Some(&fx.project_key),
+            &bl.baseline_id,
+            true,
+        )
+        .unwrap();
+        assert_eq!(verified_bad.status, BaselineStatus::Tampered);
+        assert_eq!(verified_bad.integrity_verified, Some(false));
+        assert!(!verified_bad.entries_intact);
+
+        // 2) verify_baseline_integrity 必须返回 BASELINE_TAMPERED
+        let verify_err = verify_baseline_integrity_in_root(
+            &fx.root,
+            &fx.volume,
+            Some(&fx.project_key),
+            &bl.baseline_id,
+            &CancelToken::default(),
+        )
+        .unwrap_err();
+        assert_eq!(verify_err.code, "BASELINE_TAMPERED");
+
+        // 3) 派生工作空间（显式 --baseline 与自动匹配）均必须拒绝使用并返回 BASELINE_TAMPERED
+        let repo = Repo::load(&Options {
+            repo: fx.repo.clone(),
+            ..Options::default()
+        })
+        .unwrap();
+        for explicit in [Some(bl.baseline_id.clone()), None] {
+            let mut ws = Workspace {
+                workspace_id: operation_id(),
+                name: "ws-tamper".into(),
+                path: fx.root.join(operation_id()),
+                project: repo.key.clone(),
+                repo: repo.path.clone(),
+                commit: repo.oid.clone(),
+                branch: None,
+                management: fx.init_info(),
+                requested_mode: Mode::CachedCopy,
+                actual_mode: Mode::Standard,
+                baseline_id: None,
+                projects: vec![],
+                tasks: vec![],
+                transfers: vec![],
+                next_actions: vec![],
+                warnings: vec![],
+                directory_created: false,
+                workspace_created: false,
+                preparation_required: false,
+                source_ready: false,
+                cache_complete: false,
+            };
+            let err = profiles::plan(
+                &engine,
+                &repo,
+                &Options {
+                    repo: fx.repo.clone(),
+                    mode: Mode::CachedCopy,
+                    tasks: vec![".:cargo".into()],
+                    baseline: explicit,
+                    ..Options::default()
+                },
+                &mut ws,
+            )
+            .err()
+            .unwrap();
+            assert_eq!(err.code, "BASELINE_TAMPERED");
+        }
+
+        // 4) 即使已篡改且带只读属性，显式 baseline remove 仍可安全清理
+        let rm = remove_baseline_in_root(
+            &fx.root,
+            &fx.volume,
+            Some(&fx.project_key),
+            &BaselineRemoveOptions {
+                repo: fx.repo.clone(),
+                target: bl.baseline_id.clone(),
+                all: false,
+                dry_run: false,
+                cancel: CancelToken::default(),
+            },
+        )
+        .unwrap();
+        assert!(rm.directory_removed && rm.record_removed && !bl.path.exists());
+    }
+
+    #[test]
+    fn baseline_legacy_record_without_content_digest_warns_and_preserves_signature_guard() {
+        let fx = Fixture::new();
+        let engine = Engine::new();
+        let bl = fx.capture("legacy", vec![".:cargo"], false).unwrap();
+
+        // 模拟旧版 Baseline 记录（剥离 contentDigest 与 fileCount）
+        let rec_dir = Chain::open(&fx.root.join("baseline-records")).unwrap();
+        let fname = baseline_record_file(&bl.baseline_id).unwrap();
+        let mut rec = read_baseline_record(rec_dir.last(), &fname).unwrap();
+        rec.entries[0].content_digest = None;
+        rec.entries[0].file_count = None;
+        save_baseline_record(rec_dir.last(), &rec, true).unwrap();
+
+        let repo = Repo::load(&Options {
+            repo: fx.repo.clone(),
+            ..Options::default()
+        })
+        .unwrap();
+        let mut ws = Workspace {
+            workspace_id: operation_id(),
+            name: "ws-legacy".into(),
+            path: fx.root.join(operation_id()),
+            project: repo.key.clone(),
+            repo: repo.path.clone(),
+            commit: repo.oid.clone(),
+            branch: None,
+            management: fx.init_info(),
+            requested_mode: Mode::CachedCopy,
+            actual_mode: Mode::Standard,
+            baseline_id: None,
+            projects: vec![],
+            tasks: vec![],
+            transfers: vec![],
+            next_actions: vec![],
+            warnings: vec![],
+            directory_created: false,
+            workspace_created: false,
+            preparation_required: false,
+            source_ready: false,
+            cache_complete: false,
+        };
+        let src = profiles::plan(
+            &engine,
+            &repo,
+            &Options {
+                repo: fx.repo.clone(),
+                mode: Mode::CachedCopy,
+                tasks: vec![".:cargo".into()],
+                baseline: Some(bl.baseline_id.clone()),
+                ..Options::default()
+            },
+            &mut ws,
+        )
+        .unwrap();
+        assert!(src.is_some());
+        assert!(
+            ws.warnings
+                .iter()
+                .any(|w| w.contains("旧版记录") && w.contains("缺少内容哈希摘要"))
+        );
+    }
+
+    #[test]
+    fn baseline_create_blocks_active_cargo_lock_and_mid_capture_mutation_with_clean_staging() {
+        use std::sync::{Mutex, OnceLock};
+
+        let fx = Fixture::new();
+        let engine = Engine::new();
+        let repo = Repo::load(&Options {
+            repo: fx.repo.clone(),
+            ..Options::default()
+        })
+        .unwrap();
+
+        // 1) 源缓存持有 .cargo-lock 排他锁时，baseline create 必须立刻拦截且不留目录/暂存残留
+        {
+            let target_pin = Chain::open(&fx.repo.join("target")).unwrap();
+            let lock_file = open_lock_file(target_pin.last(), ".cargo-lock", true).unwrap();
+            assert!(try_lock_file(&lock_file, true).unwrap());
+            let err = create_baseline_with_layout(
+                &engine,
+                &repo,
+                fx.init_info(),
+                &BaselineCreateOptions {
+                    repo: fx.repo.clone(),
+                    name: Some("locked".into()),
+                    mode: Mode::CachedCopy,
+                    tasks: vec![".:cargo".into()],
+                    source_stable: true,
+                    ..BaselineCreateOptions::default()
+                },
+                false,
+            )
+            .unwrap_err();
+            assert_eq!(err.code, "FILE_IN_USE");
+            assert!(!fx.root.join("baselines").exists());
+        }
+
+        // 2) 采集传输期间修改源目录内容，必须返回 SOURCE_CHANGED 并彻底清理 .yugfs-* 暂存目录
+        fs::write(fx.repo.join("target/second.bin"), b"second-file-v1").unwrap();
+        static MUTATE_TARGET: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
+        let slot = MUTATE_TARGET.get_or_init(|| Mutex::new(None));
+        *slot.lock().unwrap() = Some(fx.repo.join("target/cache.bin"));
+
+        let err = create_baseline_with_layout(
+            &engine,
+            &repo,
+            fx.init_info(),
+            &BaselineCreateOptions {
+                repo: fx.repo.clone(),
+                name: Some("mutated".into()),
+                mode: Mode::CachedCopy,
+                tasks: vec![".:cargo".into()],
+                source_stable: true,
+                progress: Some(|p| {
+                    if p.stage == "transfer"
+                        && let Some(target_file) =
+                            MUTATE_TARGET.get().and_then(|m| m.lock().unwrap().take())
+                    {
+                        let _ = fs::write(target_file, b"MUTATED-DURING-CAPTURE!");
+                    }
+                }),
+                ..BaselineCreateOptions::default()
+            },
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "SOURCE_CHANGED", "{err:?}");
+
+        // 核对 Baseline 目录下没有任何 .yugfs-* 暂存目录残留
+        let bl_path = PathBuf::from(
+            err.data.as_ref().unwrap()["baseline"]["path"]
+                .as_str()
+                .unwrap(),
+        );
+        if bl_path.exists() {
+            for entry in fs::read_dir(&bl_path).unwrap() {
+                let name = entry.unwrap().file_name().to_string_lossy().to_string();
+                assert!(
+                    !name.starts_with(".yugfs-"),
+                    "失败后不应残留暂存目录：{name}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn workspace_create_explicit_baseline_still_enforces_same_commit() {
+        let fx = Fixture::new();
+        let engine = Engine::new();
+        let bl = fx.capture("commit-v1", vec![".:cargo"], false).unwrap();
+
+        // 仅修改源码 src.txt 并提交 v2（Cargo.lock 未变），验证 workspace create --baseline 仍严格拒绝跨提交
+        fs::write(fx.repo.join("src.txt"), "v2-only-source-change\n").unwrap();
+        test_git(&fx.repo, &["add", "src.txt"]);
+        test_git(&fx.repo, &["commit", "-qm", "v2"]);
+
+        let repo_v2 = Repo::load(&Options {
+            repo: fx.repo.clone(),
+            ..Options::default()
+        })
+        .unwrap();
+        let mut ws = Workspace {
+            workspace_id: operation_id(),
+            name: "ws-cross-commit".into(),
+            path: fx.root.join("ws-cross-commit"),
+            project: repo_v2.key.clone(),
+            repo: repo_v2.path.clone(),
+            commit: repo_v2.oid.clone(),
+            branch: None,
+            management: fx.init_info(),
+            requested_mode: Mode::CachedCopy,
+            actual_mode: Mode::Standard,
+            baseline_id: None,
+            projects: vec![],
+            tasks: vec![],
+            transfers: vec![],
+            next_actions: vec![],
+            warnings: vec![],
+            directory_created: false,
+            workspace_created: false,
+            preparation_required: false,
+            source_ready: false,
+            cache_complete: false,
+        };
+        let err = profiles::plan(
+            &engine,
+            &repo_v2,
+            &Options {
+                repo: fx.repo.clone(),
+                mode: Mode::CachedCopy,
+                tasks: vec![".:cargo".into()],
+                baseline: Some(bl.baseline_id.clone()),
+                ..Options::default()
+            },
+            &mut ws,
+        )
+        .err()
+        .unwrap();
+        assert_eq!(err.code, "SOURCE_CHANGED");
     }
 }

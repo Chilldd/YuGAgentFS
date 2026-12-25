@@ -8,10 +8,11 @@ use crate::{storage::platform::*, *};
 pub use apply::{BaselineApplyOptions, BaselineApplyReport, BaselineMatch, MissingPolicy};
 pub use baseline::{
     Baseline, BaselineCreateOptions, BaselineEntry, BaselineInfo, BaselineInfoOptions,
-    BaselineList, BaselineListOptions, BaselinePruneItem, BaselinePruneOptions,
-    BaselinePruneReport, BaselineRecoverItem, BaselineRecoverOptions, BaselineRecoverReport,
-    BaselineRemoveOptions, BaselineRemoveResult, BaselineStatus, baseline_info, list_baselines,
-    prune_baselines, recover_baselines, remove_baseline,
+    BaselineIntegrityEntry, BaselineIntegrityReport, BaselineList, BaselineListOptions,
+    BaselinePruneItem, BaselinePruneOptions, BaselinePruneReport, BaselineRecoverItem,
+    BaselineRecoverOptions, BaselineRecoverReport, BaselineRemoveOptions, BaselineRemoveResult,
+    BaselineStatus, baseline_info, list_baselines, prune_baselines, recover_baselines,
+    remove_baseline, verify_baseline_integrity,
 };
 use git::Repo;
 pub use git::git_version;
@@ -26,8 +27,9 @@ pub use lifecycle::{
 };
 use lifecycle::{WorkspaceLock, WorkspaceRecord, normalize_rel_path, now_ms, save_record};
 pub use profiles::{
-    Action, BuildFacts, CompatibilityResult, CompatibilityStatus, PnpmRebaseReport, Project,
-    Transfer,
+    Action, BuildFacts, CacheRootSemantics, CompatibilityResult, CompatibilityStatus,
+    FactProvenance, PnpmRebaseReport, Project, ReuseTier, StackCompatibilityPolicy, Transfer,
+    stack_compatibility_policy,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -458,6 +460,12 @@ impl Engine {
     }
     pub fn baseline_info(&self, opts: &BaselineInfoOptions) -> Result<BaselineInfo> {
         baseline_info(opts)
+    }
+    pub fn verify_baseline_integrity(
+        &self,
+        opts: &BaselineInfoOptions,
+    ) -> Result<BaselineIntegrityReport> {
+        verify_baseline_integrity(opts)
     }
     pub fn remove_baseline(&self, opts: &BaselineRemoveOptions) -> Result<BaselineRemoveResult> {
         remove_baseline(opts)

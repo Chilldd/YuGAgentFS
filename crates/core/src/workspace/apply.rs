@@ -4,9 +4,9 @@ use super::{
     Action, BaselineInfo, BaselineStatus, BuildFacts, CompatibilityStatus, Initialization, Mode,
     Options, Project, Transfer, Workspace,
     baseline::{
-        BaselineLock, ResolvedBaseline, baseline_record_file, has_entry_path, inspect_baseline,
-        load_all_baselines, read_baseline_record, select_baseline, to_resolved,
-        validate_baseline_path,
+        BaselineLock, ResolvedBaseline, baseline_record_file, ensure_baseline_integrity,
+        has_entry_path, inspect_baseline, load_all_baselines, read_baseline_record,
+        select_baseline, to_resolved, validate_baseline_path,
     },
     digest,
     git::{self, Repo, RepoRef},
@@ -231,10 +231,6 @@ pub(super) fn resolve_external_worktree_path(input: &Path) -> Result<(PathBuf, C
     Ok((resolved, resolved_chain))
 }
 
-fn supports_cross_commit(kind: &str) -> bool {
-    matches!(kind, "cargo" | "nsh")
-}
-
 fn find_baseline_facts<'a>(
     bl: &'a ResolvedBaseline,
     task: &str,
@@ -270,9 +266,9 @@ fn find_baseline_facts<'a>(
 }
 
 /// 跨 Commit 严格兼容性校验：
-/// 1. 所有待继承任务类型均支持跨 Commit 增量复用（当前仅 cargo / nsh）；
+/// 1. 按各技术栈 Profile 独立的 `StackCompatibilityPolicy` 判断是否允许显式跨提交复用（未经验证技术栈默认拒绝）；
 /// 2. 每个任务都必须在 Baseline 中存在非空 BuildFacts 且锁文件摘要非空；
-/// 3. platform + lock_graph 必须严格为 Eligible（拒绝 Unknown / Rebuild / Blocked），且 config_digest 一致。
+/// 3. 平台、锁文件、工作区配置与显式规则必须全部严格为 Eligible（拒绝 Unknown / Rebuild / Blocked）。
 fn verify_cross_commit_compatible(
     repo: &Repo,
     projects: &[Project],
@@ -302,10 +298,11 @@ fn verify_cross_commit_compatible(
             continue;
         }
         checked_any = true;
-        if !supports_cross_commit(&p.kind) {
+        let policy = build_facts::stack_compatibility_policy(&p.kind);
+        if !policy.allow_explicit_cross_commit {
             return Ok(Err(format!(
-                "任务 {task}（{}）暂不支持跨提交自动复用缓存",
-                p.kind
+                "任务 {task}（{}，策略 {:?}）不支持跨提交自动复用缓存：{}",
+                p.kind, policy.default_cross_commit_tier, policy.rationale
             )));
         }
         let bl_facts_list = find_baseline_facts(bl, &task, &full_outputs);
@@ -322,7 +319,7 @@ fn verify_cross_commit_compatible(
         }
         let rules: Vec<String> = match spec {
             Some(t) if !t.compatibility.is_empty() => t.compatibility.clone(),
-            _ => vec!["platform".into(), "lock_graph".into()],
+            _ => policy.required_rules,
         };
         for bl_facts in bl_facts_list {
             if bl_facts.lock_files.is_empty() {
@@ -333,6 +330,16 @@ fn verify_cross_commit_compatible(
             if target_facts.config_digest != bl_facts.config_digest {
                 return Ok(Err(format!(
                     "任务 {task} 的 .yug-workspace.toml 已变化，拒绝跨提交复用"
+                )));
+            }
+            if target_facts.workspace_config_digest != bl_facts.workspace_config_digest {
+                return Ok(Err(format!(
+                    "任务 {task} 的工作区构建配置已变化，拒绝跨提交复用"
+                )));
+            }
+            if target_facts.key_env_vars != bl_facts.key_env_vars {
+                return Ok(Err(format!(
+                    "任务 {task} 的受控关键构建环境变量已变化，拒绝跨提交复用"
                 )));
             }
             let compat = build_facts::evaluate_compatibility(&target_facts, bl_facts, &rules);
@@ -464,7 +471,9 @@ fn resolve_baseline_for_apply(
             )
             .at(&fresh_info.path));
         }
-        let resolved = to_resolved(&fresh_rec, read_lock);
+        // 在共享读锁保护下执行深度内容完整性校验（检出同大小同时间戳篡改）。
+        let integrity_warnings = ensure_baseline_integrity(&fresh_rec, volume, None, cancel)?;
+        let resolved = to_resolved(&fresh_rec, read_lock, integrity_warnings);
         if fresh_rec.commit == repo.oid {
             return Ok(Some((resolved, "exact")));
         }
@@ -552,7 +561,11 @@ fn resolve_baseline_for_apply(
             .iter()
             .any(|exp| has_entry_path(&fresh_rec, exp))
         {
-            return Ok(Some((to_resolved(&fresh_rec, read_lock), "exact")));
+            let integrity_warnings = ensure_baseline_integrity(&fresh_rec, volume, None, cancel)?;
+            return Ok(Some((
+                to_resolved(&fresh_rec, read_lock, integrity_warnings),
+                "exact",
+            )));
         }
     }
 
@@ -584,11 +597,15 @@ fn resolve_baseline_for_apply(
             {
                 continue;
             }
-            let resolved = to_resolved(&fresh_rec, read_lock);
+            let resolved = to_resolved(&fresh_rec, read_lock, vec![]);
             if matches!(
                 verify_cross_commit_compatible(repo, projects, cfg, explicit_tasks, &resolved)?,
                 Ok(())
             ) {
+                let integrity_warnings =
+                    ensure_baseline_integrity(&fresh_rec, volume, None, cancel)?;
+                let mut resolved = resolved;
+                resolved.warnings = integrity_warnings;
                 return Ok(Some((resolved, "compatible")));
             }
         }
@@ -954,6 +971,7 @@ fn run_apply(engine: &Engine, o: &BaselineApplyOptions, run: bool) -> Result<Bas
         ));
     };
 
+    warnings.extend(bl.warnings.iter().cloned());
     if matched_mode == "compatible" {
         let short = &bl.commit[..bl.commit.len().min(8)];
         warnings.push(format!(
@@ -1014,6 +1032,7 @@ fn run_apply(engine: &Engine, o: &BaselineApplyOptions, run: bool) -> Result<Bas
         let mut skip_task_due_to_incompat = false;
         let mut reason = "未继承，按项目准备依赖或构建";
         if matched_facts.is_empty() && has_any_entry {
+            warnings.extend(bl.warnings.iter().cloned());
             if matched_mode == "compatible" {
                 skip_task_due_to_incompat = true;
                 reason = "缺少构建事实，跨提交模式跳过继承";
@@ -1026,7 +1045,11 @@ fn run_apply(engine: &Engine, o: &BaselineApplyOptions, run: bool) -> Result<Bas
             let target_facts = build_facts::collect_facts(&repo, p, spec, &full_outputs)?;
             let rules: Vec<String> = match spec {
                 Some(t) if !t.compatibility.is_empty() => t.compatibility.clone(),
-                _ => vec!["platform".into(), "lock_graph".into()],
+                _ => vec![
+                    "platform".into(),
+                    "lock_graph".into(),
+                    "workspace_config".into(),
+                ],
             };
             let mut incompat_reasons = vec![];
             for bl_facts in matched_facts {
@@ -1034,6 +1057,7 @@ fn run_apply(engine: &Engine, o: &BaselineApplyOptions, run: bool) -> Result<Bas
                 match compat.status {
                     CompatibilityStatus::Eligible => {}
                     CompatibilityStatus::Unknown => {
+                        warnings.extend(bl.warnings.iter().cloned());
                         if matched_mode == "compatible" {
                             incompat_reasons.extend(compat.reasons);
                         } else {
@@ -1145,9 +1169,9 @@ fn run_apply(engine: &Engine, o: &BaselineApplyOptions, run: bool) -> Result<Bas
                 let (plan, signature, _) = req.filtered(filter, None)?;
                 if entry.signature != signature {
                     return Err(Error::new(
-                        "SOURCE_CHANGED",
-                        "plan",
-                        "受管 Baseline 缓存内容已变化或损坏，请重新创建 Baseline",
+                        "BASELINE_TAMPERED",
+                        "verify",
+                        "受管 Baseline 缓存元数据或内容已被外部篡改，请重新创建 Baseline",
                     )
                     .at(&from));
                 }
@@ -1527,5 +1551,240 @@ mod tests {
         let via_j2 = t.path().join("j2").join("wt-1");
         let err = resolve_external_worktree_path(&via_j2).err().unwrap();
         assert_eq!(err.code, "PATH_UNSAFE");
+    }
+
+    fn test_git(dir: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .current_dir(dir)
+            .env_clear()
+            .envs(
+                std::env::vars_os()
+                    .filter(|(k, _)| !k.to_string_lossy().to_ascii_uppercase().starts_with("GIT_")),
+            )
+            .env("GIT_CONFIG_GLOBAL", "NUL")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args([
+                "-c",
+                "user.name=ApplyTest",
+                "-c",
+                "user.email=apply@localhost",
+                "-c",
+                "core.hooksPath=NUL",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn apply_cross_commit_policy_and_tamper_detection() {
+        use super::super::baseline::{BaselineCreateOptions, create_baseline_with_layout};
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_READONLY, FILE_BASIC_INFO, FileBasicInfo, SetFileInformationByHandle,
+        };
+
+        let temp = tempfile::tempdir().unwrap();
+        let base = local(temp.path()).unwrap();
+        let repo_dir = base.join("repo");
+        let mgmt_root = base.join("mgmt");
+        fs::create_dir_all(&repo_dir).unwrap();
+        fs::create_dir_all(&mgmt_root).unwrap();
+
+        test_git(&repo_dir, &["init", "-q", "-b", "main"]);
+        test_git(&repo_dir, &["config", "--local", "core.autocrlf", "false"]);
+        fs::create_dir_all(repo_dir.join(".cargo")).unwrap();
+        for (file, data) in [
+            ("Cargo.toml", "[package]\nname='demo'\nversion='0.1.0'\n"),
+            ("Cargo.lock", "version = 3\n"),
+            (".cargo/config.toml", "[build]\njobs = 4\n"),
+            ("package.json", r#"{"name":"web"}"#),
+            ("package-lock.json", "{}"),
+            (".gitignore", "/target/\n/node_modules/\n"),
+            ("src.txt", "v1\n"),
+        ] {
+            fs::write(repo_dir.join(file), data).unwrap();
+        }
+        test_git(&repo_dir, &["add", "."]);
+        test_git(&repo_dir, &["commit", "-qm", "v1"]);
+
+        fs::create_dir_all(repo_dir.join("target")).unwrap();
+        fs::write(repo_dir.join("target/cache.bin"), b"cached-cargo-v1").unwrap();
+        fs::create_dir_all(repo_dir.join("node_modules")).unwrap();
+        fs::write(repo_dir.join("node_modules/pkg.js"), b"module.exports=1").unwrap();
+
+        let volume = capabilities(Chain::open(&repo_dir).unwrap().last())
+            .unwrap()
+            .volume;
+        let mgmt = Initialization {
+            volume,
+            root: mgmt_root,
+            needs_init: false,
+            initialized: true,
+        };
+        let repo_v1 = Repo::load(&Options {
+            repo: repo_dir.clone(),
+            ..Options::default()
+        })
+        .unwrap();
+        let engine = Engine::new();
+
+        let bl_cargo = create_baseline_with_layout(
+            &engine,
+            &repo_v1,
+            mgmt.clone(),
+            &BaselineCreateOptions {
+                repo: repo_dir.clone(),
+                name: Some("cargo-v1".into()),
+                mode: Mode::CachedCopy,
+                tasks: vec![".:cargo".into()],
+                source_stable: true,
+                ..BaselineCreateOptions::default()
+            },
+            false,
+        )
+        .unwrap();
+        let bl_npm = create_baseline_with_layout(
+            &engine,
+            &repo_v1,
+            mgmt.clone(),
+            &BaselineCreateOptions {
+                repo: repo_dir.clone(),
+                name: Some("npm-v1".into()),
+                mode: Mode::CachedCopy,
+                tasks: vec![".:npm".into()],
+                source_stable: true,
+                ..BaselineCreateOptions::default()
+            },
+            false,
+        )
+        .unwrap();
+
+        // 提交 v2（仅改动 src.txt，Cargo.lock 与 .cargo/config.toml 未变）
+        fs::write(repo_dir.join("src.txt"), "v2\n").unwrap();
+        test_git(&repo_dir, &["add", "src.txt"]);
+        test_git(&repo_dir, &["commit", "-qm", "v2"]);
+        let repo_v2 = Repo::load(&Options {
+            repo: repo_dir.clone(),
+            ..Options::default()
+        })
+        .unwrap();
+        let projects_v2 = profiles::discover(&repo_v2).unwrap();
+
+        // 1) cargo 在 --match compatible 下允许跨提交复用
+        let resolved_cargo = resolve_baseline_for_apply(
+            &mgmt,
+            &repo_v2,
+            &projects_v2,
+            &[],
+            &[".:cargo".into()],
+            Some(&bl_cargo.baseline_id),
+            BaselineMatch::Compatible,
+            &["target".into()],
+            &[],
+            &CancelToken::default(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(resolved_cargo.1, "compatible");
+        drop(resolved_cargo);
+
+        // 2) npm（SameCommitStrict 策略）在 --match compatible 下必须被拒绝
+        let npm_err = resolve_baseline_for_apply(
+            &mgmt,
+            &repo_v2,
+            &projects_v2,
+            &[],
+            &[".:npm".into()],
+            Some(&bl_npm.baseline_id),
+            BaselineMatch::Compatible,
+            &["node_modules".into()],
+            &[],
+            &CancelToken::default(),
+        )
+        .unwrap_err();
+        assert_eq!(npm_err.code, "INCOMPATIBLE_CACHE");
+
+        // 3) 提交 v3 变更 .cargo/config.toml（即使 Cargo.lock 未变），cargo 跨提交必须被拒绝
+        fs::write(repo_dir.join(".cargo/config.toml"), "[build]\njobs = 1\n").unwrap();
+        test_git(&repo_dir, &["add", ".cargo/config.toml"]);
+        test_git(&repo_dir, &["commit", "-qm", "v3-config"]);
+        let repo_v3 = Repo::load(&Options {
+            repo: repo_dir.clone(),
+            ..Options::default()
+        })
+        .unwrap();
+        let projects_v3 = profiles::discover(&repo_v3).unwrap();
+        let cfg_err = resolve_baseline_for_apply(
+            &mgmt,
+            &repo_v3,
+            &projects_v3,
+            &[],
+            &[".:cargo".into()],
+            Some(&bl_cargo.baseline_id),
+            BaselineMatch::Compatible,
+            &["target".into()],
+            &[],
+            &CancelToken::default(),
+        )
+        .unwrap_err();
+        assert_eq!(cfg_err.code, "INCOMPATIBLE_CACHE");
+
+        // 4) 同大小 + 同时间戳篡改 bl_cargo 文件内容，apply 解析必须返回 BASELINE_TAMPERED
+        let target_file = bl_cargo.path.join("target/cache.bin");
+        let orig_ro = OpenOptions::new().read(true).open(&target_file).unwrap();
+        let orig_basic = basic(&orig_ro).unwrap();
+        drop(orig_ro);
+        unsafe {
+            use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_NORMAL, SetFileAttributesW};
+            use windows::core::HSTRING;
+            SetFileAttributesW(
+                &HSTRING::from(target_file.as_os_str()),
+                FILE_ATTRIBUTE_NORMAL,
+            )
+            .unwrap();
+        }
+        {
+            let mut f = OpenOptions::new().write(true).open(&target_file).unwrap();
+            f.write_all(b"TAMPER-cargo-v1").unwrap();
+            f.sync_all().unwrap();
+            let restore = FILE_BASIC_INFO {
+                CreationTime: orig_basic.CreationTime,
+                LastAccessTime: orig_basic.LastAccessTime,
+                LastWriteTime: orig_basic.LastWriteTime,
+                ChangeTime: 0,
+                FileAttributes: orig_basic.FileAttributes | FILE_ATTRIBUTE_READONLY.0,
+            };
+            unsafe {
+                SetFileInformationByHandle(
+                    HANDLE(f.as_raw_handle()),
+                    FileBasicInfo,
+                    (&restore as *const FILE_BASIC_INFO).cast(),
+                    std::mem::size_of_val(&restore) as u32,
+                )
+                .unwrap();
+            }
+        }
+        let tamper_err = resolve_baseline_for_apply(
+            &mgmt,
+            &repo_v1,
+            &profiles::discover(&repo_v1).unwrap(),
+            &[],
+            &[".:cargo".into()],
+            Some(&bl_cargo.baseline_id),
+            BaselineMatch::Exact,
+            &["target".into()],
+            &[],
+            &CancelToken::default(),
+        )
+        .unwrap_err();
+        assert_eq!(tamper_err.code, "BASELINE_TAMPERED");
     }
 }

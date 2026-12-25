@@ -15,7 +15,7 @@ fn invalid_usage(msg: &str) -> Error {
 
 const USAGE_CREATE: &str = "用法：yugfs baseline create [--repo 路径] [--from 版本] [--name 名称] [--mode lightweight|cached-copy|auto] [--task ID] [--source 工作树] --source-stable [--trust-config] [--allow-copy] [--dry-run]";
 const USAGE_LIST: &str = "用法：yugfs baseline list [--repo 路径] [--all]";
-const USAGE_INFO: &str = "用法：yugfs baseline info <目标> [--repo 路径] [--all]";
+const USAGE_INFO: &str = "用法：yugfs baseline info <目标> [--repo 路径] [--all] [--verify]";
 const USAGE_REMOVE: &str = "用法：yugfs baseline remove <目标> [--repo 路径] [--all] [--dry-run]";
 const USAGE_PRUNE: &str = "用法：yugfs baseline prune [--repo 路径] [--all] [--keep N] [--dry-run]";
 const USAGE_RECOVER: &str = "用法：yugfs baseline recover [目标] [--repo 路径] [--all] [--dry-run]";
@@ -72,6 +72,7 @@ struct QueryArgs {
     all: bool,
     keep: Option<usize>,
     dry_run: bool,
+    verify: bool,
 }
 
 fn parse_query(
@@ -81,6 +82,7 @@ fn parse_query(
     require_target: bool,
     allow_keep: bool,
     allow_dry_run: bool,
+    allow_verify: bool,
 ) -> Result<QueryArgs> {
     let mut out = QueryArgs {
         repo: ".".into(),
@@ -88,6 +90,7 @@ fn parse_query(
         all: false,
         keep: None,
         dry_run: false,
+        verify: false,
     };
     let mut seen = std::collections::HashSet::new();
     let mut it = args.iter();
@@ -113,6 +116,7 @@ fn parse_query(
                     out.keep = Some(v);
                 }
                 "--dry-run" if allow_dry_run => out.dry_run = true,
+                "--verify" if allow_verify => out.verify = true,
                 _ => return Err(invalid_usage(usage)),
             }
         } else if allow_target && out.target.is_none() && !arg.is_empty() && !arg.starts_with('-') {
@@ -128,7 +132,7 @@ fn parse_query(
 }
 
 pub fn list(engine: &Engine, args: &[String]) -> Result<Value> {
-    let a = parse_query(args, USAGE_LIST, false, false, false, false)?;
+    let a = parse_query(args, USAGE_LIST, false, false, false, false, false)?;
     Ok(json!(engine.list_baselines(&BaselineListOptions {
         repo: a.repo,
         all: a.all,
@@ -136,17 +140,18 @@ pub fn list(engine: &Engine, args: &[String]) -> Result<Value> {
 }
 
 pub fn info(engine: &Engine, args: &[String]) -> Result<Value> {
-    let a = parse_query(args, USAGE_INFO, true, true, false, false)?;
+    let a = parse_query(args, USAGE_INFO, true, true, false, false, true)?;
     let target = a.target.ok_or_else(|| invalid_usage(USAGE_INFO))?;
     Ok(json!(engine.baseline_info(&BaselineInfoOptions {
         repo: a.repo,
         target,
         all: a.all,
+        verify: a.verify,
     })?))
 }
 
 pub fn remove(engine: &Engine, args: &[String]) -> Result<Value> {
-    let a = parse_query(args, USAGE_REMOVE, true, true, false, true)?;
+    let a = parse_query(args, USAGE_REMOVE, true, true, false, true, false)?;
     let target = a.target.ok_or_else(|| invalid_usage(USAGE_REMOVE))?;
     let cancel = super::cancellation()?;
     Ok(json!(engine.remove_baseline(&BaselineRemoveOptions {
@@ -159,7 +164,7 @@ pub fn remove(engine: &Engine, args: &[String]) -> Result<Value> {
 }
 
 pub fn prune(engine: &Engine, args: &[String]) -> Result<Value> {
-    let a = parse_query(args, USAGE_PRUNE, false, false, true, true)?;
+    let a = parse_query(args, USAGE_PRUNE, false, false, true, true, false)?;
     let cancel = super::cancellation()?;
     Ok(json!(engine.prune_baselines(&BaselinePruneOptions {
         repo: a.repo,
@@ -171,7 +176,7 @@ pub fn prune(engine: &Engine, args: &[String]) -> Result<Value> {
 }
 
 pub fn recover(engine: &Engine, args: &[String]) -> Result<Value> {
-    let a = parse_query(args, USAGE_RECOVER, true, false, false, true)?;
+    let a = parse_query(args, USAGE_RECOVER, true, false, false, true, false)?;
     let cancel = super::cancellation()?;
     Ok(json!(engine.recover_baselines(
         &BaselineRecoverOptions {
@@ -356,9 +361,19 @@ fn show_info(v: &Value) {
         v["commit"].as_str().unwrap_or("")
     );
     println!(
-        "目录存在 {}  身份匹配 {}  条目完整 {}  可清理 {}",
-        v["directoryExists"], v["identityMatched"], v["entriesIntact"], v["prunable"]
+        "目录存在 {}  身份匹配 {}  条目完整 {}  只读保护 {}  可清理 {}",
+        v["directoryExists"],
+        v["identityMatched"],
+        v["entriesIntact"],
+        v["readonlyProtected"],
+        v["prunable"]
     );
+    if !v["integrityVerified"].is_null() {
+        println!("内容完整性校验  {}", v["integrityVerified"]);
+    }
+    if let Some(mode) = v["immutabilityMode"].as_str() {
+        println!("不可变边界  {mode}");
+    }
     println!(
         "缓存总计  逻辑 {} B  克隆 {} B  写入 {} B",
         v["totalLogicalBytes"], v["totalClonedBytes"], v["totalWrittenBytes"]
@@ -528,13 +543,13 @@ mod tests {
             "--all".into(),
             "--dry-run".into(),
         ];
-        let parsed = parse_query(&args, USAGE_RECOVER, true, false, false, true).unwrap();
+        let parsed = parse_query(&args, USAGE_RECOVER, true, false, false, true, false).unwrap();
         assert_eq!(parsed.target.as_deref(), Some("bl-123"));
         assert_eq!(parsed.repo, PathBuf::from("R:\\repo"));
         assert!(parsed.all);
         assert!(parsed.dry_run);
 
-        let empty = parse_query(&[], USAGE_RECOVER, true, false, false, true).unwrap();
+        let empty = parse_query(&[], USAGE_RECOVER, true, false, false, true, false).unwrap();
         assert!(empty.target.is_none());
         assert!(!empty.all);
         assert!(!empty.dry_run);
@@ -542,10 +557,39 @@ mod tests {
         // 不支持 --keep 或重复选项
         let bad_keep: Vec<String> = vec!["--keep".into(), "1".into()];
         assert_eq!(
-            parse_query(&bad_keep, USAGE_RECOVER, true, false, false, true)
+            parse_query(&bad_keep, USAGE_RECOVER, true, false, false, true, false)
                 .err()
                 .unwrap()
                 .code,
+            "INVALID_ARGUMENT"
+        );
+
+        // baseline info 支持 --verify，非 info 命令不支持
+        let info_verify = parse_query(
+            &["bl-1".into(), "--verify".into()],
+            USAGE_INFO,
+            true,
+            true,
+            false,
+            false,
+            true,
+        )
+        .unwrap();
+        assert_eq!(info_verify.target.as_deref(), Some("bl-1"));
+        assert!(info_verify.verify);
+        assert_eq!(
+            parse_query(
+                &["--verify".into()],
+                USAGE_LIST,
+                false,
+                false,
+                false,
+                false,
+                false,
+            )
+            .err()
+            .unwrap()
+            .code,
             "INVALID_ARGUMENT"
         );
     }
