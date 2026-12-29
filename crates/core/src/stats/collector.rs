@@ -391,8 +391,41 @@ fn try_record_auto_volume_sample(
     now_ms: u64,
     force: bool,
 ) {
-    let Ok(cap) = volume::check_volume_capacity(path, 0) else {
+    let Ok(home) = volume::registry() else {
         return;
+    };
+    let _ =
+        try_record_auto_volume_sample_in(store, build, path, &home, operation_id, now_ms, force);
+}
+
+fn try_record_auto_volume_sample_in(
+    store: &mut StatsStore,
+    build: &super::event::BuildIdentity,
+    path: &std::path::Path,
+    volume_home: &std::path::Path,
+    operation_id: &str,
+    now_ms: u64,
+    force: bool,
+) -> bool {
+    let (prechecked_vid, cap) = if !force {
+        let Ok(target) = volume::capacity::resolve_volume_target_in(path, volume_home) else {
+            return false;
+        };
+        let vid = target.sample_key().to_owned();
+        if let Some(prev) = store.latest_volume_sample_time(&vid)
+            && now_ms.saturating_sub(prev) < AUTO_VOLUME_SAMPLE_MIN_INTERVAL_MS
+        {
+            return false;
+        }
+        let Ok(cap) = volume::capacity::check_resolved_volume_capacity(target, 0) else {
+            return false;
+        };
+        (Some(vid), cap)
+    } else {
+        let Ok(cap) = volume::check_volume_capacity_in(path, 0, volume_home) else {
+            return false;
+        };
+        (None, cap)
     };
     let vid = cap
         .volume_id
@@ -400,10 +433,11 @@ fn try_record_auto_volume_sample(
         .or_else(|| cap.volume_guid.clone())
         .unwrap_or_else(|| "unknown-volume".into());
     if !force
+        && prechecked_vid.as_deref() != Some(vid.as_str())
         && let Some(prev) = store.latest_volume_sample_time(&vid)
         && now_ms.saturating_sub(prev) < AUTO_VOLUME_SAMPLE_MIN_INTERVAL_MS
     {
-        return;
+        return false;
     }
     let sample = VolumeSample {
         sample_id: crate::operation_id(),
@@ -426,11 +460,150 @@ fn try_record_auto_volume_sample(
     };
     if let Err(e) = store.record_volume_sample(build, &sample) {
         record_diagnostic(format!("自动记录卷容量样本失败：{}", e.message));
+        return false;
     }
+    true
 }
 
 impl Drop for OperationCollector {
     fn drop(&mut self) {
         ACTIVE_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stats::event::BuildIdentity;
+
+    fn test_build() -> BuildIdentity {
+        BuildIdentity {
+            version: "0.1.0-test".into(),
+            git_commit: Some("0000000".into()),
+            git_dirty: Some(false),
+            build_profile: "test".into(),
+            target_triple: "x86_64-pc-windows-msvc".into(),
+            build_id: "0.1.0-test-0000000-test".into(),
+            stats_schema_version: STATS_SCHEMA_VERSION,
+        }
+    }
+
+    fn count_volume_samples(store: &StatsStore, volume_id: &str) -> i64 {
+        store
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM volume_samples WHERE volume_id = ?1",
+                rusqlite::params![volume_id],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn auto_volume_sample_throttle_hit_miss_force_and_fallback_in_temp_store() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = StatsConfig::with_home(tmp.path().join("stats-home")).unwrap();
+        let mut store = StatsStore::open_write(&cfg).unwrap();
+        let build = test_build();
+
+        let probe_dir = tmp.path().join("probe");
+        std::fs::create_dir_all(&probe_dir).unwrap();
+        let empty_vol_home = tmp.path().join("vol-home-empty");
+
+        let guid =
+            volume::capacity::resolve_volume_sample_key_in(&probe_dir, &empty_vol_home).unwrap();
+        let t0 = 1_750_000_000_000u64;
+
+        // 首次未命中：写入样本（非受管卷使用 GUID）
+        assert!(try_record_auto_volume_sample_in(
+            &mut store,
+            &build,
+            &probe_dir,
+            &empty_vol_home,
+            "op-1",
+            t0,
+            false,
+        ));
+        assert_eq!(count_volume_samples(&store, &guid), 1);
+
+        // 60 秒内限频命中：跳过探测且不写入
+        assert!(!try_record_auto_volume_sample_in(
+            &mut store,
+            &build,
+            &probe_dir,
+            &empty_vol_home,
+            "op-2",
+            t0 + 30_000,
+            false,
+        ));
+        assert_eq!(count_volume_samples(&store, &guid), 1);
+
+        // 强制采样：绕过 60 秒限频立即写入
+        assert!(try_record_auto_volume_sample_in(
+            &mut store,
+            &build,
+            &probe_dir,
+            &empty_vol_home,
+            "op-3",
+            t0 + 30_000,
+            true,
+        ));
+        assert_eq!(count_volume_samples(&store, &guid), 2);
+
+        // 超过 60 秒窗口：再次写入
+        assert!(try_record_auto_volume_sample_in(
+            &mut store,
+            &build,
+            &probe_dir,
+            &empty_vol_home,
+            "op-4",
+            t0 + 95_000,
+            false,
+        ));
+        assert_eq!(count_volume_samples(&store, &guid), 3);
+
+        // 伪造受管记录回退为非受管卷时，补检实际 GUID 仍能命中 60 秒限频
+        let forged_home = tmp.path().join("vol-home-forged");
+        std::fs::create_dir_all(&forged_home).unwrap();
+        let forged_record = volume::Record {
+            volume_id: "beef0001-1".into(),
+            root: tmp.path().join("missing-root"),
+            host_id: crate::storage::platform::Id(0, [0; 16]),
+            image_id: crate::storage::platform::Id(0, [0; 16]),
+            entry_id: crate::storage::platform::Id(0, [0; 16]),
+            virtual_disk_id: "00000000-0000-0000-0000-000000000001".into(),
+            volume_guid: guid.clone(),
+            virtual_bytes: 50 << 30,
+            partition_offset: None,
+            partition_length: None,
+            sparse: Some(true),
+        };
+        std::fs::write(
+            forged_home.join("beef0001-1.json"),
+            serde_json::to_vec(&forged_record).unwrap(),
+        )
+        .unwrap();
+        assert!(!try_record_auto_volume_sample_in(
+            &mut store,
+            &build,
+            &probe_dir,
+            &forged_home,
+            "op-5",
+            t0 + 100_000,
+            false,
+        ));
+        assert_eq!(count_volume_samples(&store, &guid), 3);
+        assert_eq!(count_volume_samples(&store, "beef0001-1"), 0);
+
+        // 不存在路径静默跳过
+        assert!(!try_record_auto_volume_sample_in(
+            &mut store,
+            &build,
+            &tmp.path().join("non-existent"),
+            &empty_vol_home,
+            "op-6",
+            t0 + 200_000,
+            false,
+        ));
     }
 }

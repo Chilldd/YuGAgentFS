@@ -382,6 +382,10 @@ pub fn final_path(f: &File) -> Result<String> {
     String::from_utf16(&buf[..len]).map_err(|_| unsafe_path("无法无损表示路径"))
 }
 pub(crate) fn capabilities(f: &File) -> Result<Capabilities> {
+    describe(&volume_guid_of(f)?)
+}
+
+pub(crate) fn volume_guid_of(f: &File) -> Result<String> {
     let path = final_path(f)?;
     let guid = path
         .split_once("}\\")
@@ -389,7 +393,7 @@ pub(crate) fn capabilities(f: &File) -> Result<Capabilities> {
         .0
         .to_owned()
         + "}\\";
-    describe(&guid)
+    Ok(guid)
 }
 pub(crate) fn describe(guid: &str) -> Result<Capabilities> {
     let root = HSTRING::from(guid);

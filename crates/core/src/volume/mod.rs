@@ -137,9 +137,13 @@ pub(crate) fn read_record(id: &str) -> Result<Record> {
 }
 
 pub(crate) fn read_record_in(id: &str, reg: &Path) -> Result<Record> {
-    let name = record_name(id)?;
     let parent = Chain::plain(reg)?;
-    let f = child(parent.last(), &name, None, true)?;
+    read_record_from_dir(id, parent.last())
+}
+
+fn read_record_from_dir(id: &str, parent: &File) -> Result<Record> {
+    let name = record_name(id)?;
+    let f = child(parent, &name, None, true)?;
     reject_link(&f)?;
     let rec: Record = serde_json::from_reader(f).map_err(|_| unsafe_path("登记记录损坏"))?;
     if rec.volume_id != id || local(&rec.root)? != rec.root {

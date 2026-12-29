@@ -3,10 +3,13 @@
 //! 即使 ReFS 动态 VHDX 卷内显示仍有上百 GiB 可用空间，一旦其底层宿主 NTFS 分区剩余空间不足，
 //! 动态 VHDX 扩容仍会触发写入失败或卷脱机；本模块统一汇总卷内空间、宿主空间和 VHDX 膨胀指标，
 //! 区分告警阈值与硬阻断阈值，供 `volume create`、`doctor` 及上层 `baseline`/`workspace` 调用。
-use super::{Volume, list_in, registry};
+use super::{RealVolumeOps, Record, Volume, ops, read_record_from_dir, registry};
 use crate::{Error, Result, storage::platform::*};
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 /// 宿主 NTFS 硬阻断剩余空间底线（1 GiB）。
 pub const HOST_FREE_BLOCK_BYTES: u64 = 1 << 30;
@@ -387,31 +390,93 @@ pub fn check_volume_capacity(path: &Path, required_bytes: u64) -> Result<Capacit
     check_volume_capacity_in(path, required_bytes, &reg)
 }
 
-/// 在指定登记目录下检查任意路径所在卷与宿主容量状况。
-pub fn check_volume_capacity_in(
-    path: &Path,
-    required_bytes: u64,
-    home: &Path,
-) -> Result<CapacityReport> {
+fn find_matching_records_in(home: &Path, volume_guid: &str) -> Result<Vec<Record>> {
+    let mut matches = Vec::new();
+    if !home.try_exists()? {
+        return Ok(matches);
+    }
+    let Ok(dir) = Chain::plain(home) else {
+        return Ok(matches);
+    };
+    let Ok(entries) = fs::read_dir(home) else {
+        return Ok(matches);
+    };
+    for entry_res in entries {
+        let Ok(de) = entry_res else {
+            continue;
+        };
+        let path = de.path();
+        if path.is_file() && path.extension().is_some_and(|s| s == "json") {
+            let key = path.file_stem().unwrap_or_default().to_string_lossy();
+            if let Ok(rec) = read_record_from_dir(&key, dir.last())
+                && rec.volume_guid.eq_ignore_ascii_case(volume_guid)
+            {
+                matches.push(rec);
+            }
+        }
+    }
+    drop(dir);
+    Ok(matches)
+}
+
+/// 轻量卷识别上下文：供自动容量采样先检查 60 秒限频，未命中时直接复用已解析的卷 GUID 与登记记录。
+pub(crate) struct ResolvedVolumeTarget {
+    normalized: PathBuf,
+    volume_guid: String,
+    matched_records: Vec<Record>,
+    sample_key: String,
+}
+
+impl ResolvedVolumeTarget {
+    pub(crate) fn sample_key(&self) -> &str {
+        &self.sample_key
+    }
+}
+
+/// 轻量识别任意路径所在卷的采样键：受管卷返回登记 `volume_id`，非受管卷返回卷 GUID。
+///
+/// 仅解析目标路径卷 GUID 并匹配本地登记 JSON，不执行 VHD 打开、磁盘身份校验、全量卷枚举或空间查询，
+/// 供自动容量采样在 60 秒限频命中时快速短路；未命中时可通过 `check_resolved_volume_capacity` 直接复用。
+pub(crate) fn resolve_volume_target_in(path: &Path, home: &Path) -> Result<ResolvedVolumeTarget> {
     let normalized = local(path)?;
     let chain = Chain::open(&normalized)?;
-    let caps = capabilities(chain.last())?;
+    let volume_guid = volume_guid_of(chain.last())?;
+    let matched_records = find_matching_records_in(home, &volume_guid)?;
+    let sample_key = matched_records
+        .first()
+        .map(|rec| rec.volume_id.clone())
+        .unwrap_or_else(|| volume_guid.clone());
+    Ok(ResolvedVolumeTarget {
+        normalized,
+        volume_guid,
+        matched_records,
+        sample_key,
+    })
+}
 
-    let matched = if home.try_exists()? {
-        list_in(home).ok().and_then(|inv| {
-            inv.volumes
-                .into_iter()
-                .find(|v| v.managed && v.volume_guid.eq_ignore_ascii_case(&caps.volume))
-        })
-    } else {
-        None
+#[cfg(test)]
+pub(crate) fn resolve_volume_sample_key_in(path: &Path, home: &Path) -> Result<String> {
+    Ok(resolve_volume_target_in(path, home)?.sample_key)
+}
+
+/// 复用已识别的目标卷上下文执行单卷容量检查（避免重复路径规范化、目录链打开与登记目录扫描）。
+pub(crate) fn check_resolved_volume_capacity(
+    target: ResolvedVolumeTarget,
+    required_bytes: u64,
+) -> Result<CapacityReport> {
+    let matched = target
+        .matched_records
+        .iter()
+        .find_map(|rec| ops::probe_record(rec, &RealVolumeOps).ok());
+    let caps = match matched.as_ref().and_then(|v| v.capabilities.as_ref()) {
+        Some(caps) => caps.clone(),
+        None => describe(&target.volume_guid)?,
     };
-
     let snapshot = if let Some(v) = matched {
         CapacitySnapshot {
-            path: Some(normalized),
+            path: Some(target.normalized),
             volume_id: Some(v.volume_id),
-            volume_guid: Some(caps.volume),
+            volume_guid: Some(target.volume_guid),
             managed: true,
             volume_free_bytes: caps.free_bytes,
             volume_used_bytes: v.volume_used_bytes,
@@ -423,11 +488,10 @@ pub fn check_volume_capacity_in(
             is_physical_dev_drive: v.is_physical_dev_drive,
         }
     } else {
-        let is_physical_dev_drive = caps.can_clone();
         CapacitySnapshot {
-            path: Some(normalized),
+            path: Some(target.normalized),
             volume_id: None,
-            volume_guid: Some(caps.volume),
+            volume_guid: Some(caps.volume.clone()),
             managed: false,
             volume_free_bytes: caps.free_bytes,
             volume_used_bytes: None,
@@ -436,10 +500,20 @@ pub fn check_volume_capacity_in(
             image_length: None,
             host_allocated_bytes: None,
             image_sparse: None,
-            is_physical_dev_drive,
+            is_physical_dev_drive: caps.can_clone(),
         }
     };
     Ok(evaluate_capacity(&snapshot, required_bytes))
+}
+
+/// 在指定登记目录下检查任意路径所在卷与宿主容量状况。
+pub fn check_volume_capacity_in(
+    path: &Path,
+    required_bytes: u64,
+    home: &Path,
+) -> Result<CapacityReport> {
+    let target = resolve_volume_target_in(path, home)?;
+    check_resolved_volume_capacity(target, required_bytes)
 }
 
 /// 执行容量预检并在触发硬阻断时返回 `DISK_FULL` 错误（附带结构化 `CapacityReport`）。
@@ -552,5 +626,79 @@ mod tests {
         assert_eq!(report.reclaimable_estimate_bytes, Some(8 << 30));
         assert_eq!(report.bloat_ratio, Some(5.0));
         assert!(report.issues.iter().any(|i| i.code == "VHDX_BLOAT"));
+    }
+
+    #[test]
+    fn single_volume_lookup_resolves_key_and_falls_back_on_invalid_identity() {
+        let tmp = tempfile::tempdir().unwrap();
+        let probe_dir = tmp.path().join("probe");
+        fs::create_dir_all(&probe_dir).unwrap();
+        let empty_home = tmp.path().join("empty-home");
+
+        // 1. 登记目录不存在时，轻量识别返回卷 GUID，容量查询返回非受管卷报告
+        let guid = resolve_volume_sample_key_in(&probe_dir, &empty_home).unwrap();
+        assert!(guid.starts_with(r"\\?\Volume{"), "unexpected guid: {guid}");
+        let cap_unmanaged = check_volume_capacity_in(&probe_dir, 0, &empty_home).unwrap();
+        assert!(!cap_unmanaged.managed);
+        assert_eq!(cap_unmanaged.volume_id, None);
+        assert_eq!(cap_unmanaged.volume_guid.as_deref(), Some(guid.as_str()));
+        assert!(cap_unmanaged.volume_free_bytes.is_some());
+
+        // 2. 登记目录含多个无关损坏记录 + 一条匹配 GUID 但身份伪造的记录
+        let fake_home = tmp.path().join("fake-home");
+        fs::create_dir_all(&fake_home).unwrap();
+        for i in 0..5 {
+            let unrelated = Record {
+                volume_id: format!("deadbeef-{i}"),
+                root: tmp.path().join(format!("missing-host-{i}")),
+                host_id: Id(0, [0; 16]),
+                image_id: Id(0, [0; 16]),
+                entry_id: Id(0, [0; 16]),
+                virtual_disk_id: "00000000-0000-0000-0000-000000000000".into(),
+                volume_guid: format!(r"\\?\Volume{{00000000-0000-0000-0000-00000000000{i}}}\"),
+                virtual_bytes: 50 << 30,
+                partition_offset: None,
+                partition_length: None,
+                sparse: Some(true),
+            };
+            fs::write(
+                fake_home.join(format!("deadbeef-{i}.json")),
+                serde_json::to_vec(&unrelated).unwrap(),
+            )
+            .unwrap();
+        }
+        let forged = Record {
+            volume_id: "feedbeef-1".into(),
+            root: tmp.path().join("missing-forged-host"),
+            host_id: Id(0, [0; 16]),
+            image_id: Id(0, [0; 16]),
+            entry_id: Id(0, [0; 16]),
+            virtual_disk_id: "00000000-0000-0000-0000-000000000009".into(),
+            volume_guid: guid.clone(),
+            virtual_bytes: 50 << 30,
+            partition_offset: None,
+            partition_length: None,
+            sparse: Some(true),
+        };
+        fs::write(
+            fake_home.join("feedbeef-1.json"),
+            serde_json::to_vec(&forged).unwrap(),
+        )
+        .unwrap();
+
+        // 轻量识别命中登记 volume_id；完整容量检查因身份校验失败而安全回退为非受管卷
+        assert_eq!(
+            resolve_volume_sample_key_in(&probe_dir, &fake_home).unwrap(),
+            "feedbeef-1"
+        );
+        let cap_fallback = check_volume_capacity_in(&probe_dir, 0, &fake_home).unwrap();
+        assert!(!cap_fallback.managed);
+        assert_eq!(cap_fallback.volume_id, None);
+        assert_eq!(cap_fallback.volume_guid.as_deref(), Some(guid.as_str()));
+
+        // 3. 目标路径不存在时保持错误语义
+        let missing = tmp.path().join("does-not-exist");
+        assert!(resolve_volume_sample_key_in(&missing, &empty_home).is_err());
+        assert!(check_volume_capacity_in(&missing, 0, &empty_home).is_err());
     }
 }

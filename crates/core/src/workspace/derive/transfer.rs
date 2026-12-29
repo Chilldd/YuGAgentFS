@@ -110,7 +110,7 @@ pub(super) fn target_conflict(root: &Path, rel: &str) -> Result<bool> {
 pub(super) struct TargetGitProtection {
     pub head_oid: String,
     pub index_stage_fingerprint: String,
-    pub protected: HashSet<String>,
+    pub protected: TrackedPathIndex,
 }
 
 pub(super) fn capture_target_git_protection(root: &Path) -> Result<TargetGitProtection> {
@@ -127,14 +127,15 @@ pub(super) fn capture_target_git_protection(root: &Path) -> Result<TargetGitProt
         .at(root));
     }
     let head_oid = git::resolve(root, "HEAD")?;
-    let mut protected: HashSet<String> = git::list_tree_entries(root, &head_oid)?
-        .into_iter()
-        .map(|e| normalize_rel_path(&e.path).to_lowercase())
-        .collect();
+    let mut protected = TrackedPathIndex::from_paths(
+        git::list_tree_entries(root, &head_oid)?
+            .into_iter()
+            .map(|e| e.path),
+    );
     let ls_stage = git::git(root, &["ls-files", "--stage", "-z"])?;
     for entry in ls_stage.split('\0').filter(|s| !s.is_empty()) {
         if let Some((_, p)) = entry.split_once('\t') {
-            protected.insert(normalize_rel_path(p).to_lowercase());
+            protected.insert(p);
         }
     }
     for p in status
@@ -143,7 +144,7 @@ pub(super) fn capture_target_git_protection(root: &Path) -> Result<TargetGitProt
         .chain(status.staged_deleted.iter())
         .chain(status.conflicted.iter())
     {
-        protected.insert(normalize_rel_path(p).to_lowercase());
+        protected.insert(p);
     }
     let index_stage_fingerprint = format!("{:x}", Sha256::digest(ls_stage.as_bytes()));
     Ok(TargetGitProtection {
@@ -154,23 +155,14 @@ pub(super) fn capture_target_git_protection(root: &Path) -> Result<TargetGitProt
 }
 
 #[cfg(test)]
-pub(super) fn protected_paths(root: &Path) -> Result<HashSet<String>> {
+pub(super) fn protected_paths(root: &Path) -> Result<TrackedPathIndex> {
     Ok(capture_target_git_protection(root)?.protected)
 }
 
 /// 目录是否与受保护文件路径直接冲突（即该目录名本身是受保护文件，或其某个祖先是受保护文件）。
 /// 若受保护文件位于该目录之下（如 `src/main.rs`），目录本身不冲突，应安全深入过滤其子项。
-fn dir_blocked_by_protected(rel: &str, protected: &HashSet<String>) -> bool {
-    let norm = normalize_rel_path(rel).to_lowercase();
-    if norm.is_empty() || protected.contains(&norm) {
-        return true;
-    }
-    for (idx, _) in norm.match_indices('/') {
-        if protected.contains(&norm[..idx]) {
-            return true;
-        }
-    }
-    false
+fn dir_blocked_by_protected(rel: &str, protected: &TrackedPathIndex) -> bool {
+    protected.blocks_dir(rel)
 }
 
 pub(super) type OnDirsPreparedCallback<'a> =
@@ -178,7 +170,7 @@ pub(super) type OnDirsPreparedCallback<'a> =
 
 /// 供 External Apply 精确记录归属信息与回调的跟踪结构。
 pub(super) struct TransferOwnershipTracker<'a> {
-    pub protected: Option<&'a HashSet<String>>,
+    pub protected: Option<&'a TrackedPathIndex>,
     pub staging_prefix: String,
     pub existing_dirs: Vec<(String, Id)>,
     pub created_dirs: Vec<(String, Id)>,
@@ -188,7 +180,7 @@ pub(super) struct TransferOwnershipTracker<'a> {
 }
 
 impl<'a> TransferOwnershipTracker<'a> {
-    pub(super) fn new(protected: Option<&'a HashSet<String>>, staging_prefix: String) -> Self {
+    pub(super) fn new(protected: Option<&'a TrackedPathIndex>, staging_prefix: String) -> Self {
         Self {
             protected,
             staging_prefix,

@@ -238,9 +238,9 @@ mod policy;
 mod transfer;
 use consistency::fingerprint_rel_paths;
 pub(super) use consistency::{source_lease, tree_stamp};
-use policy::conflicts_with_tracked;
 pub(super) use policy::excluded_extra;
 pub(crate) use policy::is_sensitive_path;
+use policy::{TrackedPathIndex, conflicts_with_tracked};
 use transfer::*;
 fn record_skip_reason(reasons: &mut Vec<ReasonCount>, reason: &str, rel: &str) {
     if let Some(existing) = reasons.iter_mut().find(|r| r.reason == reason) {
@@ -519,13 +519,12 @@ fn derive_workspace_inner(engine: &Engine, opts: &DeriveOptions) -> Result<Deriv
                 };
                 // 检查目标树中是否有 Windows 大小写冲突
                 let target_entries = git::list_tree_entries(&repo_ref.path, &oid)?;
-                let tracked_lower: HashSet<String> = target_entries
-                    .iter()
-                    .map(|e| e.path.to_ascii_lowercase())
-                    .collect();
 
                 let mut extra_inherit = vec![];
                 if inherit {
+                    let tracked_index = TrackedPathIndex::from_paths(
+                        target_entries.iter().map(|e| e.path.as_str()),
+                    );
                     let ignored_list: &[String] = before
                         .as_ref()
                         .map(|(_, _, st)| st.ignored.as_slice())
@@ -533,7 +532,7 @@ fn derive_workspace_inner(engine: &Engine, opts: &DeriveOptions) -> Result<Deriv
                     collect_ignored_candidates(
                         &opts.inherit_ignored,
                         ignored_list,
-                        &tracked_lower,
+                        &tracked_index,
                         &mut extra_inherit,
                         &mut skip_reasons,
                     )?;
@@ -587,10 +586,8 @@ fn derive_workspace_inner(engine: &Engine, opts: &DeriveOptions) -> Result<Deriv
                         .at(&repo_ref.path));
                 }
                 let head_entries = git::list_tree_entries(&repo_ref.path, &head_oid)?;
-                let tracked_lower: HashSet<String> = head_entries
-                    .iter()
-                    .map(|e| e.path.to_ascii_lowercase())
-                    .collect();
+                let tracked_index =
+                    TrackedPathIndex::from_paths(head_entries.iter().map(|e| e.path.as_str()));
 
                 let mut overlays = BTreeSet::new();
                 for f in &st.unstaged_modified {
@@ -618,7 +615,7 @@ fn derive_workspace_inner(engine: &Engine, opts: &DeriveOptions) -> Result<Deriv
                 collect_ignored_candidates(
                     inherit_ignored,
                     &st.ignored,
-                    &tracked_lower,
+                    &tracked_index,
                     &mut ignored_selected,
                     &mut skip_reasons,
                 )?;
@@ -1024,7 +1021,7 @@ fn derive_workspace_inner(engine: &Engine, opts: &DeriveOptions) -> Result<Deriv
 fn collect_ignored_candidates(
     policy: &InheritIgnoredPolicy,
     ignored_from_git: &[String],
-    tracked_lower: &HashSet<String>,
+    tracked: &TrackedPathIndex,
     out: &mut Vec<String>,
     skip_reasons: &mut Vec<ReasonCount>,
 ) -> Result<()> {
@@ -1040,7 +1037,7 @@ fn collect_ignored_candidates(
                     record_skip_reason(skip_reasons, "sensitive-file", &norm);
                     continue;
                 }
-                if conflicts_with_tracked(&norm, tracked_lower) {
+                if conflicts_with_tracked(&norm, tracked) {
                     record_skip_reason(skip_reasons, "tracked-path-conflict", &norm);
                     continue;
                 }
@@ -1058,7 +1055,7 @@ fn collect_ignored_candidates(
                 if excluded_extra(Path::new(&norm)) {
                     return Err(unsafe_path("显式继承路径包含敏感文件").at(&norm));
                 }
-                if conflicts_with_tracked(&norm, tracked_lower) {
+                if conflicts_with_tracked(&norm, tracked) {
                     return Err(unsafe_path("显式继承路径与 Git 跟踪路径冲突").at(&norm));
                 }
                 out.push(norm);
@@ -1804,9 +1801,7 @@ mod tests {
 
     #[test]
     fn tracked_conflict_catches_exact_ancestor_and_descendant() {
-        let mut tracked = HashSet::new();
-        tracked.insert("src/main.rs".to_owned());
-        tracked.insert("assets/hero.png".to_owned());
+        let tracked = TrackedPathIndex::from_paths(["src/main.rs", "assets/hero.png"]);
         assert!(conflicts_with_tracked("src/main.rs", &tracked));
         assert!(conflicts_with_tracked("SRC/MAIN.RS", &tracked));
         assert!(conflicts_with_tracked("src", &tracked));
@@ -1840,8 +1835,7 @@ mod tests {
 
     #[test]
     fn explicit_inherit_paths_rejects_sensitive_and_tracked_conflict() {
-        let mut tracked = HashSet::new();
-        tracked.insert("src/lib.rs".to_owned());
+        let tracked = TrackedPathIndex::from_paths(["src/lib.rs"]);
         let mut out = vec![];
         let mut skips = vec![];
 
@@ -1868,7 +1862,7 @@ mod tests {
 
     #[test]
     fn safe_default_skips_sensitive_and_records_reason() {
-        let tracked = HashSet::new();
+        let tracked = TrackedPathIndex::default();
         let ignored = vec![".env".into(), "certs/a.pem".into(), "dist/app.js".into()];
         let mut out = vec![];
         let mut skips = vec![];
