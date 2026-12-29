@@ -42,6 +42,147 @@ pub struct FileExtentSummary {
     pub physical_ranges: Vec<(u64, u64)>,
     /// 未分配（稀疏空洞）或延迟分配（未刷盘，LCN < 0）的簇数量。
     pub unallocated_or_delayed_clusters: u64,
+    /// 按 VCN 升序排列的原始映射区间；`lcn < 0` 时未提供空洞/延迟的可靠区分。
+    pub mappings: Vec<ExtentRun>,
+    /// 映射是否从 VCN 0 连续覆盖整个逻辑文件范围；缺失、重叠或截断时为 false。
+    pub mapping_complete: bool,
+}
+
+/// 单个连续映射区间。`lcn < 0` 表示该 VCN 区间未映射到物理簇。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtentRun {
+    /// 起始逻辑簇号。
+    pub vcn_start: u64,
+    /// 起始物理簇号；空洞或延迟分配为 -1。
+    pub lcn: i64,
+    /// 连续簇数。
+    pub clusters: u64,
+}
+
+/// 文件在某个逻辑位置的映射分类。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ExtentKind {
+    /// 已映射到物理簇。
+    Mapped,
+    /// 已确认的稀疏洞（文件带稀疏属性且该位置为空洞）。
+    SparseHole,
+    /// 尚未落盘的延迟分配（仅在调用方有证据确认时使用）。
+    Delayed,
+    /// 无法可靠区分空洞与延迟分配（缺稀疏属性信息或映射不完整）。
+    Unknown,
+}
+
+/// 将按 VCN 升序的映射区间整理为覆盖 `[0, logical_clusters)` 的完整分段列表。
+/// 未知位置显式补为 `ExtentKind::Unknown`，绝不把空洞或缺失映射当作已映射簇。
+#[allow(dead_code)]
+pub(crate) fn normalize_mappings(
+    logical_clusters: u64,
+    mappings: &[ExtentRun],
+) -> Vec<(u64, u64, ExtentKind, i64)> {
+    let mut sorted: Vec<ExtentRun> = mappings
+        .iter()
+        .copied()
+        .filter(|r| r.clusters > 0)
+        .collect();
+    sorted.sort_unstable_by_key(|r| r.vcn_start);
+    let mut out = Vec::new();
+    let mut cursor = 0u64;
+    for run in sorted {
+        if run.vcn_start < cursor || run.vcn_start >= logical_clusters {
+            continue;
+        }
+        if run.vcn_start > cursor {
+            out.push((cursor, run.vcn_start, ExtentKind::Unknown, -1));
+        }
+        let end = run
+            .vcn_start
+            .saturating_add(run.clusters)
+            .min(logical_clusters);
+        let kind = if run.lcn >= 0 {
+            ExtentKind::Mapped
+        } else {
+            // FSCTL_GET_RETRIEVAL_POINTERS 对稀疏洞与延迟分配都可能返回负 LCN；
+            // 仅凭区间无法可靠区分时保留 Unknown，避免把空洞误报为延迟分配。
+            ExtentKind::Unknown
+        };
+        out.push((run.vcn_start, end, kind, run.lcn));
+        cursor = end;
+    }
+    if cursor < logical_clusters {
+        out.push((cursor, logical_clusters, ExtentKind::Unknown, -1));
+    }
+    out
+}
+
+/// 两个文件的逻辑位置共享结果（单位：簇）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(dead_code)]
+pub(crate) struct PositionalSharing {
+    /// 在双方对应 VCN 位置指向相同物理 LCN 的簇数。
+    pub(crate) shared_clusters: u64,
+    /// 一方或双方未映射到物理簇的簇数（空洞/延迟分配/未知）。
+    pub(crate) unmapped_clusters: u64,
+    /// 双方都已映射但对应 LCN 不同的簇数。
+    pub(crate) distinct_clusters: u64,
+    /// 切分后的区间段数。
+    pub(crate) segments: u64,
+}
+
+/// 按双方 VCN 区间边界切分，比较源/目标各自偏移处的映射。
+/// 仅当两侧在同一卷且对应位置指向同一物理 LCN 时判为已共享。
+/// 计算两个文件在对应 VCN 位置已共享的簇数（要求文件逻辑长度一致）。
+#[allow(dead_code)]
+pub(crate) fn shared_mapped_clusters_at_positions(
+    a_clusters: u64,
+    a_runs: &[ExtentRun],
+    b_runs: &[ExtentRun],
+) -> PositionalSharing {
+    compare_positional_sharing(a_clusters, a_runs, a_clusters, b_runs)
+}
+
+#[allow(dead_code)]
+pub(crate) fn compare_positional_sharing(
+    src_logical_clusters: u64,
+    src_runs: &[ExtentRun],
+    dst_logical_clusters: u64,
+    dst_runs: &[ExtentRun],
+) -> PositionalSharing {
+    let total = src_logical_clusters.min(dst_logical_clusters);
+    let src = normalize_mappings(total, src_runs);
+    let dst = normalize_mappings(total, dst_runs);
+    let mut out = PositionalSharing::default();
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < src.len() && j < dst.len() {
+        let (ss, se, skind, slcn) = src[i];
+        let (ds, de, dkind, dlcn) = dst[j];
+        let start = ss.max(ds);
+        let end = se.min(de);
+        if end > start {
+            let len = end - start;
+            out.segments += 1;
+            match (skind, dkind) {
+                (ExtentKind::Mapped, ExtentKind::Mapped) => {
+                    let s_pos = (slcn as u64).saturating_add(start - ss);
+                    let d_pos = (dlcn as u64).saturating_add(start - ds);
+                    if s_pos == d_pos {
+                        out.shared_clusters = out.shared_clusters.saturating_add(len);
+                    } else {
+                        out.distinct_clusters = out.distinct_clusters.saturating_add(len);
+                    }
+                }
+                _ => out.unmapped_clusters = out.unmapped_clusters.saturating_add(len),
+            }
+        }
+        if se <= de {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    out
 }
 
 /// 深度物理簇探测选项。
@@ -88,12 +229,15 @@ pub fn query_file_extents(f: &File) -> Result<FileExtentSummary> {
     }
     let logical_bytes = u64::try_from(st.EndOfFile).unwrap_or(0);
     let allocated_bytes = u64::try_from(st.AllocationSize).unwrap_or(0);
+    let cluster_bytes = capabilities(f)?.cluster_bytes.max(1);
     if logical_bytes == 0 || st.Directory {
         return Ok(FileExtentSummary {
             logical_bytes,
             allocated_bytes,
             physical_ranges: Vec::new(),
             unallocated_or_delayed_clusters: 0,
+            mappings: Vec::new(),
+            mapping_complete: true,
         });
     }
 
@@ -103,6 +247,7 @@ pub fn query_file_extents(f: &File) -> Result<FileExtentSummary> {
     let mut start_vcn: i64 = 0;
     let mut physical_ranges: Vec<(u64, u64)> = Vec::new();
     let mut unallocated_or_delayed_clusters = 0u64;
+    let mut mappings: Vec<ExtentRun> = Vec::new();
 
     loop {
         let input = STARTING_VCN_INPUT_BUFFER {
@@ -156,6 +301,13 @@ pub fn query_file_extents(f: &File) -> Result<FileExtentSummary> {
             let lcn = i64::from_le_bytes(raw[off + 8..off + 16].try_into().unwrap());
             if next_vcn > cur_vcn {
                 let clusters = (next_vcn - cur_vcn) as u64;
+                if cur_vcn >= 0 {
+                    mappings.push(ExtentRun {
+                        vcn_start: cur_vcn as u64,
+                        lcn,
+                        clusters,
+                    });
+                }
                 if lcn < 0 {
                     unallocated_or_delayed_clusters =
                         unallocated_or_delayed_clusters.saturating_add(clusters);
@@ -184,12 +336,38 @@ pub fn query_file_extents(f: &File) -> Result<FileExtentSummary> {
     }
 
     merge_ranges(&mut physical_ranges);
+    mappings.sort_unstable_by_key(|r| r.vcn_start);
+    let expected_clusters = logical_bytes.div_ceil(cluster_bytes);
+    let mapping_complete = mappings_complete(&mappings, expected_clusters);
     Ok(FileExtentSummary {
         logical_bytes,
         allocated_bytes,
         physical_ranges,
         unallocated_or_delayed_clusters,
+        mappings,
+        mapping_complete,
     })
+}
+
+/// 映射必须从 VCN 0 连续到逻辑末尾：缺段、重叠、空映射或截断都不能算完整。
+fn mappings_complete(mappings: &[ExtentRun], expected_clusters: u64) -> bool {
+    if expected_clusters == 0 {
+        return mappings.is_empty();
+    }
+    if mappings.is_empty() {
+        return false;
+    }
+    let mut cursor = 0u64;
+    for run in mappings {
+        if run.clusters == 0 || run.vcn_start != cursor {
+            return false;
+        }
+        cursor = match cursor.checked_add(run.clusters) {
+            Some(v) => v,
+            None => return false,
+        };
+    }
+    cursor == expected_clusters
 }
 
 /// 使用区间扫描算法统计所有文件的唯一物理簇与共享物理簇（按卷序列号隔离 LCN 命名空间）。
@@ -264,6 +442,8 @@ fn ranges_intersection_len(a: &[(u64, u64)], b: &[(u64, u64)]) -> u64 {
 /// 扫描一组路径的物理簇字节区间与汇总计数（纯只读，跳过重解析点）。
 struct ScanAccum {
     per_volume_ranges: HashMap<u64, Vec<(u64, u64)>>,
+    per_volume_cluster_bytes: HashMap<u64, u64>,
+    per_volume_unknown_files: HashMap<u64, u64>,
     logical_bytes: u64,
     allocated_bytes: u64,
     unallocated_or_delayed_bytes: u64,
@@ -285,6 +465,8 @@ fn scan_roots_extents(
     let mut seen_ids: HashSet<Id> = HashSet::new();
     let mut acc = ScanAccum {
         per_volume_ranges: HashMap::new(),
+        per_volume_cluster_bytes: HashMap::new(),
+        per_volume_unknown_files: HashMap::new(),
         logical_bytes: 0,
         allocated_bytes: 0,
         unallocated_or_delayed_bytes: 0,
@@ -332,6 +514,11 @@ fn scan_roots_extents(
         } else if acc.cluster_bytes != caps.cluster_bytes {
             acc.mixed_cluster_sizes = true;
         }
+        let vol_key = id(chain.last())?.0;
+        // 记录每卷实际簇大小，避免跨卷统计误用首个卷的簇大小。
+        acc.per_volume_cluster_bytes
+            .insert(vol_key, caps.cluster_bytes);
+        let _ = acc.per_volume_unknown_files.len();
         if caps.file_system != "ReFS" {
             acc.non_refs_detected = true;
         }
@@ -366,6 +553,9 @@ fn scan_roots_extents(
                             ext.unallocated_or_delayed_clusters
                                 .saturating_mul(caps.cluster_bytes),
                         );
+                    if !ext.mapping_complete {
+                        *acc.per_volume_unknown_files.entry(file_id.0).or_default() += 1;
+                    }
                     if !ext.physical_ranges.is_empty() {
                         acc.per_volume_ranges.entry(file_id.0).or_default().extend(
                             ext.physical_ranges
@@ -429,6 +619,9 @@ fn scan_roots_extents(
                                 ext.unallocated_or_delayed_clusters
                                     .saturating_mul(caps.cluster_bytes),
                             );
+                        if !ext.mapping_complete {
+                            *acc.per_volume_unknown_files.entry(file_id.0).or_default() += 1;
+                        }
                         if !ext.physical_ranges.is_empty() {
                             acc.per_volume_ranges.entry(file_id.0).or_default().extend(
                                 ext.physical_ranges
@@ -601,6 +794,12 @@ fn build_deep_caveats(acc: &ScanAccum) -> Vec<String> {
         caveats.push(format!(
             "检测到 {} 字节未分配/稀疏空洞或尚未落盘的延迟分配簇（LCN < 0），未计入物理簇共享",
             acc.unallocated_or_delayed_bytes
+        ));
+    }
+    let unknown_files: u64 = acc.per_volume_unknown_files.values().sum();
+    if unknown_files > 0 {
+        caveats.push(format!(
+            "有 {unknown_files} 个文件的物理映射不完整或存在缺失/重叠区间，未知映射未当作已映射簇计入"
         ));
     }
     if acc.skipped_links > 0 {
@@ -820,5 +1019,125 @@ mod tests {
             "caveats must disclaim exclusive != guaranteed reclaimable space: {:?}",
             stats.caveats
         );
+    }
+}
+
+#[cfg(test)]
+mod phase0_mapping_tests {
+    use super::*;
+
+    fn r(vcn: u64, lcn: i64, n: u64) -> ExtentRun {
+        ExtentRun {
+            vcn_start: vcn,
+            lcn,
+            clusters: n,
+        }
+    }
+
+    #[test]
+    fn positional_sharing_uses_ordered_vcn_not_sets() {
+        let a = vec![r(0, 10, 1), r(1, 11, 1)];
+        let b = vec![r(0, 11, 1), r(1, 10, 1)];
+        let s = compare_positional_sharing(2, &a, 2, &b);
+        assert_eq!(s.shared_clusters, 0);
+        assert_eq!(s.distinct_clusters, 2);
+    }
+
+    #[test]
+    fn positional_sharing_splits_boundaries_and_ignores_holes() {
+        let a = vec![r(0, 10, 1), r(1, 11, 1), r(2, -1, 1), r(3, 12, 1)];
+        let b = vec![r(0, 10, 1), r(1, 12, 2), r(3, 12, 1)];
+        let s = compare_positional_sharing(4, &a, 4, &b);
+        assert_eq!(s.shared_clusters, 2);
+        assert_eq!(s.distinct_clusters, 1);
+        assert_eq!(s.unmapped_clusters, 1);
+        assert!(s.segments >= 4);
+    }
+
+    #[test]
+    fn weighted_sweep_uses_each_volume_cluster_size() {
+        let map = HashMap::from([
+            (1, vec![byte_range((0, 2), 4096), byte_range((1, 3), 4096)]),
+            (
+                2,
+                vec![byte_range((0, 1), 65536), byte_range((0, 2), 65536)],
+            ),
+        ]);
+        let (unique, shared) = sweep_cluster_sharing(&map);
+        assert_eq!(unique, 4096 * 2 + 65536);
+        assert_eq!(shared, 4096 + 65536);
+    }
+
+    #[test]
+    fn duplicate_references_count_once() {
+        // 同一物理区间被重复引用时，并集长度只计一次；重叠处标记为共享。
+        let map = HashMap::from([(
+            1,
+            vec![
+                byte_range((5, 7), 4096),
+                byte_range((5, 7), 4096),
+                byte_range((6, 9), 4096),
+            ],
+        )]);
+        let (unique, shared) = sweep_cluster_sharing(&map);
+        assert_eq!(unique, 4096 * 2);
+        assert_eq!(shared, 4096 * 2);
+    }
+
+    #[test]
+    fn negative_lcn_is_unknown_not_delayed() {
+        let runs = vec![r(0, 10, 1), r(1, -1, 2), r(3, 12, 1)];
+        let normalized = normalize_mappings(4, &runs);
+        assert_eq!(normalized.len(), 3);
+        assert_eq!(normalized[0], (0, 1, ExtentKind::Mapped, 10));
+        assert_eq!(normalized[1], (1, 3, ExtentKind::Unknown, -1));
+        assert_eq!(normalized[2], (3, 4, ExtentKind::Mapped, 12));
+    }
+
+    #[test]
+    fn normalize_mappings_marks_missing_and_empty_as_unknown() {
+        let runs = vec![r(0, 10, 1), r(2, 12, 1)];
+        let normalized = normalize_mappings(4, &runs);
+        assert_eq!(
+            normalized,
+            vec![
+                (0, 1, ExtentKind::Mapped, 10),
+                (1, 2, ExtentKind::Unknown, -1),
+                (2, 3, ExtentKind::Mapped, 12),
+                (3, 4, ExtentKind::Unknown, -1),
+            ]
+        );
+        let empty = normalize_mappings(3, &[]);
+        assert_eq!(empty, vec![(0, 3, ExtentKind::Unknown, -1)]);
+    }
+
+    #[test]
+    fn mappings_complete_rejects_empty_missing_overlap_and_truncated() {
+        assert!(!mappings_complete(&[], 2));
+        assert!(mappings_complete(&[], 0));
+        assert!(mappings_complete(&[r(0, 10, 2)], 2));
+        assert!(!mappings_complete(&[r(0, 10, 1)], 2));
+        assert!(!mappings_complete(&[r(1, 10, 1), r(2, 11, 1)], 2));
+        assert!(!mappings_complete(
+            &[r(0, 10, 1), r(1, 11, 1), r(1, 12, 1)],
+            2
+        ));
+        assert!(!mappings_complete(&[r(0, 10, 3)], 2));
+    }
+
+    #[test]
+    fn positional_sharing_handles_partial_overlap_at_different_offsets() {
+        // 源为 [10,11,12,13]，目标前两簇独立、后两簇在对应 VCN 偏移处共享。
+        let src = vec![r(0, 10, 4)];
+        let dst = vec![r(0, 99, 2), r(2, 12, 2)];
+        let s = compare_positional_sharing(4, &src, 4, &dst);
+        assert_eq!(s.shared_clusters, 2);
+        assert_eq!(s.distinct_clusters, 2);
+        assert_eq!(s.unmapped_clusters, 0);
+        // 同物理簇集合但 VCN 顺序相反时不算共享。
+        let reordered = vec![r(0, 11, 1), r(1, 10, 1)];
+        let s2 = compare_positional_sharing(2, &[r(0, 10, 1), r(1, 11, 1)], 2, &reordered);
+        assert_eq!(s2.shared_clusters, 0);
+        assert_eq!(s2.distinct_clusters, 2);
     }
 }

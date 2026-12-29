@@ -2055,10 +2055,23 @@ pub fn create_junction(parent: &File, s: &str, target: &Path) -> Result<File> {
     Ok(dir)
 }
 pub fn duplicate(src: &File, dst: &File, offset: u64, len: u64) -> Result<()> {
+    duplicate_range(src, dst, offset, offset, len)
+}
+
+/// 克隆源文件 `src_offset` 到目标文件 `dst_offset` 的簇对齐区间。
+/// 保留既有的同偏移接口行为，仅新增不同偏移支持；失败时仍返回 `CLONE_FAILED` 及原始系统错误码。
+pub fn duplicate_range(
+    src: &File,
+    dst: &File,
+    src_offset: u64,
+    dst_offset: u64,
+    len: u64,
+) -> Result<()> {
+    crate::maybe_fail("storage.duplicate_range", None)?;
     let v = DUPLICATE_EXTENTS_DATA {
         FileHandle: handle(src),
-        SourceFileOffset: offset as i64,
-        TargetFileOffset: offset as i64,
+        SourceFileOffset: src_offset as i64,
+        TargetFileOffset: dst_offset as i64,
         ByteCount: len as i64,
     };
     control(dst, FSCTL_DUPLICATE_EXTENTS_TO_FILE, &v).map_err(|mut e| {

@@ -30,6 +30,7 @@ pub mod points {
     pub const VOLUME_AFTER_STAGE: &str = "volume.after_stage";
     pub const STORAGE_TRANSFER: &str = "storage.transfer";
     pub const STORAGE_PERSIST: &str = "storage.persist";
+    pub const STORAGE_DUPLICATE_RANGE: &str = "storage.duplicate_range";
     pub const WORKSPACE_LOCK: &str = "workspace.lock";
     pub const WORKSPACE_PERSIST: &str = "workspace.persist";
     pub const WORKSPACE_GIT: &str = "workspace.git";

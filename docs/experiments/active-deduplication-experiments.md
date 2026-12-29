@@ -155,6 +155,15 @@
 
 > 关键发现：`64 KiB` 在空间收益（751 MiB vs 898 MiB）、ioctl 次数（少 64%）、索引内存（省 72%）和碎片化控制（Max extent 仅 16K 的一半不到）上实现了最佳工程平衡。
 
+### 3. 09 样本复现入口、参数与环境
+
+- **原始资产保留**：[09_scheme_b_real_exec.json](../../benchmarks/results/dedup-research/09_scheme_b_real_exec.json) 保持原始 64 KiB / 16 KiB 两分支不改写。复算使用独立脚本 `python benchmarks/scripts/dedup_recompute.py [--branch 64k|16k]`（仅读原始 JSON），不依赖正式 CLI 或 schema。
+- **环境**：Windows 11 家庭版 `10.0.22631`，ReFS 3.10，4 KiB 簇，卷 GUID `\\?\Volume{10b9196b-7de6-4229-90a7-20964d78bb40}\`；官方 Rust/Cargo `1.97.0-x86_64-pc-windows-msvc`，`yugfs-dedup-lab` release 可执行文件，CLI debug 版本 `yugfs 0.1.0 (build 0.1.0-c209ec66e778, commit unknown, profile debug, target x86_64-pc-windows-msvc)`，Python 3.14.6。
+- **参数**：64 KiB 分支 `block=65536`，16 KiB 分支 `block=16384`；`dedup_lab analyze --blocks <block> --execute-b <block> --no-cdc --cdc-cutoff 8192 <run_dir>/run_<tag>/ws1 <run_dir>/run_<tag>/ws2 <run_dir>/run_<tag>/ws3`，方案 A 仅分析（`executed=false`），方案 B 对应块大小实际执行（`executed=true`）。
+- **工作负载**：三个官方 Cargo 工作空间——`ws1` 从干净源码仓复制后改造 `fault.rs` 并离线全量构建；`ws2` 由 `ws1` 经同卷 COW `clone-tree` 派生，改造 `main.rs` 增量构建并删除自身 `target/debug/incremental` 后重建；`ws3` 独立复制，改造 `stats_cli.rs` 后全量构建，并记录去重前后空跑构建及一次增量构建耗时。基线仓库未保留当时的生成脚本，故新增可运行入口按上述记录负载重建并在全新目录输出新批次，明确不与原样本混为一份数据。
+- **入口**（默认仅打印计划，`--execute` 才构建和写入；父目录必须已存在，拒绝覆盖已有目录）：
+  `python benchmarks/scripts/dedup_repro_09.py --execute --block 65536 --sandbox-parent D:\YuG-Workspaces-Sparse\yugfs.volume\_dedup_exp_sandbox`
+
 ---
 
 ## 六、实验 5：多规模性能（1~20 工作空间）、增量索引与生命周期

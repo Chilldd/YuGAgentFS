@@ -12,6 +12,18 @@ pub(crate) use batch::{
 pub use execute::{Cleanup, Report};
 pub(crate) use execute::{materialize_workspace_junction, verify_junction_targets_in_boundary};
 use platform::*;
+/// Phase 0 故障注入专用：同卷区间块克隆（可由源与目标不同偏移），保留既有错误码与语义。
+/// 仅作为内部故障注入测试的受控入口，不作为正式可写 API 对外暴露。
+#[cfg(feature = "fault-injection")]
+pub fn duplicate_range(
+    src: &File,
+    dst: &File,
+    src_offset: u64,
+    dst_offset: u64,
+    len: u64,
+) -> Result<()> {
+    platform::duplicate_range(src, dst, src_offset, dst_offset, len)
+}
 use serde::{Deserialize, Serialize};
 use std::{
     fs::File,

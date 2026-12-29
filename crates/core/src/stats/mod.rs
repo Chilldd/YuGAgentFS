@@ -24,8 +24,8 @@ pub use compare::{
     VersionSliceMetrics, WorkloadSummary, compare_versions, compute_latency_summary, nearest_rank,
 };
 pub use deep::{
-    DeepProbeOptions, FileExtentSummary, probe_deep_clusters, probe_deep_clusters_multi,
-    probe_deep_clusters_vs_peers, query_file_extents,
+    DeepProbeOptions, ExtentKind, ExtentRun, FileExtentSummary, probe_deep_clusters,
+    probe_deep_clusters_multi, probe_deep_clusters_vs_peers, query_file_extents,
 };
 pub use event::{
     BuildIdentity, DeepSample, OperationEvent, OperationStatus, PersistenceStatus,
