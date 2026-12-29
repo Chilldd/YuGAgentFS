@@ -99,6 +99,9 @@ pub(crate) fn id(f: &File) -> Result<Id> {
 pub fn basic(f: &File) -> Result<FILE_BASIC_INFO> {
     info(f, FileBasicInfo)
 }
+pub(crate) fn standard_info(f: &File) -> Result<FILE_STANDARD_INFO> {
+    info(f, FileStandardInfo)
+}
 pub fn is_link(f: &File) -> Result<bool> {
     Ok(basic(f)?.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0)
 }
@@ -179,6 +182,124 @@ pub(crate) fn sha256_file_handle(f: &File) -> Result<String> {
         hasher.update(&buf[..n]);
     }
     Ok(format!("{:x}", hasher.finalize()))
+}
+/// 按固定缓冲逐块比较两个已打开文件句柄的字节内容是否完全一致（仅供异常恢复/回滚核验使用）。
+pub(crate) fn files_content_equal(a: &File, b: &File, expected_len: u64) -> Result<bool> {
+    use std::io::{Read, Seek, SeekFrom};
+    let st_a = standard_info(a)?;
+    let st_b = standard_info(b)?;
+    if st_a.Directory || st_b.Directory {
+        return Ok(false);
+    }
+    let len_a = u64::try_from(st_a.EndOfFile).unwrap_or(u64::MAX);
+    let len_b = u64::try_from(st_b.EndOfFile).unwrap_or(u64::MAX);
+    if len_a != expected_len || len_b != expected_len {
+        return Ok(false);
+    }
+    if expected_len == 0 {
+        return Ok(true);
+    }
+    let mut ra = a;
+    let mut rb = b;
+    ra.seek(SeekFrom::Start(0))?;
+    rb.seek(SeekFrom::Start(0))?;
+    let mut buf_a = vec![0u8; 256 * 1024];
+    let mut buf_b = vec![0u8; 256 * 1024];
+    let mut remaining = expected_len;
+    while remaining > 0 {
+        let chunk = remaining.min(buf_a.len() as u64) as usize;
+        ra.read_exact(&mut buf_a[..chunk])?;
+        rb.read_exact(&mut buf_b[..chunk])?;
+        if buf_a[..chunk] != buf_b[..chunk] {
+            return Ok(false);
+        }
+        remaining -= chunk as u64;
+    }
+    Ok(true)
+}
+/// 仅请求属性、安全描述符与同步权限按相对父句柄打开文件（不跟随重解析点），
+/// 专用于批量扫描阶段执行 `inspect_with_hardlinks`（含 ACL 与附加流检查），免去 `FILE_READ_DATA` 开销。
+pub(crate) fn open_relative_for_inspect(parent: &File, s: &str) -> Result<File> {
+    name(s)?;
+    let mut buf: Vec<_> = s.encode_utf16().collect();
+    let len = u16::try_from(buf.len() * 2).map_err(|_| unsafe_path("名称过长"))?;
+    let mut us = UNICODE_STRING {
+        Length: len,
+        MaximumLength: len,
+        Buffer: PWSTR(buf.as_mut_ptr()),
+    };
+    let oa = OBJECT_ATTRIBUTES {
+        Length: size_of::<OBJECT_ATTRIBUTES>() as _,
+        RootDirectory: handle(parent),
+        ObjectName: &mut us,
+        Attributes: OBJECT_ATTRIBUTE_FLAGS(0x40),
+        ..Default::default()
+    };
+    let mut h = HANDLE::default();
+    let opts = nt::FILE_OPEN_REPARSE_POINT | nt::FILE_SYNCHRONOUS_IO_NONALERT;
+    let access = FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE;
+    let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    unsafe {
+        let status = nt::NtCreateFile(
+            &mut h,
+            access,
+            &oa,
+            &mut IO_STATUS_BLOCK::default(),
+            None,
+            FILE_ATTRIBUTE_NORMAL,
+            share,
+            nt::FILE_OPEN,
+            opts,
+            None,
+            0,
+        );
+        if status.is_err() {
+            return Err(io::Error::from_raw_os_error(RtlNtStatusToDosError(status) as i32).into());
+        }
+        Ok(File::from_raw_handle(h.0))
+    }
+}
+/// 仅请求属性与同步权限按相对父句柄打开文件或目录（不跟随重解析点），
+/// 专用于来源稳定性指纹扫描等只读元数据场景，避免额外 `FILE_READ_DATA` 权限与共享开销。
+pub(crate) fn open_relative_attrs(parent: &File, s: &str) -> Result<File> {
+    name(s)?;
+    let mut buf: Vec<_> = s.encode_utf16().collect();
+    let len = u16::try_from(buf.len() * 2).map_err(|_| unsafe_path("名称过长"))?;
+    let mut us = UNICODE_STRING {
+        Length: len,
+        MaximumLength: len,
+        Buffer: PWSTR(buf.as_mut_ptr()),
+    };
+    let oa = OBJECT_ATTRIBUTES {
+        Length: size_of::<OBJECT_ATTRIBUTES>() as _,
+        RootDirectory: handle(parent),
+        ObjectName: &mut us,
+        Attributes: OBJECT_ATTRIBUTE_FLAGS(0x40),
+        ..Default::default()
+    };
+    let mut h = HANDLE::default();
+    let opts = nt::FILE_OPEN_REPARSE_POINT | nt::FILE_SYNCHRONOUS_IO_NONALERT;
+    let access = FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+    let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    unsafe {
+        let status = nt::NtCreateFile(
+            &mut h,
+            access,
+            &oa,
+            &mut IO_STATUS_BLOCK::default(),
+            None,
+            FILE_ATTRIBUTE_NORMAL,
+            share,
+            nt::FILE_OPEN,
+            opts,
+            None,
+            0,
+        );
+        if status.is_err() {
+            return Err(io::Error::from_raw_os_error(RtlNtStatusToDosError(status) as i32).into());
+        }
+        Ok(File::from_raw_handle(h.0))
+    }
 }
 /// 仅用于同组目标硬链接重建后的只读身份/链接数验证（允许与已持有的主成员写/删句柄共存）。
 pub(super) fn open_readonly_verify(parent: &File, s: &str) -> Result<File> {
@@ -573,8 +694,18 @@ pub(super) fn inspect(f: &File) -> Result<super::Meta> {
     inspect_with_hardlinks(f, false)
 }
 pub(crate) fn inspect_with_hardlinks(f: &File, allow_multi_hardlinks: bool) -> Result<super::Meta> {
+    let meta = inspect_meta_fast(f, allow_multi_hardlinks)?;
+    inherited_acl(f)?;
+    check_no_extra_streams(f, meta.dir)?;
+    Ok(meta)
+}
+/// 轻量元数据校验（仅查 `FileBasicInfo` + `FileStandardInfo` + `FileIdInfo`，不含 ACL 与附加流检查）。
+/// 适用于在扫描阶段已通过完整 `inspect_with_hardlinks` 校验后的变更复核：任何 ACL、附加流或内容修改均会推进 `ChangeTime`。
+pub(crate) fn inspect_meta_fast(f: &File, allow_multi_hardlinks: bool) -> Result<super::Meta> {
     let b = basic(f)?;
-    reject_link(f)?;
+    if b.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+        return Err(unsafe_path("拒绝重解析点"));
+    }
     let st: FILE_STANDARD_INFO = info(f, FileStandardInfo)?;
     let dir = st.Directory;
     if !dir {
@@ -599,8 +730,6 @@ pub(crate) fn inspect_with_hardlinks(f: &File, allow_multi_hardlinks: bool) -> R
             b.FileAttributes
         )));
     }
-    inherited_acl(f)?;
-    check_no_extra_streams(f, dir)?;
     Ok(super::Meta {
         id: id(f)?,
         dir,
@@ -1645,6 +1774,10 @@ fn rename_relative(f: &File, parent: &File, n: &str, overwrite: bool) -> Result<
     Ok(())
 }
 pub(crate) fn finish(f: &File, m: &super::Meta) -> Result<()> {
+    let _ = finish_returning_basic(f, m)?;
+    Ok(())
+}
+pub(crate) fn finish_returning_basic(f: &File, m: &super::Meta) -> Result<FILE_BASIC_INFO> {
     let attrs = m.attrs
         & !(FILE_ATTRIBUTE_DIRECTORY.0
             | FILE_ATTRIBUTE_SPARSE_FILE.0
@@ -1669,7 +1802,7 @@ pub(crate) fn finish(f: &File, m: &super::Meta) -> Result<()> {
     let actual = basic(f)?;
     if actual.LastWriteTime != m.mtime
         || actual.FileAttributes != m.attrs
-        || (!m.dir && f.metadata()?.len() != m.len)
+        || (!m.dir && u64::try_from(standard_info(f)?.EndOfFile).unwrap_or(u64::MAX) != m.len)
     {
         return Err(Error::new(
             "VALIDATION_FAILED",
@@ -1677,7 +1810,7 @@ pub(crate) fn finish(f: &File, m: &super::Meta) -> Result<()> {
             "目标长度、属性或修改时间不一致",
         ));
     }
-    Ok(())
+    Ok(actual)
 }
 use windows::Win32::System::{IO::DeviceIoControl, Ioctl::*};
 const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;

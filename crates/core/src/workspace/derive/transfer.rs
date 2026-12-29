@@ -1,8 +1,10 @@
 use super::*;
 use crate::storage::{
-    BatchExecutionContext, OnBeforePublishCallback, OnPublishedCallback, OnStagingCreatedCallback,
+    BatchExecutionContext, OnBeforePublishBatchCallback, OnBeforePublishCallback,
+    OnPublishedBatchCallback, OnPublishedCallback, OnStagingCreatedCallback,
 };
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// 在目标工作空间内安全删除单个相对路径（用于同步 `--current` 下的工作树未提交删除）。
 pub(super) fn safe_remove_rel_file(dst_root: &Path, rel: &str, expected: &Id) -> Result<()> {
@@ -56,6 +58,7 @@ pub(super) enum Conflict<'a> {
 }
 
 /// 目标工作树中某相对路径的实时安全检查槽位。
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum TargetSlot {
     Missing,
@@ -66,6 +69,7 @@ pub(super) enum TargetSlot {
 }
 
 /// 通过已打开的根目录句柄逐段检查目标相对路径，严禁跟随任何重解析点。
+#[cfg(test)]
 pub(super) fn inspect_target_slot(dst_root: &File, rel: &str) -> Result<TargetSlot> {
     let mut dir = None;
     let mut parts = rel.split('/').peekable();
@@ -114,38 +118,56 @@ pub(super) struct TargetGitProtection {
     pub protected: TrackedPathIndex,
 }
 
+fn parse_ls_files_stage(raw: &str) -> (Vec<String>, Vec<String>) {
+    let mut paths = Vec::new();
+    let mut conflicted = Vec::new();
+    let mut seen_conflict = HashSet::new();
+    for entry in raw.split('\0').filter(|s| !s.is_empty()) {
+        if let Some((meta, p)) = entry.split_once('\t') {
+            paths.push(p.to_owned());
+            // `<mode> <oid> <stage>`：stage 1/2/3 表示未解决的合并冲突（unmerged）
+            if let Some(stage) = meta.split_whitespace().nth(2)
+                && stage != "0"
+                && seen_conflict.insert(p.to_owned())
+            {
+                conflicted.push(p.to_owned());
+            }
+        }
+    }
+    (paths, conflicted)
+}
+
 pub(super) fn capture_target_git_protection(root: &Path) -> Result<TargetGitProtection> {
-    let status = git::preflight_detailed_status(root)?;
-    if status.has_conflicts() {
+    // 并发执行 3 个纯对象/索引只读 Git 查询：
+    // HEAD 树 ∪ Index（ls-files --stage）在集合上严格覆盖 HEAD、已暂存增删改与合并冲突（stage != 0），
+    // 彻底避免调用 `git status` 遍历工作树下数万个被忽略/未跟踪文件。
+    let (head_res, tree_res, stage_res) = std::thread::scope(|s| {
+        let h_head = s.spawn(|| git::resolve(root, "HEAD"));
+        let h_tree = s.spawn(|| git::list_tree_entries(root, "HEAD"));
+        let h_stage = s.spawn(|| git::git(root, &["ls-files", "--stage", "-z"]));
+        (
+            h_head.join().unwrap(),
+            h_tree.join().unwrap(),
+            h_stage.join().unwrap(),
+        )
+    });
+    let ls_stage = stage_res?;
+    let (stage_paths, conflicted) = parse_ls_files_stage(&ls_stage);
+    if !conflicted.is_empty() {
         return Err(Error::new(
             "CONFLICTED_INDEX",
             "preflight",
             format!(
                 "目标工作树存在未解决的合并冲突（{}），拒绝执行外部状态应用",
-                status.conflicted.join(", ")
+                conflicted.join(", ")
             ),
         )
         .at(root));
     }
-    let head_oid = git::resolve(root, "HEAD")?;
-    let mut protected = TrackedPathIndex::from_paths(
-        git::list_tree_entries(root, &head_oid)?
-            .into_iter()
-            .map(|e| e.path),
-    );
-    let ls_stage = git::git(root, &["ls-files", "--stage", "-z"])?;
-    for entry in ls_stage.split('\0').filter(|s| !s.is_empty()) {
-        if let Some((_, p)) = entry.split_once('\t') {
-            protected.insert(p);
-        }
-    }
-    for p in status
-        .staged
-        .iter()
-        .chain(status.staged_deleted.iter())
-        .chain(status.conflicted.iter())
-    {
-        protected.insert(p);
+    let head_oid = head_res?;
+    let mut protected = TrackedPathIndex::from_paths(tree_res?.into_iter().map(|e| e.path));
+    for p in stage_paths {
+        protected.insert(&p);
     }
     let index_stage_fingerprint = format!("{:x}", Sha256::digest(ls_stage.as_bytes()));
     Ok(TargetGitProtection {
@@ -153,6 +175,41 @@ pub(super) fn capture_target_git_protection(root: &Path) -> Result<TargetGitProt
         index_stage_fingerprint,
         protected,
     })
+}
+
+/// 快速复核目标工作树 HEAD、Index 与暂存区是否未变化：
+/// 当 HEAD commit OID 与 `ls-files --stage` 指纹均完全一致且无冲突（stage != 0）时，
+/// HEAD 树对象密码学不可变且 Index 完全一致，无需重跑 `ls-tree` 或 `git status`。
+pub(super) fn verify_target_protection_unchanged_fast(
+    root: &Path,
+    before: &TargetGitProtection,
+) -> Result<()> {
+    let (head_res, stage_res) = std::thread::scope(|s| {
+        let h_head = s.spawn(|| git::resolve(root, "HEAD"));
+        let h_stage = s.spawn(|| git::git(root, &["ls-files", "--stage", "-z"]));
+        (h_head.join().unwrap(), h_stage.join().unwrap())
+    });
+    let ls_stage = stage_res?;
+    let (_, conflicted) = parse_ls_files_stage(&ls_stage);
+    if !conflicted.is_empty() {
+        return Err(Error::new(
+            "SOURCE_CHANGED",
+            "verify",
+            "目标工作树在应用期间出现合并冲突",
+        )
+        .at(root));
+    }
+    let head_oid = head_res?;
+    let index_stage_fingerprint = format!("{:x}", Sha256::digest(ls_stage.as_bytes()));
+    if head_oid != before.head_oid || index_stage_fingerprint != before.index_stage_fingerprint {
+        return Err(Error::new(
+            "SOURCE_CHANGED",
+            "verify",
+            "目标工作树 HEAD、Index 或暂存区在应用期间发生变化",
+        )
+        .at(root));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -182,7 +239,9 @@ pub(super) struct TransferOwnershipTracker<'a> {
     pub on_dirs_prepared: Option<OnDirsPreparedCallback<'a>>,
     pub on_staging_created: Option<OnStagingCreatedCallback<'a>>,
     pub on_before_publish: Option<OnBeforePublishCallback<'a>>,
+    pub on_before_publish_batch: Option<OnBeforePublishBatchCallback<'a>>,
     pub on_published: Option<OnPublishedCallback<'a>>,
+    pub on_published_batch: Option<OnPublishedBatchCallback<'a>>,
 }
 
 impl<'a> TransferOwnershipTracker<'a> {
@@ -197,19 +256,22 @@ impl<'a> TransferOwnershipTracker<'a> {
             on_dirs_prepared: None,
             on_staging_created: None,
             on_before_publish: None,
+            on_before_publish_batch: None,
             on_published: None,
+            on_published_batch: None,
         }
     }
 }
 
-/// 沿已打开的目标根目录句柄逐段确保目录存在：
+/// 沿已打开的目标根目录句柄（结合目录句柄缓存）逐段确保目录存在：
 /// - 原本已存在的目录记录到 `existing_dirs` 并锁定其 `Id` 到 `pinned_dirs`（恢复时绝不删除）
 /// - 本次独占新建的目录记录到 `created_dirs` 并锁定其 `Id` 到 `pinned_dirs`，并立即回调持久化
-/// - 任何重解析点、普通文件占用或已锁定目录身份变化均立即报错，防止目录替换与路径重定向。
+/// - 复用 `dir_cache` 避免对深层子目录重复打开祖先目录句柄。
 #[allow(clippy::too_many_arguments)]
-fn ensure_tracked_dir_path(
+fn ensure_tracked_dir_path_cached(
     dst_root: &File,
     rel_dir: &str,
+    dir_cache: &mut HashMap<String, Arc<File>>,
     pinned_dirs: &mut HashMap<String, Id>,
     existing_dirs: &mut Vec<(String, Id)>,
     created_dirs: &mut Vec<(String, Id)>,
@@ -217,8 +279,8 @@ fn ensure_tracked_dir_path(
     seen_created: &mut HashSet<String>,
     on_dir_tracked: &mut Option<OnDirTrackedCallback<'_>>,
 ) -> Result<()> {
-    let mut cur: Option<File> = None;
     let mut acc = String::new();
+    let mut prev_key: Option<String> = None;
     for seg in rel_dir.split('/') {
         if seg.is_empty() {
             continue;
@@ -228,7 +290,14 @@ fn ensure_tracked_dir_path(
         }
         acc.push_str(seg);
         let key = acc.to_ascii_lowercase();
-        let parent_ref = cur.as_ref().unwrap_or(dst_root);
+        if dir_cache.contains_key(&key) {
+            prev_key = Some(key);
+            continue;
+        }
+        let parent_ref: &File = match prev_key.as_deref() {
+            Some(pk) => dir_cache.get(pk).unwrap().as_ref(),
+            None => dst_root,
+        };
         let dir_handle = match child(parent_ref, seg, Some(true), false) {
             Ok(d) => {
                 let dir_id = id(&d)?;
@@ -238,7 +307,7 @@ fn ensure_tracked_dir_path(
                     }
                 } else {
                     pinned_dirs.insert(key.clone(), dir_id.clone());
-                    if seen_created.insert(key) {
+                    if seen_created.insert(key.clone()) {
                         if let Some(cb) = on_dir_tracked.as_mut() {
                             cb(true, &acc, &dir_id)?;
                         }
@@ -260,7 +329,7 @@ fn ensure_tracked_dir_path(
                     }
                 } else {
                     pinned_dirs.insert(key.clone(), dir_id.clone());
-                    if seen_existing.insert(key) {
+                    if seen_existing.insert(key.clone()) {
                         if let Some(cb) = on_dir_tracked.as_mut() {
                             cb(false, &acc, &dir_id)?;
                         }
@@ -271,9 +340,125 @@ fn ensure_tracked_dir_path(
             }
             Err(e) => return Err(e.at(&acc)),
         };
-        cur = Some(dir_handle);
+        dir_cache.insert(key.clone(), Arc::new(dir_handle));
+        prev_key = Some(key);
     }
     Ok(())
+}
+
+enum DstParentState {
+    NotChecking,
+    Missing,
+    Existing(Arc<File>),
+}
+
+enum TargetChildSlot {
+    Missing,
+    ExistingDir(Id, File),
+    ExistingFile,
+    ExistingReparse,
+    BlockedByNonDirAncestor,
+}
+
+fn inspect_target_single_child(parent: &File, seg: &str, rel: &str) -> Result<TargetChildSlot> {
+    match child(parent, seg, None, false) {
+        Ok(f) => {
+            let b = basic(&f)?;
+            if b.FileAttributes
+                & windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT.0
+                != 0
+            {
+                return Ok(TargetChildSlot::ExistingReparse);
+            }
+            if b.FileAttributes & windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY.0
+                != 0
+            {
+                let fid = id(&f)?;
+                return Ok(TargetChildSlot::ExistingDir(fid, f));
+            }
+            Ok(TargetChildSlot::ExistingFile)
+        }
+        Err(e) if is_not_found(&e) => Ok(TargetChildSlot::Missing),
+        Err(e) => Err(e.at(rel)),
+    }
+}
+
+fn inspect_target_rel_with_handle(dst_root: &File, rel: &str) -> Result<TargetChildSlot> {
+    let mut cur: Option<File> = None;
+    let mut parts = rel.split('/').peekable();
+    while let Some(seg) = parts.next() {
+        let parent = cur.as_ref().unwrap_or(dst_root);
+        match child(parent, seg, None, false) {
+            Ok(f) => {
+                let b = basic(&f)?;
+                let reparse = b.FileAttributes
+                    & windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT.0
+                    != 0;
+                let is_dir = b.FileAttributes
+                    & windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY.0
+                    != 0;
+                if parts.peek().is_none() {
+                    if reparse {
+                        return Ok(TargetChildSlot::ExistingReparse);
+                    }
+                    if is_dir {
+                        return Ok(TargetChildSlot::ExistingDir(id(&f)?, f));
+                    }
+                    return Ok(TargetChildSlot::ExistingFile);
+                }
+                if reparse {
+                    return Err(unsafe_path("目标祖先路径包含重解析点，拒绝路径重定向").at(rel));
+                }
+                if !is_dir {
+                    return Ok(TargetChildSlot::BlockedByNonDirAncestor);
+                }
+                cur = Some(f);
+            }
+            Err(e) if is_not_found(&e) => return Ok(TargetChildSlot::Missing),
+            Err(e) => return Err(e.at(rel)),
+        }
+    }
+    Ok(TargetChildSlot::BlockedByNonDirAncestor)
+}
+
+fn open_src_rel_cached(
+    src_root: &File,
+    rel: &str,
+    src_dir_cache: &mut HashMap<String, Arc<File>>,
+) -> Result<(File, bool)> {
+    let parts: Vec<&str> = rel.split('/').collect();
+    let mut acc = String::new();
+    let mut prev_key: Option<String> = None;
+    for (idx, seg) in parts.iter().enumerate() {
+        if !acc.is_empty() {
+            acc.push('/');
+        }
+        acc.push_str(&seg.to_ascii_lowercase());
+        let is_last = idx + 1 == parts.len();
+        if !is_last && src_dir_cache.contains_key(&acc) {
+            prev_key = Some(acc.clone());
+            continue;
+        }
+        let parent_ref: &File = match prev_key.as_deref() {
+            Some(pk) => src_dir_cache.get(pk).unwrap().as_ref(),
+            None => src_root,
+        };
+        let next = child(parent_ref, seg, None, false).map_err(|e| e.at(rel))?;
+        let b = basic(&next).map_err(|e| e.at(rel))?;
+        if b.FileAttributes & windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT.0
+            != 0
+        {
+            return Err(unsafe_path("拒绝重解析点").at(rel));
+        }
+        let is_dir =
+            b.FileAttributes & windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY.0 != 0;
+        if is_last {
+            return Ok((next, is_dir));
+        }
+        src_dir_cache.insert(acc.clone(), Arc::new(next));
+        prev_key = Some(acc.clone());
+    }
+    Err(unsafe_path("空相对路径").at(rel))
 }
 
 /// 执行批量相对路径从 `src_root` 到 `dst_root` 的安全派生（进程内单次 probe + 线程池批量 COW/小文件复制）。
@@ -330,6 +515,7 @@ pub(super) fn transfer_rel_entries_with_tracking(
     }
     let skip_existing = matches!(conflict, Conflict::SkipExisting(_));
     let protected_ref = tracker.as_ref().and_then(|t| t.protected);
+    let src_chain = Chain::open(src_root)?;
     let dst_chain_opt = if skip_existing {
         match Chain::open(dst_root) {
             Ok(c) => Some(c),
@@ -340,41 +526,69 @@ pub(super) fn transfer_rel_entries_with_tracking(
         None
     };
 
+    struct WalkItem {
+        rel: String,
+        leaf: Option<String>,
+        known_dir: Option<bool>,
+        src_parent: Option<Arc<File>>,
+        dst_parent: DstParentState,
+    }
+
     let mut batch_entries = Vec::with_capacity(rel_paths.len());
     let mut transferred = Vec::with_capacity(rel_paths.len());
-    let mut pending: Vec<_> = rel_paths
+    let mut pending: Vec<WalkItem> = rel_paths
         .iter()
         .rev()
-        .map(|rel| (rel.clone(), None::<bool>))
+        .map(|rel| WalkItem {
+            rel: rel.clone(),
+            leaf: None,
+            known_dir: None,
+            src_parent: None,
+            dst_parent: if skip_existing && dst_chain_opt.is_some() {
+                DstParentState::NotChecking // 顶层条目可能含多级路径，单独使用 inspect_target_rel_with_handle
+            } else {
+                DstParentState::NotChecking
+            },
+        })
         .collect();
     let mut seen = HashSet::new();
     let mut dirs_to_create = Vec::new();
     let mut pinned_dirs: HashMap<String, Id> = HashMap::new();
     let mut existing_dirs: Vec<(String, Id)> = Vec::new();
     let mut seen_existing: HashSet<String> = HashSet::new();
+    let mut src_dir_cache: HashMap<String, Arc<File>> = HashMap::new();
     let mut enum_buf = vec![0u64; 8192];
 
-    while let Some((rel, known_dir)) = pending.pop() {
+    while let Some(item) = pending.pop() {
         cancel.check()?;
-        let norm = normalize_rel_path(&rel);
-        if norm.is_empty() || !seen.insert(norm.to_lowercase()) {
-            return Err(unsafe_path("空路径或大小写冲突").at(rel));
-        }
-        if excluded_extra(Path::new(&norm)) {
-            record_skip_reason(skip_reasons, "sensitive-file", &norm);
-            continue;
-        }
-        relative(&norm)?;
+        let is_top_level = item.src_parent.is_none();
+        let norm = if is_top_level {
+            let n = normalize_rel_path(&item.rel);
+            if n.is_empty() || !seen.insert(n.to_lowercase()) {
+                return Err(unsafe_path("空路径或大小写冲突").at(item.rel));
+            }
+            if excluded_extra(Path::new(&n)) {
+                record_skip_reason(skip_reasons, "sensitive-file", &n);
+                continue;
+            }
+            relative(&n)?;
+            n
+        } else {
+            if !seen.insert(item.rel.to_lowercase()) {
+                return Err(unsafe_path("空路径或大小写冲突").at(item.rel));
+            }
+            item.rel
+        };
 
-        let mut opened_src_dir: Option<Chain> = None;
-        let is_dir = if let Some(flag) = known_dir {
+        let mut opened_src_dir: Option<Arc<File>> = None;
+        let is_dir = if let Some(flag) = item.known_dir {
             flag
         } else {
-            let chain = Chain::open(&src_root.join(&norm))?;
-            reject_link(chain.last())?;
-            let dir_flag = chain.last().metadata()?.is_dir();
+            let (f, dir_flag) = open_src_rel_cached(src_chain.last(), &norm, &mut src_dir_cache)?;
             if dir_flag {
-                opened_src_dir = Some(chain);
+                let arc = Arc::new(f);
+                src_dir_cache.insert(norm.to_ascii_lowercase(), Arc::clone(&arc));
+                opened_src_dir = Some(arc);
             }
             dir_flag
         };
@@ -387,40 +601,59 @@ pub(super) fn transfer_rel_entries_with_tracking(
                 continue;
             }
 
-            if skip_existing && let Some(dst_chain) = dst_chain_opt.as_ref() {
-                match inspect_target_slot(dst_chain.last(), &norm)? {
-                    TargetSlot::Missing => {
-                        dirs_to_create.push(norm.clone());
+            let next_dst_state = if skip_existing && let Some(dst_chain) = dst_chain_opt.as_ref() {
+                let slot = match (&item.dst_parent, item.leaf.as_deref()) {
+                    (DstParentState::Missing, _) => TargetChildSlot::Missing,
+                    (DstParentState::Existing(dp), Some(leaf)) => {
+                        inspect_target_single_child(dp.as_ref(), leaf, &norm)?
                     }
-                    TargetSlot::ExistingDir(dir_id) => {
-                        // 目标目录已存在且为安全普通目录：记录并锁定其 Id，不跳过整个目录，继续递归继承缺失文件！
+                    _ => inspect_target_rel_with_handle(dst_chain.last(), &norm)?,
+                };
+                match slot {
+                    TargetChildSlot::Missing => {
+                        dirs_to_create.push(norm.clone());
+                        DstParentState::Missing
+                    }
+                    TargetChildSlot::ExistingDir(dir_id, dir_file) => {
+                        // 目标目录已存在且为安全普通目录：记录并锁定其 Id，继续递归继承缺失文件
                         let key = norm.to_ascii_lowercase();
                         pinned_dirs.insert(key.clone(), dir_id.clone());
                         if seen_existing.insert(key) {
                             existing_dirs.push((norm.clone(), dir_id));
                         }
+                        DstParentState::Existing(Arc::new(dir_file))
                     }
-                    TargetSlot::ExistingReparse => {
+                    TargetChildSlot::ExistingReparse => {
                         return Err(unsafe_path("目标目录为重解析点，拒绝路径重定向").at(&norm));
                     }
-                    TargetSlot::ExistingFile | TargetSlot::BlockedByNonDirAncestor => {
+                    TargetChildSlot::ExistingFile | TargetChildSlot::BlockedByNonDirAncestor => {
                         record_skip_reason(skip_reasons, "target-already-exists", &norm);
                         continue;
                     }
                 }
             } else {
                 dirs_to_create.push(norm.clone());
-            }
+                DstParentState::NotChecking
+            };
 
-            let chain = match opened_src_dir {
-                Some(c) => c,
+            let src_dir_arc = match opened_src_dir {
+                Some(a) => a,
                 None => {
-                    let c = Chain::open(&src_root.join(&norm))?;
-                    reject_link(c.last())?;
-                    c
+                    let dir_f = if let (Some(sp), Some(leaf)) =
+                        (item.src_parent.as_ref(), item.leaf.as_deref())
+                    {
+                        let f = child(sp.as_ref(), leaf, None, false).map_err(|e| e.at(&norm))?;
+                        reject_link(&f).map_err(|e| e.at(&norm))?;
+                        f
+                    } else {
+                        open_src_rel_cached(src_chain.last(), &norm, &mut src_dir_cache)?.0
+                    };
+                    let arc = Arc::new(dir_f);
+                    src_dir_cache.insert(norm.to_ascii_lowercase(), Arc::clone(&arc));
+                    arc
                 }
             };
-            let mut children = dir_entries_with_attrs(chain.last(), &mut enum_buf, cancel)?;
+            let mut children = dir_entries_with_attrs(src_dir_arc.as_ref(), &mut enum_buf, cancel)?;
             children.sort_by(|a, b| a.0.cmp(&b.0));
             for (n, attrs) in children.into_iter().rev() {
                 cancel.check()?;
@@ -435,7 +668,18 @@ pub(super) fn transfer_rel_entries_with_tracking(
                 }
                 let child_is_dir =
                     attrs & windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY.0 != 0;
-                pending.push((path, Some(child_is_dir)));
+                let child_dst_state = match &next_dst_state {
+                    DstParentState::NotChecking => DstParentState::NotChecking,
+                    DstParentState::Missing => DstParentState::Missing,
+                    DstParentState::Existing(dp) => DstParentState::Existing(Arc::clone(dp)),
+                };
+                pending.push(WalkItem {
+                    rel: path,
+                    leaf: Some(n),
+                    known_dir: Some(child_is_dir),
+                    src_parent: Some(Arc::clone(&src_dir_arc)),
+                    dst_parent: child_dst_state,
+                });
             }
             continue;
         }
@@ -448,14 +692,21 @@ pub(super) fn transfer_rel_entries_with_tracking(
             continue;
         }
         if skip_existing && let Some(dst_chain) = dst_chain_opt.as_ref() {
-            match inspect_target_slot(dst_chain.last(), &norm)? {
-                TargetSlot::Missing => {}
-                TargetSlot::ExistingReparse => {
+            let slot = match (&item.dst_parent, item.leaf.as_deref()) {
+                (DstParentState::Missing, _) => TargetChildSlot::Missing,
+                (DstParentState::Existing(dp), Some(leaf)) => {
+                    inspect_target_single_child(dp.as_ref(), leaf, &norm)?
+                }
+                _ => inspect_target_rel_with_handle(dst_chain.last(), &norm)?,
+            };
+            match slot {
+                TargetChildSlot::Missing => {}
+                TargetChildSlot::ExistingReparse => {
                     return Err(unsafe_path("目标路径为重解析点，拒绝覆盖或路径重定向").at(&norm));
                 }
-                TargetSlot::ExistingFile
-                | TargetSlot::ExistingDir(_)
-                | TargetSlot::BlockedByNonDirAncestor => {
+                TargetChildSlot::ExistingFile
+                | TargetChildSlot::ExistingDir(_, _)
+                | TargetChildSlot::BlockedByNonDirAncestor => {
                     record_skip_reason(skip_reasons, "target-already-exists", &norm);
                     continue;
                 }
@@ -470,6 +721,8 @@ pub(super) fn transfer_rel_entries_with_tracking(
         });
         transferred.push(norm);
     }
+    // 释放扫描期打开的目标目录句柄，避免影响后续测试钩子或外部目录检查
+    drop(dst_chain_opt);
 
     let opts = BatchOptions {
         mode: clone_mode_for_derive(allow_copy),
@@ -503,7 +756,7 @@ pub(super) fn transfer_rel_entries_with_tracking(
                 cb(false, rel_dir, dir_id)?;
             }
         }
-        // 先收集所有需要创建的目录（显式缺失目录 + 待传输文件的缺失祖先目录）
+        // 先收集所有需要创建的目录（显式缺失目录 + 待传输文件的缺失祖先目录），按字典序父目录优先创建并复用句柄缓存
         let mut all_needed_dirs: BTreeSet<String> = BTreeSet::new();
         for d in &dirs_to_create {
             all_needed_dirs.insert(d.clone());
@@ -513,18 +766,24 @@ pub(super) fn transfer_rel_entries_with_tracking(
                 all_needed_dirs.insert(parent_rel.to_owned());
             }
         }
-        for d in all_needed_dirs {
-            cancel.check()?;
-            ensure_tracked_dir_path(
-                dst_chain.last(),
-                &d,
-                &mut pinned_dirs,
-                &mut existing_dirs,
-                &mut created_dirs,
-                &mut seen_existing,
-                &mut seen_created,
-                &mut tr.on_dir_tracked,
-            )?;
+        {
+            let mut dir_cache: HashMap<String, Arc<File>> = HashMap::new();
+            for d in all_needed_dirs {
+                cancel.check()?;
+                ensure_tracked_dir_path_cached(
+                    dst_chain.last(),
+                    &d,
+                    &mut dir_cache,
+                    &mut pinned_dirs,
+                    &mut existing_dirs,
+                    &mut created_dirs,
+                    &mut seen_existing,
+                    &mut seen_created,
+                    &mut tr.on_dir_tracked,
+                )?;
+            }
+            // 在 on_dirs_prepared / batch.before_transfer 之前释放全部目标目录句柄，
+            // 确保后续传输前严格按 pinned_dirs 重新校验目录替换 TOCTOU
         }
 
         tr.existing_dirs = existing_dirs;
@@ -548,9 +807,14 @@ pub(super) fn transfer_rel_entries_with_tracking(
             original_readonly: original,
             staging_prefix: Some(&tr.staging_prefix),
             pinned_dirs: Some(&pinned_dirs),
+            preopened_src_dirs: Some(&src_dir_cache),
+            preopened_dst_dirs: None,
+            created_dst_dirs: Some(&seen_created),
             on_staging_created: tr.on_staging_created,
             on_before_publish: tr.on_before_publish,
+            on_before_publish_batch: tr.on_before_publish_batch,
             on_published: tr.on_published,
+            on_published_batch: tr.on_published_batch,
         };
         let report =
             engine.execute_batch_with_context(src_root, dst_root, &batch_entries, &opts, &ctx)?;

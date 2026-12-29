@@ -5,8 +5,9 @@ pub(crate) mod platform;
 use crate::{Error, Result, unsafe_path};
 pub use batch::{BatchEntry, BatchEntryKind, BatchOptions, BatchPlan, BatchReport, SkipDetail};
 pub(crate) use batch::{
-    BatchExecutionContext, OnBeforePublishCallback, OnPublishedCallback, OnStagingCreatedCallback,
-    PublishedFileProof,
+    BatchExecutionContext, OnBeforePublishBatchCallback, OnBeforePublishCallback,
+    OnPublishedBatchCallback, OnPublishedCallback, OnStagingCreatedCallback, PublishedFileProof,
+    SourceFileProof,
 };
 pub use execute::{Cleanup, Report};
 pub(crate) use execute::{materialize_workspace_junction, verify_junction_targets_in_boundary};

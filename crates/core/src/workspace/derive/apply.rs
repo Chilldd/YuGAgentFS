@@ -1,5 +1,5 @@
 use super::*;
-use crate::storage::PublishedFileProof;
+use crate::storage::{PublishedFileProof, SourceFileProof};
 use crate::workspace::lifecycle::{RecoverItem, RecoverReport, WorkspaceStatus};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write as IoWrite};
@@ -25,7 +25,30 @@ pub(crate) struct ApplyIntentEntry {
     pub id: Id,
 }
 
-/// 已发布文件的完整所有权与内容完整性证明（不仅比对 FileId，还校验大小、时间戳与 SHA-256）。
+/// ReFS 块克隆文件对应的来源文件身份与元数据参照，供异常恢复时在不引入热路径全量读盘的前提下核验内容未被篡改。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ApplySourceProof {
+    pub src_rel: String,
+    pub id: Id,
+    pub size: u64,
+    pub mtime: i64,
+    pub change_time: i64,
+}
+
+impl From<&SourceFileProof> for ApplySourceProof {
+    fn from(s: &SourceFileProof) -> Self {
+        Self {
+            src_rel: s.src_rel.clone(),
+            id: s.id.clone(),
+            size: s.size,
+            mtime: s.mtime,
+            change_time: s.change_time,
+        }
+    }
+}
+
+/// 已发布文件的完整所有权与内容完整性证明（不仅比对 FileId，还校验大小、时间戳，以及 Copy 的 SHA-256 或 COW 的 ChangeTime + 来源内容参照）。
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ApplyFileProof {
@@ -36,7 +59,10 @@ pub(crate) struct ApplyFileProof {
     pub creation_time: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change_time: Option<i64>,
+    #[serde(default)]
     pub sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_proof: Option<ApplySourceProof>,
 }
 
 /// 单个 staging 临时文件的所有权证明（绝不仅靠文件名前缀盲删）。
@@ -48,12 +74,8 @@ pub(crate) struct ApplyStagingProof {
     pub target_rel: String,
     pub id: Id,
     pub creation_time: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expected_size: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expected_mtime: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expected_sha256: Option<String>,
+    // 只有 BeforePublish 才表示暂存内容已写完，不能凭发布后的 ChangeTime 放行。
+    pub prepared: Option<ApplyFileProof>,
 }
 
 /// 追加写持久化所有权日志事件（每行一条独立 JSON，用于真实进程强杀后的安全恢复）。
@@ -83,7 +105,10 @@ pub(crate) enum ApplyJournalEvent {
         size: u64,
         mtime: i64,
         creation_time: i64,
+        #[serde(default)]
         sha256: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_proof: Option<ApplySourceProof>,
     },
     Published {
         rel_path: String,
@@ -92,7 +117,10 @@ pub(crate) enum ApplyJournalEvent {
         mtime: i64,
         creation_time: i64,
         change_time: i64,
+        #[serde(default)]
         sha256: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_proof: Option<ApplySourceProof>,
     },
 }
 
@@ -153,15 +181,40 @@ impl ApplyJournalWriter {
     }
 
     fn append(&self, ev: &ApplyJournalEvent, sync: bool) -> Result<()> {
-        let line = serde_json::to_string(ev)
+        let mut buf = serde_json::to_vec(ev)
             .map_err(|_| unsafe_path("无法序列化 apply-intent 所有权日志"))?;
+        buf.push(b'\n');
+        self.write_raw(&buf, sync)
+    }
+
+    fn append_batch(&self, events: &[ApplyJournalEvent], sync: bool) -> Result<()> {
+        if events.is_empty() {
+            return if sync { self.sync() } else { Ok(()) };
+        }
+        let mut buf = Vec::with_capacity(events.len() * 256);
+        for ev in events {
+            serde_json::to_writer(&mut buf, ev)
+                .map_err(|_| unsafe_path("无法序列化 apply-intent 所有权日志"))?;
+            buf.push(b'\n');
+        }
+        self.write_raw(&buf, sync)
+    }
+
+    fn sync(&self) -> Result<()> {
+        let f = self
+            .file
+            .lock()
+            .map_err(|_| Error::new("INTERNAL_ERROR", "transfer", "所有权日志锁异常"))?;
+        f.sync_data()?;
+        Ok(())
+    }
+
+    fn write_raw(&self, bytes: &[u8], sync: bool) -> Result<()> {
         let mut f = self
             .file
             .lock()
             .map_err(|_| Error::new("INTERNAL_ERROR", "transfer", "所有权日志锁异常"))?;
-        f.write_all(line.as_bytes())?;
-        f.write_all(b"\n")?;
-        f.flush()?;
+        f.write_all(bytes)?;
         if sync {
             f.sync_data()?;
         }
@@ -367,9 +420,7 @@ fn replay_apply_state(
                                 target_rel: normalize_rel_path(&target_rel),
                                 id,
                                 creation_time,
-                                expected_size: None,
-                                expected_mtime: None,
-                                expected_sha256: None,
+                                prepared: None,
                             });
                         }
                         ApplyJournalEvent::BeforePublish {
@@ -381,46 +432,42 @@ fn replay_apply_state(
                             mtime,
                             creation_time,
                             sha256,
+                            source_proof,
                         } => {
                             let norm_rel = normalize_rel_path(&rel_path);
                             let norm_dir = normalize_rel_path(&rel_dir);
+                            let proof = ApplyFileProof {
+                                rel_path: norm_rel.clone(),
+                                id: id.clone(),
+                                size,
+                                mtime,
+                                creation_time,
+                                change_time: None,
+                                sha256,
+                                source_proof,
+                            };
                             if !staging_name.is_empty() {
-                                let skey = (
+                                let key = (
                                     norm_dir.to_ascii_lowercase(),
                                     staging_name.to_ascii_lowercase(),
                                 );
-                                state
-                                    .staging_files
-                                    .entry(skey)
-                                    .and_modify(|s| {
-                                        s.expected_size = Some(size);
-                                        s.expected_mtime = Some(mtime);
-                                        s.expected_sha256 = Some(sha256.clone());
-                                    })
-                                    .or_insert(ApplyStagingProof {
+                                let staging = state.staging_files.entry(key).or_insert_with(|| {
+                                    ApplyStagingProof {
                                         rel_dir: norm_dir,
                                         staging_name,
                                         target_rel: norm_rel.clone(),
-                                        id: id.clone(),
+                                        id,
                                         creation_time,
-                                        expected_size: Some(size),
-                                        expected_mtime: Some(mtime),
-                                        expected_sha256: Some(sha256.clone()),
-                                    });
+                                        prepared: None,
+                                    }
+                                });
+                                staging.prepared = Some(proof.clone());
                             }
                             if !norm_rel.is_empty() {
                                 state
                                     .published_files
                                     .entry(norm_rel.to_ascii_lowercase())
-                                    .or_insert(ApplyFileProof {
-                                        rel_path: norm_rel,
-                                        id,
-                                        size,
-                                        mtime,
-                                        creation_time,
-                                        change_time: None,
-                                        sha256,
-                                    });
+                                    .or_insert(proof);
                             }
                         }
                         ApplyJournalEvent::Published {
@@ -431,6 +478,7 @@ fn replay_apply_state(
                             creation_time,
                             change_time,
                             sha256,
+                            source_proof,
                         } => {
                             let norm_rel = normalize_rel_path(&rel_path);
                             if !norm_rel.is_empty() {
@@ -444,6 +492,7 @@ fn replay_apply_state(
                                         creation_time,
                                         change_time: Some(change_time),
                                         sha256,
+                                        source_proof,
                                     },
                                 );
                             }
@@ -453,6 +502,18 @@ fn replay_apply_state(
             }
             Err(e) if is_not_found(&e) => {}
             Err(e) => return Err(e.at(&jname)),
+        }
+    }
+
+    // 同一文件的链接增删都会更新 ChangeTime，包括恢复自身删除的别名。
+    // 按日志分组，重启恢复到最后一个名字时仍要求 SHA-256 或来源内容匹配。
+    let mut link_counts = HashMap::new();
+    for proof in state.published_files.values() {
+        *link_counts.entry(proof.id.clone()).or_insert(0usize) += 1;
+    }
+    for proof in state.published_files.values_mut() {
+        if link_counts[&proof.id] > 1 {
+            proof.change_time = None;
         }
     }
 
@@ -572,6 +633,7 @@ fn verify_dir_matches_proof(
 fn verify_file_matches_proof(
     f: &File,
     proof: &ApplyFileProof,
+    source_root: Option<&File>,
 ) -> Result<std::result::Result<(), String>> {
     if is_link(f)? || !f.metadata()?.is_file() {
         return Ok(Err("路径已不再是普通文件".into()));
@@ -598,32 +660,64 @@ fn verify_file_matches_proof(
             "文件修改时间与本次写入记录不一致（可能已被用户编辑）".into()
         ));
     }
+    let nlinks = standard_info(f).map(|s| s.NumberOfLinks).unwrap_or(0);
     // 仅当文件硬链接数为 1 且记录了发布后 ChangeTime 时校验 ChangeTime（多硬链接重建同组别名会合法更新 ChangeTime）
     if let Some(expected_ct) = proof.change_time
-        && inspect_with_hardlinks(f, true).is_ok_and(|m| m.nlinks == 1)
+        && nlinks == 1
         && b.ChangeTime != expected_ct
     {
         return Ok(Err(
             "文件 ChangeTime 与发布记录不一致（可能已被修改元数据或覆盖）".into(),
         ));
     }
-    if proof.sha256.is_empty() {
-        return Ok(Err("缺少内容 SHA-256 摘要证明".into()));
+    if !proof.sha256.is_empty() {
+        let actual_hash = sha256_file_handle(f)?;
+        if !actual_hash.eq_ignore_ascii_case(&proof.sha256) {
+            return Ok(Err(
+                "文件内容 SHA-256 摘要与本次写入记录不一致（已被用户修改）".into(),
+            ));
+        }
+        return Ok(Ok(()));
     }
-    let actual_hash = sha256_file_handle(f)?;
-    if !actual_hash.eq_ignore_ascii_case(&proof.sha256) {
-        return Ok(Err(
-            "文件内容 SHA-256 摘要与本次写入记录不一致（已被用户修改）".into(),
-        ));
+
+    // ReFS 块克隆文件（无预存全量 SHA-256）：必须具备来源参照证明，优先通过来源文件逐块核验内容未变；
+    // 若来源已不可用，仅当单链接且 ChangeTime 严格匹配时放行，否则保守保留。
+    let Some(src_proof) = proof.source_proof.as_ref() else {
+        return Ok(Err("缺少内容 SHA-256 或来源参照证明".into()));
+    };
+    if let Some(src_root_f) = source_root
+        && let Ok(Some(src_f)) =
+            open_rel_file_for_verified_cleanup(src_root_f, &src_proof.src_rel, false)
+    {
+        let src_matches = id(&src_f).is_ok_and(|sid| sid == src_proof.id)
+            && standard_info(&src_f).is_ok_and(|st| {
+                !st.Directory && u64::try_from(st.EndOfFile).unwrap_or(u64::MAX) == src_proof.size
+            })
+            && basic(&src_f).is_ok_and(|sb| {
+                sb.LastWriteTime == src_proof.mtime && sb.ChangeTime == src_proof.change_time
+            });
+        if src_matches {
+            if !files_content_equal(f, &src_f, proof.size)? {
+                return Ok(Err(
+                    "文件内容与来源块克隆参照不一致（已被用户原地修改）".into()
+                ));
+            }
+            return Ok(Ok(()));
+        }
     }
-    Ok(Ok(()))
+    if proof.change_time.is_some() && nlinks == 1 {
+        return Ok(Ok(()));
+    }
+    Ok(Err(
+        "来源参照已变化或缺少发布后 ChangeTime，无法证明文件未被修改".into(),
+    ))
 }
 
 /// 严格按持久化所有权证明回滚一次 External Apply 操作：
 /// 1. 仅在目标工作树根目录身份与 `target_id` 严格一致时操作；
 /// 2. 必须成功获取当前目标 Git 保护集合（HEAD/Index/staged），失败时拒绝删除任何文件或目录；
-/// 3. 仅清理持久化所有权日志中具备精确 `(父目录Id, staging名, 文件Id, CreationTime, 可选内容摘要)` 证明的 staging 文件，绝不仅凭文件名前缀删除；
-/// 4. 仅删除在独占句柄下通过 `Id + size + mtime + creation_time + ChangeTime + SHA-256` 全部核验且未受 Git 保护的已发布文件；
+/// 3. 暂存文件必须匹配创建记录，写完的文件还须校验内容证明；
+/// 4. 仅删除通过独占句柄身份、元数据及内容证明核验且未受 Git 保护的已发布文件；
 /// 5. 仅删除本次新建（绝非 `existing_dirs`）、身份匹配、未受 Git 保护且当前为空的目录；
 /// 6. 任何无法证明所有权或未被用户修改的条目均必须保留。
 pub(crate) fn rollback_apply_intent(
@@ -676,6 +770,9 @@ pub(crate) fn rollback_apply_intent(
             "文件 {unproven} 缺少内容完整性摘要证明（旧格式记录），恢复时保守保留"
         ));
     }
+
+    let source_chain = rec.source.as_deref().and_then(|p| Chain::open(p).ok());
+    let source_root = source_chain.as_ref().map(|chain| chain.last());
 
     // 1) 仅清理具备持久化所有权证明的 staging 文件（绝不按文件名前缀盲扫删除）
     let mut staging_entries: Vec<&ApplyStagingProof> = replayed.staging_files.values().collect();
@@ -757,20 +854,14 @@ pub(crate) fn rollback_apply_intent(
             ));
             continue;
         }
-        if let Some(expected_sha) = entry.expected_sha256.as_deref() {
-            let size_ok = entry
-                .expected_size
-                .is_none_or(|sz| f.metadata().is_ok_and(|m| m.len() == sz));
-            let mtime_ok = entry.expected_mtime.is_none_or(|mt| b.LastWriteTime == mt);
-            let hash_ok =
-                sha256_file_handle(&f).is_ok_and(|h| h.eq_ignore_ascii_case(expected_sha));
-            if !size_ok || !mtime_ok || !hash_ok {
-                summary.skipped_items += 1;
-                summary.warnings.push(format!(
-                    "staging 文件 {staging_rel} 内容或元数据与写入记录不符，恢复时保留"
-                ));
-                continue;
-            }
+        if let Some(proof) = &entry.prepared
+            && let Err(reason) = verify_file_matches_proof(&f, proof, source_root)?
+        {
+            summary.skipped_items += 1;
+            summary
+                .warnings
+                .push(format!("staging 文件 {staging_rel} {reason}，恢复时保留"));
+            continue;
         }
         if !dry_run {
             crate::storage::platform::remove(&f)?;
@@ -778,7 +869,7 @@ pub(crate) fn rollback_apply_intent(
         summary.staging_removed += 1;
     }
 
-    // 2) 仅清理通过独占句柄 + 完整身份与内容 SHA-256 证明确认未被用户修改、且未受 Git 保护的已发布文件
+    // 2) 仅清理通过独占句柄 + 完整身份与内容证明确认未被用户修改、且未受 Git 保护的已发布文件
     let mut published_entries: Vec<&ApplyFileProof> = replayed.published_files.values().collect();
     published_entries.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
     for entry in published_entries {
@@ -795,7 +886,7 @@ pub(crate) fn rollback_apply_intent(
             continue;
         }
         match open_rel_file_for_verified_cleanup(target_chain.last(), &norm, !dry_run) {
-            Ok(Some(f)) => match verify_file_matches_proof(&f, entry)? {
+            Ok(Some(f)) => match verify_file_matches_proof(&f, entry, source_root)? {
                 Ok(()) => {
                     if !dry_run {
                         crate::storage::platform::remove(&f)?;
@@ -1212,7 +1303,7 @@ pub(super) fn apply_state_to_worktree_with_layout(
             &wt_path,
             &wt_id,
             "snapshot",
-            None,
+            Some(snap_tree.clone()),
             Some(snap_id.clone()),
             &staging_prefix,
             &target_protection_before,
@@ -1325,7 +1416,19 @@ pub(super) fn apply_state_to_worktree_with_layout(
             &mut skip_reasons,
             &mut warnings,
             |cancel| {
-                let post_sig = fingerprint_rel_paths(&src_root, &candidates, cancel)?;
+                let (post_sig_res, post_git_res, prot_check_res) = std::thread::scope(|s| {
+                    let h_fp = s.spawn(|| fingerprint_rel_paths(&src_root, &candidates, cancel));
+                    let h_git = s.spawn(|| git::preflight_detailed_status(&src_root));
+                    let h_prot = s.spawn(|| {
+                        verify_target_protection_unchanged_fast(&wt_path, &target_protection_before)
+                    });
+                    (
+                        h_fp.join().unwrap(),
+                        h_git.join().unwrap(),
+                        h_prot.join().unwrap(),
+                    )
+                });
+                let post_sig = post_sig_res?;
                 if signature != post_sig {
                     return Err(Error::new(
                         "SOURCE_CHANGED",
@@ -1333,14 +1436,14 @@ pub(super) fn apply_state_to_worktree_with_layout(
                         "应用期间来源文件元数据发生变化",
                     ));
                 }
-                if git::preflight_detailed_status(&src_root)? != src_status {
+                if post_git_res? != src_status {
                     return Err(Error::new(
                         "SOURCE_CHANGED",
                         "verify",
                         "应用期间来源工作树 Git 状态发生变化",
                     ));
                 }
-                verify_target_protection_unchanged(&wt_path, &target_protection_before)
+                prot_check_res
             },
         )?
     } else {
@@ -1399,19 +1502,7 @@ pub(super) fn apply_state_to_worktree_with_layout(
 }
 
 fn verify_target_protection_unchanged(wt_path: &Path, before: &TargetGitProtection) -> Result<()> {
-    let after = capture_target_git_protection(wt_path)?;
-    if after.head_oid != before.head_oid
-        || after.index_stage_fingerprint != before.index_stage_fingerprint
-        || after.protected != before.protected
-    {
-        return Err(Error::new(
-            "SOURCE_CHANGED",
-            "verify",
-            "目标工作树 HEAD、Index 或暂存区在应用期间发生变化",
-        )
-        .at(wt_path));
-    }
-    Ok(())
+    verify_target_protection_unchanged_fast(wt_path, before)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1500,12 +1591,14 @@ fn execute_tracked_external_apply(
                     id: dir_id.clone(),
                 }
             };
-            journal.append(&ev, is_created)
+            // 写入 OS 页缓存（强杀安全），全部目录创建完成后由 on_dirs_prepared 统一 sync_data 一次
+            journal.append(&ev, false)
         };
         let mut on_dirs_prepared = |existing: &[(String, Id)],
                                     created: &[(String, Id)],
                                     planned: &[String]|
          -> Result<()> {
+            journal.sync()?;
             intent_rec.existing_dirs = existing
                 .iter()
                 .map(|(p, i)| ApplyIntentEntry {
@@ -1530,6 +1623,7 @@ fn execute_tracked_external_apply(
                                   sid: &Id,
                                   ctime: i64|
          -> Result<()> {
+            // 立即写入 OS 页缓存（TerminateProcess 强杀不丢失），避免逐文件 FlushFileBuffers 串行阻塞
             journal.append(
                 &ApplyJournalEvent::StagingCreated {
                     rel_dir: rel_dir.to_owned(),
@@ -1538,7 +1632,7 @@ fn execute_tracked_external_apply(
                     id: sid.clone(),
                     creation_time: ctime,
                 },
-                true,
+                false,
             )
         };
         let on_before_publish = |rel_path: &str,
@@ -1556,10 +1650,32 @@ fn execute_tracked_external_apply(
                     mtime: proof.mtime,
                     creation_time: proof.creation_time,
                     sha256: proof.sha256.clone(),
+                    source_proof: proof.source_proof.as_ref().map(ApplySourceProof::from),
                 },
                 true,
             )
         };
+        let on_before_publish_batch =
+            |items: &[(&str, &str, &str, &PublishedFileProof)]| -> Result<()> {
+                let events: Vec<ApplyJournalEvent> = items
+                    .iter()
+                    .map(|(rel_path, rel_dir, staging_name, proof)| {
+                        ApplyJournalEvent::BeforePublish {
+                            rel_path: (*rel_path).to_owned(),
+                            rel_dir: (*rel_dir).to_owned(),
+                            staging_name: (*staging_name).to_owned(),
+                            id: proof.id.clone(),
+                            size: proof.size,
+                            mtime: proof.mtime,
+                            creation_time: proof.creation_time,
+                            sha256: proof.sha256.clone(),
+                            source_proof: proof.source_proof.as_ref().map(ApplySourceProof::from),
+                        }
+                    })
+                    .collect();
+                // 微批 Group Commit：整批写入并仅刷盘 1 次，严格保证任何文件 publish 前其所有权证明已物理落盘
+                journal.append_batch(&events, true)
+            };
         let on_published = |rel_path: &str, proof: &PublishedFileProof| -> Result<()> {
             journal.append(
                 &ApplyJournalEvent::Published {
@@ -1570,9 +1686,26 @@ fn execute_tracked_external_apply(
                     creation_time: proof.creation_time,
                     change_time: proof.change_time.unwrap_or(proof.mtime),
                     sha256: proof.sha256.clone(),
+                    source_proof: proof.source_proof.as_ref().map(ApplySourceProof::from),
                 },
                 false,
             )
+        };
+        let on_published_batch = |items: &[(&str, &PublishedFileProof)]| -> Result<()> {
+            let events: Vec<ApplyJournalEvent> = items
+                .iter()
+                .map(|(rel_path, proof)| ApplyJournalEvent::Published {
+                    rel_path: (*rel_path).to_owned(),
+                    id: proof.id.clone(),
+                    size: proof.size,
+                    mtime: proof.mtime,
+                    creation_time: proof.creation_time,
+                    change_time: proof.change_time.unwrap_or(proof.mtime),
+                    sha256: proof.sha256.clone(),
+                    source_proof: proof.source_proof.as_ref().map(ApplySourceProof::from),
+                })
+                .collect();
+            journal.append_batch(&events, false)
         };
 
         let mut tracker = TransferOwnershipTracker::new(
@@ -1583,7 +1716,9 @@ fn execute_tracked_external_apply(
         tracker.on_dirs_prepared = Some(&mut on_dirs_prepared);
         tracker.on_staging_created = Some(&on_staging_created);
         tracker.on_before_publish = Some(&on_before_publish);
+        tracker.on_before_publish_batch = Some(&on_before_publish_batch);
         tracker.on_published = Some(&on_published);
+        tracker.on_published_batch = Some(&on_published_batch);
 
         transfer_rel_entries_with_tracking(
             engine,
@@ -2562,6 +2697,235 @@ mod tests {
         assert_eq!(
             fs::read_to_string(fx.ext_wt.join("src/main.rs")).unwrap(),
             "fn main() {}\n"
+        );
+    }
+
+    fn interrupted_cache_apply(hardlinks: bool) -> ApplyFixture {
+        let fx = ApplyFixture::new();
+        let dir = fx.main.join("out");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("item"), vec![1; 65536]).unwrap();
+        let point = if hardlinks {
+            fs::hard_link(dir.join("item"), dir.join("alias")).unwrap();
+            "apply.before_cleanup_intent"
+        } else {
+            "batch.before_file_publish"
+        };
+        let _crash = fault::once(point, fault::FaultKind::SimulatedCrash);
+        let err = fx
+            .apply(&ExternalApplyOptions {
+                worktree: fx.ext_wt.clone(),
+                source: Some(fx.main.clone()),
+                inherit_ignored: InheritIgnoredPolicy::SafeDefault,
+                allow_copy: true,
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert_eq!(err.code, "INJECTED_CRASH");
+        fx
+    }
+
+    fn recover_interrupted_cache(fx: &ApplyFixture) -> RecoverReport {
+        let report = recover_in_root(
+            &fx.mgmt.root,
+            &fx.mgmt.volume,
+            None,
+            Some(fx.mgmt.clone()),
+            &RecoverOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(report.failed, 0, "{report:?}");
+        assert_eq!(report.recovered, 1, "{report:?}");
+        report
+    }
+
+    fn overwrite_preserving_mtime(path: &Path, edited: &[u8]) {
+        let mtime = fs::metadata(path).unwrap().modified().unwrap();
+        fs::write(path, edited).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+    }
+
+    #[test]
+    fn cache_recovery_preserves_hardlink_group_edited_through_alias() {
+        let fx = interrupted_cache_apply(true);
+        let out = fx.ext_wt.join("out");
+        let edited = vec![3; 65536];
+        overwrite_preserving_mtime(&out.join("alias"), &edited);
+        let report = recover_interrupted_cache(&fx);
+        for name in ["item", "alias"] {
+            assert_eq!(fs::read(out.join(name)).unwrap(), edited, "{report:?}");
+        }
+    }
+
+    #[test]
+    fn cache_recovery_preserves_staging_edited_with_restored_mtime() {
+        let fx = interrupted_cache_apply(false);
+        let dir = fx.ext_wt.join("out");
+        let staging = fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
+        assert!(
+            staging
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(".yugfs-b-")
+        );
+        let edited = vec![2; 65536];
+        overwrite_preserving_mtime(&staging, &edited);
+        let report = recover_interrupted_cache(&fx);
+        assert!(staging.exists(), "{report:?}");
+        assert_eq!(fs::read(staging).unwrap(), edited);
+        assert!(!report.items[0].warnings.is_empty());
+    }
+
+    #[test]
+    fn cache_recovery_removes_all_unmodified_hardlinks() {
+        let fx = interrupted_cache_apply(true);
+        let out = fx.ext_wt.join("out");
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 2);
+        // 跨过系统时钟滴答，确保删除第一个链接时 ChangeTime 会更新。
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let report = recover_interrupted_cache(&fx);
+        assert!(!out.exists(), "{report:?}");
+        assert!(report.items[0].warnings.is_empty());
+    }
+
+    #[test]
+    fn cow_source_proof_recovery_verifies_content_and_preserves_in_place_edits() {
+        let fx = ApplyFixture::new();
+        fs::create_dir_all(fx.main.join("out")).unwrap();
+        fs::create_dir_all(fx.ext_wt.join("out")).unwrap();
+
+        let src_ok = fx.main.join("out/cow_ok.bin");
+        let src_edited = fx.main.join("out/cow_edited.bin");
+        let src_window = fx.main.join("out/cow_window_edited.bin");
+        let src_gone = fx.main.join("out/cow_source_gone.bin");
+        let payload_a = vec![0xAAu8; 64 * 1024];
+        let payload_b = vec![0xBBu8; 64 * 1024];
+        let payload_c = vec![0xCCu8; 64 * 1024];
+        let payload_d = vec![0xDDu8; 64 * 1024];
+        fs::write(&src_ok, &payload_a).unwrap();
+        fs::write(&src_edited, &payload_b).unwrap();
+        fs::write(&src_window, &payload_c).unwrap();
+        fs::write(&src_gone, &payload_d).unwrap();
+
+        let dst_ok = fx.ext_wt.join("out/cow_ok.bin");
+        let dst_edited = fx.ext_wt.join("out/cow_edited.bin");
+        let dst_window = fx.ext_wt.join("out/cow_window_edited.bin");
+        let dst_gone = fx.ext_wt.join("out/cow_source_gone.bin");
+        fs::write(&dst_ok, &payload_a).unwrap();
+        fs::write(&dst_edited, &payload_b).unwrap();
+        fs::write(&dst_window, &payload_c).unwrap();
+        fs::write(&dst_gone, &payload_d).unwrap();
+
+        let make_proof = |rel: &str, src_p: &Path, dst_p: &Path, with_ct: bool| -> ApplyFileProof {
+            let sf = File::open(src_p).unwrap();
+            let sb = basic(&sf).unwrap();
+            let sid = id(&sf).unwrap();
+            let slen = sf.metadata().unwrap().len();
+            let df = File::open(dst_p).unwrap();
+            let db = basic(&df).unwrap();
+            let did = id(&df).unwrap();
+            let dlen = df.metadata().unwrap().len();
+            ApplyFileProof {
+                rel_path: rel.to_owned(),
+                id: did,
+                size: dlen,
+                mtime: db.LastWriteTime,
+                creation_time: db.CreationTime,
+                change_time: with_ct.then_some(db.ChangeTime),
+                sha256: String::new(),
+                source_proof: Some(ApplySourceProof {
+                    src_rel: rel.to_owned(),
+                    id: sid,
+                    size: slen,
+                    mtime: sb.LastWriteTime,
+                    change_time: sb.ChangeTime,
+                }),
+            }
+        };
+
+        // 1. 未修改的 COW 文件：带完整 change_time + source_proof -> 应安全清理
+        let p_ok = make_proof("out/cow_ok.bin", &src_ok, &dst_ok, true);
+        // 2. 原地篡改（保持同 FileId、同长度、还原 mtime）但 ChangeTime 已变化 -> 必须保留
+        let p_edited = make_proof("out/cow_edited.bin", &src_edited, &dst_edited, true);
+        // 3. 崩溃在 BeforePublish 与 Published 窗口之间（change_time=None）且被原地篡改（保持同 FileId、同长度、还原 mtime）-> 通过来源内容比对必须保留
+        let p_window = make_proof("out/cow_window_edited.bin", &src_window, &dst_window, false);
+        // 4. 崩溃窗口（change_time=None）且来源已被删除，无法核验内容 -> 必须保守保留
+        let p_gone = make_proof("out/cow_source_gone.bin", &src_gone, &dst_gone, false);
+
+        // 对 dst_edited 和 dst_window 执行原地篡改并还原原始 mtime
+        for dst_p in [&dst_edited, &dst_window] {
+            let orig_meta = inspect_with_hardlinks(&File::open(dst_p).unwrap(), true).unwrap();
+            let mut f = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(dst_p)
+                .unwrap();
+            let mut modified = vec![0xEEu8; 64 * 1024];
+            modified[4096] = 0x11;
+            std::io::Write::write_all(&mut f, &modified).unwrap();
+            f.sync_all().unwrap();
+            finish(&f, &orig_meta).unwrap();
+        }
+        // 删除 src_gone 模拟来源已失效
+        fs::remove_file(&src_gone).unwrap();
+
+        let intents_dir = fx.mgmt.root.join(APPLY_INTENTS_DIR);
+        fs::create_dir_all(&intents_dir).unwrap();
+        let intents_chain = Chain::open(&intents_dir).unwrap();
+        let op_id = operation_id();
+        let wt_id = id(Chain::open(&fx.ext_wt).unwrap().last()).unwrap();
+        let out_id = id(Chain::open(&fx.ext_wt.join("out")).unwrap().last()).unwrap();
+        let rec = ApplyIntentRecord {
+            version: APPLY_INTENT_VERSION,
+            operation_id: op_id.clone(),
+            project: "test-proj".into(),
+            target: fx.ext_wt.clone(),
+            target_id: wt_id,
+            source_kind: "source".into(),
+            source: Some(fx.main.clone()),
+            snapshot: None,
+            staging_prefix: format!(".yugfs-b-{op_id}-"),
+            journal_file: None,
+            state: ApplyIntentState::Applying,
+            target_head: git::resolve(&fx.ext_wt, "HEAD").unwrap(),
+            created_at_ms: now_ms(),
+            updated_at_ms: now_ms(),
+            existing_dirs: vec![ApplyIntentEntry {
+                rel_path: "out".into(),
+                id: out_id,
+            }],
+            created_dirs: vec![],
+            created_files: vec![],
+            file_proofs: vec![p_ok, p_edited, p_window, p_gone],
+            planned_files: vec![],
+            last_error: None,
+        };
+        save_apply_intent(intents_chain.last(), &rec, false).unwrap();
+
+        let summary = rollback_apply_intent(
+            Some(intents_chain.last()),
+            &rec,
+            false,
+            &CancelToken::default(),
+        )
+        .unwrap();
+        assert_eq!(summary.files_removed, 1, "summary={summary:?}");
+        assert_eq!(summary.skipped_items, 3, "summary={summary:?}");
+        assert!(!dst_ok.exists(), "untouched COW file should be cleaned");
+        assert!(dst_edited.exists(), "in-place edited COW file must be kept");
+        assert!(
+            dst_window.exists(),
+            "in-place edited COW file without change_time must be caught via source proof"
+        );
+        assert!(
+            dst_gone.exists(),
+            "COW file without change_time and missing source must be conservatively kept"
         );
     }
 }
