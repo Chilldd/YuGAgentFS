@@ -1777,6 +1777,38 @@ mod tests {
     }
 
     #[test]
+    fn external_apply_uses_current_metadata_after_writes_through_another_hard_link() {
+        let fx = ApplyFixture::new();
+        // 仅通过另一个硬链接等长覆写，原目录项的时间可能仍是旧值。
+        let dir = fx.main.join("out/sub");
+        fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("src");
+        let other = fx.main.join("out/linked");
+        fs::write(&f, vec![4; 65536]).unwrap();
+        fs::hard_link(&f, &other).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        fs::write(&other, vec![5; 65536]).unwrap();
+        let sig =
+            || fingerprint_rel_paths(&fx.main, &["out".into()], &CancelToken::default()).unwrap();
+        let before = sig();
+        fx.apply(&ExternalApplyOptions {
+            worktree: fx.ext_wt.clone(),
+            source: Some(fx.main.clone()),
+            inherit_ignored: InheritIgnoredPolicy::SafeDefault,
+            allow_copy: true,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(before, sig());
+        for name in ["out/sub/src", "out/linked"] {
+            assert_eq!(fs::read(fx.ext_wt.join(name)).unwrap(), vec![5; 65536]);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        fs::write(&other, vec![6; 65536]).unwrap();
+        assert_ne!(before, sig());
+    }
+
+    #[test]
     fn existing_directory_merges_missing_files_while_protecting_head_index_staged_and_user_files() {
         let fx = ApplyFixture::new();
 
