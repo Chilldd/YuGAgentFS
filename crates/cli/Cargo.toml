@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 publish = false
 
+[features]
+fault-injection = ["yugfs-core/fault-injection"]
+
 [dependencies]
 yugfs-core = { path = "../core" }
 serde_json.workspace = true

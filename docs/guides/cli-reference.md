@@ -27,13 +27,20 @@ yugfs clone <源路径> <目标路径> [--mode clone|clone-only|copy|auto] [--th
 ```
 独立文件或目录树写时复制块克隆（目标必须尚不存在，父目录必须存在）。
 
-### `yugfs dedup`（Phase 1A 只读整文件规划）
+### `yugfs dedup`
 ```powershell
 yugfs dedup --project KEY [--repo 路径] [--dry-run] [--json]
 yugfs dedup --workspace ID [--workspace ID ...] [--repo 路径] [--dry-run] [--json]
 yugfs dedup [--repo 路径] [--dry-run] [--json]   # 仅当当前目录位于唯一受管工作空间内时
+# 先停止所有来源和目标工作空间中的构建、编辑和其他写入，再显式执行
+yugfs dedup --workspace ID1 --workspace ID2 --execute --offline --json
+yugfs dedup --project KEY --mode whole-file --execute --offline
 ```
-- 只读分析，不克隆、不改写候选文件、不抢占写权限、不修改文件属性；`--dry-run` 可省略，当前不开放 `--execute`、`--offline` 或 `--mode hybrid`（传入会返回 `INVALID_ARGUMENT`，退出码 2）。
+- 默认分析，`--dry-run` 可省略。执行必须显式指定范围并同时传入 `--execute --offline`，不能再带 `--dry-run`。未开放混合模式。
+- `--offline` 表示调用方保证所有选定工作空间全程停写。YuGFS 不会暂停外部程序，未停写时抢占句柄可能使构建失败。仅开放 4 KiB 簇、支持块克隆的 ReFS 卷。遇到工作空间锁、活跃租约或检测到的构建锁会拒绝执行。
+- 每次重新扫描，使用受保护句柄逐字节比较完整文件，原地共享未共享的完整簇，保留尾部。文件占用、属性不兼容、身份或映射变化时跳过，见 `execution.skipped`。分析阶段排除项见顶层 `skipped`。
+- `summary` 为执行前估算。`execution.clonedBytes` 统计成功提交量，`newlySharedBytes` 只计复核通过的新增共享量，均不代表已释放空间。`ranges` 记录每段偏移、长度、复核状态和映射段数量变化。
+- 取消或中途失败时保留成功区间，检查错误返回的 `data.execution`。再次确认停写后重跑同一命令，已共享区间不会重复处理。若进程直接退出，重新分析确认当前状态。内容或元数据复核失败应先排查原因。
 - 只接受 `--project KEY` 或可重复的 `--workspace ID`（`workspaceId`、绝对路径、目录名或名称，须在当前卷受管记录中唯一匹配）；不接受任意位置路径，不跟随重解析点，不扩大同卷发现。
 - 裸命令和只带 `--dry-run` 仅在当前目录唯一对应受管工作空间时分析该空间，否则明确拒绝并提示指定 `--project` 或 `--workspace`；不隐式扫描整卷或整个项目的多个工作空间。
 - 只接受 `--project KEY`（仅匹配该项目登记的工作空间）或可重复的 `--workspace ID`（`workspaceId`、绝对路径、目录名或名称，须在当前卷受管记录中唯一匹配）；不接受任意位置路径，不跟随重解析点，不扩大同卷发现。扫描前还会校验管理根登记身份、工作空间目录身份、记录状态和来源（Git worktree 登记或普通目录派生记录），失效或被替换的记录只报告跳过，不参与扫描。

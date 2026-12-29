@@ -1,11 +1,8 @@
-//! 主动内容去重：只读整文件规划（Phase 1A）。
-//!
-//! 只在已授权的受管工作空间范围内扫描受管工作区普通文件，按卷和实际簇大小分析
-//! 逻辑重复、已有共享及范围内物理并集变化。本阶段不执行克隆、不修改候选文件、
-//! 不开放写入路径，也不发布索引。
+//! 受管工作空间整文件去重。默认只读，写入须由调用方保证全程停写。
 
 mod analyze;
 mod crypto;
+mod execute;
 pub mod model;
 mod plan;
 mod scan;
@@ -25,7 +22,7 @@ use std::path::PathBuf;
 /// 去重分析的范围选择器。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DedupScope {
-    /// 当前已授权项目（受管项目键或 `--all` 授权的全部项目）。
+    /// 按受管项目键选择，省略时仅允许分析当前工作空间。
     Project {
         repo: PathBuf,
         project: Option<String>,
@@ -38,7 +35,7 @@ pub enum DedupScope {
     },
 }
 
-/// 只读分析选项。
+/// 整文件去重选项。
 #[derive(Clone, Debug)]
 pub struct DedupOptions {
     pub scope: DedupScope,
@@ -61,6 +58,11 @@ impl DedupOptions {
 impl Engine {
     /// 只读分析受管范围内的整文件去重机会；不调用克隆接口，不修改候选文件。
     pub fn plan_dedup(&self, opts: &DedupOptions) -> Result<DedupPlan> {
-        self.plan_dedup_inner(opts)
+        self.plan_dedup_inner(opts, false)
+    }
+
+    /// 仅限调用方已停止所选工作空间全部写入时使用。总是重新规划，不接受外部计划。
+    pub fn execute_dedup_offline(&self, opts: &DedupOptions) -> Result<DedupPlan> {
+        self.plan_dedup_inner(opts, true)
     }
 }

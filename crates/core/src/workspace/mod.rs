@@ -37,6 +37,26 @@ pub(crate) use lifecycle::{
     load_raw_records_with_errors, validate_removable_path,
 };
 
+/// 与删除、派生和租约创建共用工作空间锁，持有至本次离线整理结束。
+pub(crate) fn lock_for_dedup(
+    rec: &DedupWorkspaceRecord,
+    cancel: &CancelToken,
+) -> Result<impl Sized> {
+    let lock = WorkspaceLock::try_acquire(&rec.workspace_id)?.ok_or_else(|| {
+        Error::new("WORKSPACE_IN_USE", "lock", "工作空间正在执行其他操作").at(&rec.path)
+    })?;
+    if inspect_leases(&rec.workspace_id)?.iter().any(|l| l.active) {
+        return Err(Error::new("WORKSPACE_IN_USE", "lock", "工作空间仍有活跃租约").at(&rec.path));
+    }
+    lifecycle::check_activity_locks(
+        &rec.path,
+        &rec.managed_cache_paths,
+        &["cargo_profile_lock".into()],
+        cancel,
+    )?;
+    Ok(lock)
+}
+
 pub(crate) fn load_dedup_records(
     root: &Path,
     volume: &str,

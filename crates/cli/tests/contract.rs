@@ -585,8 +585,26 @@ fn workspace_and_baseline_cli_contracts() {
             &["dedup", "--project", "demo", "--project", "other"],
             "--project 只能指定一次",
         ),
-        (&["dedup", "--project", "demo", "--execute"], "暂不开放执行"),
-        (&["dedup", "--project", "demo", "--offline"], "暂不开放执行"),
+        (&["dedup", "--execute", "--offline"], "执行需明确指定范围"),
+        (
+            &[
+                "dedup",
+                "--project",
+                "demo",
+                "--dry-run",
+                "--execute",
+                "--offline",
+            ],
+            "执行需明确指定范围",
+        ),
+        (
+            &["dedup", "--project", "demo", "--execute"],
+            "执行需明确指定范围",
+        ),
+        (
+            &["dedup", "--project", "demo", "--offline"],
+            "执行需明确指定范围",
+        ),
         (
             &["dedup", "--project", "demo", "--mode", "hybrid"],
             "未开放混合模式",
@@ -1617,6 +1635,25 @@ fn all_core_serializable_payloads_match_formal_schema() {
     let dedup_plan = sample_dedup_plan();
     let dedup_env = envelope_ok("dedup", json!(dedup_plan));
     assert_matches_schema(&dedup_env, "dedup plan");
+    let mut executed = dedup_plan;
+    executed.execute = true;
+    executed.dry_run = false;
+    executed.readonly = false;
+    executed.execution = Some(yugfs_core::dedup::DedupExecution {
+        cloned_bytes: 8192,
+        newly_shared_bytes: 8192,
+        verified_files: 1,
+        ranges: vec![yugfs_core::dedup::ExecutedRange {
+            target: "sample.bin".into(),
+            offset: 0,
+            length: 8192,
+            verified: true,
+            extents_before: 1,
+            extents_after: Some(1),
+        }],
+        ..Default::default()
+    });
+    assert_matches_schema(&envelope_ok("dedup", json!(executed)), "dedup execution");
     let dedup_failure = DedupFailureData {
         operation_id: "op-dedup-cancel-1".into(),
         dry_run: true,
@@ -1627,6 +1664,13 @@ fn all_core_serializable_payloads_match_formal_schema() {
     let dedup_cancel = envelope_err("dedup", &cancel_err, json!(dedup_failure));
     assert_eq!(dedup_cancel["status"], "cancelled");
     assert_matches_schema(&dedup_cancel, "cancelled dedup");
+    let mut partial = json!(dedup_failure);
+    partial["execution"] = json!(executed.execution);
+    partial["dryRun"] = json!(false);
+    assert_matches_schema(
+        &envelope_err("dedup", &cancel_err, partial),
+        "partial dedup",
+    );
 }
 
 fn sample_dedup_plan() -> DedupPlan {
@@ -1698,6 +1742,7 @@ fn sample_dedup_plan() -> DedupPlan {
         already_shared_clusters: 0,
     };
     DedupPlan {
+        execution: None,
         operation_id: "op-dedup-1".into(),
         mode: "whole-file".into(),
         dry_run: true,

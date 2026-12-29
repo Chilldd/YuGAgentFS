@@ -2546,6 +2546,28 @@
         "stageTimings": {"$ref":"#/$defs/StageTimings"}
       }
     },
+    "DedupExecution": {
+      "type":"object",
+      "additionalProperties":false,
+      "required":["clonedBytes","newlySharedBytes","verifiedFiles","ranges","skipped","elapsedMs"],
+      "properties":{
+        "clonedBytes":{"type":"integer","minimum":0},
+        "newlySharedBytes":{"type":"integer","minimum":0},
+        "verifiedFiles":{"type":"integer","minimum":0},
+        "elapsedMs":{"type":"integer","minimum":0},
+        "skipped":{"type":"array","items":{"$ref":"#/$defs/DedupSkip"}},
+        "ranges":{"type":"array","items":{
+          "type":"object","additionalProperties":false,
+          "required":["target","offset","length","verified","extentsBefore","extentsAfter"],
+          "properties":{
+            "target":{"type":"string"},"offset":{"type":"integer","minimum":0},
+            "length":{"type":"integer","minimum":1},"verified":{"type":"boolean"},
+            "extentsBefore":{"type":"integer","minimum":0},
+            "extentsAfter":{"type":["integer","null"],"minimum":0}
+          }
+        }}
+      }
+    },
     "DedupPlan": {
       "type": "object",
       "required": ["operationId","mode","dryRun","execute","readonly","scope","strategy","timings","summary","volumeEstimates","files","hardlinks","contentGroups","plannedClones","skipped","warnings","notes","unmanagedWrites","operationStats","persistenceStatus","persisted"],
@@ -2554,6 +2576,7 @@
         "operationId": {"type":"string"},
         "mode": {"type":"string"},
         "dryRun": {"type":"boolean"},
+        "execution": {"$ref":"#/$defs/DedupExecution"},
         "execute": {"type":"boolean"},
         "readonly": {"type":"boolean"},
         "scope": {"$ref":"#/$defs/DedupScopeReport"},
@@ -2581,6 +2604,7 @@
       "properties": {
         "operationId": {"type":"string"},
         "dryRun": {"type":"boolean"},
+        "execution": {"$ref":"#/$defs/DedupExecution"},
         "partial": {"type":"boolean"},
         "warnings": {"type":"array","items":{"type":"string"}},
         "error": {"$ref":"#/$defs/StructuredError"}

@@ -331,6 +331,8 @@ pub fn acquire_lease_by_id(
     name(workspace_id)?;
     validate_lease_text("holder", holder)?;
     validate_lease_text("purpose", purpose)?;
+    let _guard = WorkspaceLock::try_acquire(workspace_id)?
+        .ok_or_else(|| Error::new("WORKSPACE_IN_USE", "lock", "工作空间正在执行排他操作"))?;
     cleanup_stale_leases(workspace_id);
     let (lease_dir, dir) = ensure_lease_dir(workspace_id)?;
     let lease_id = format!("lease-{}", operation_id());

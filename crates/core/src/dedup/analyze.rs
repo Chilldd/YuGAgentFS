@@ -18,21 +18,36 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 impl Engine {
-    pub(super) fn plan_dedup_inner(&self, opts: &DedupOptions) -> Result<DedupPlan> {
+    pub(super) fn plan_dedup_inner(&self, opts: &DedupOptions, execute: bool) -> Result<DedupPlan> {
         let started = Instant::now();
-        let mut collector = OperationCollector::start("dedup.analyze");
+        let mut collector = OperationCollector::start(if execute {
+            "dedup.execute"
+        } else {
+            "dedup.analyze"
+        });
         let operation_id = collector.operation_id().to_owned();
-        let res = plan_dedup_with(&operation_id, opts, started);
+        let res = plan_dedup_with(&operation_id, opts, started, execute);
         match &res {
             Ok(plan) => {
                 collector.set_modes(Some(&plan.strategy.mode), Some(&plan.strategy.mode));
-                collector.set_clone_flags(Some(true), None);
+                collector.set_clone_flags(
+                    Some(true),
+                    plan.execution
+                        .as_ref()
+                        .map(|r| r.cloned_bytes == r.newly_shared_bytes),
+                );
                 collector.set_operation_stats(&plan.operation_stats);
-                collector.set_data_complete(plan.summary.complete);
+                collector.set_data_complete(
+                    plan.summary.complete
+                        && plan.execution.as_ref().is_none_or(|r| r.skipped.is_empty()),
+                );
                 if let Some(first) = plan.scope.volumes.first() {
                     collector.set_volume_id(first.volume.clone());
                 }
-                if let Some(first) = plan.scope.roots.first() {
+                if let Some(project) = &plan.scope.project {
+                    collector.set_project_key(project);
+                }
+                if let [first] = plan.scope.roots.as_slice() {
                     collector.set_workspace_id(first.workspace_id.clone());
                 }
             }
@@ -40,8 +55,12 @@ impl Engine {
                 collector.set_modes(Some("whole-file"), Some("whole-file"));
                 collector.set_clone_flags(Some(true), None);
                 collector.set_data_complete(false);
-                if e.code != "CANCELLED" {
-                    collector.set_bytes(None, None, None);
+                if let Some(bytes) = e
+                    .data
+                    .as_ref()
+                    .and_then(|d| d["execution"]["clonedBytes"].as_u64())
+                {
+                    collector.set_bytes(None, Some(bytes), None);
                 }
             }
         }
@@ -61,10 +80,10 @@ impl Engine {
                 Ok(plan)
             }
             Err(mut e) => {
-                if e.code == "CANCELLED" {
+                if e.code == "CANCELLED" && e.data.is_none() {
                     let data = DedupFailureData {
                         operation_id,
-                        dry_run: true,
+                        dry_run: !execute,
                         partial: true,
                         warnings: outcome.warnings,
                         error: Error {
@@ -85,7 +104,12 @@ impl Engine {
 }
 
 #[allow(clippy::too_many_lines)]
-fn plan_dedup_with(operation_id: &str, opts: &DedupOptions, started: Instant) -> Result<DedupPlan> {
+fn plan_dedup_with(
+    operation_id: &str,
+    opts: &DedupOptions,
+    started: Instant,
+    execute: bool,
+) -> Result<DedupPlan> {
     let cancel: CancelToken = opts.cancel.clone();
     cancel.check()?;
     let mut timings = DedupTimings::default();
@@ -107,6 +131,13 @@ fn plan_dedup_with(operation_id: &str, opts: &DedupOptions, started: Instant) ->
                 targets,
             } => (repo.clone(), project.clone(), targets.clone(), "workspaces"),
         };
+    if execute && kind == "current" {
+        return Err(Error::new(
+            "INVALID_ARGUMENT",
+            "arguments",
+            "执行必须明确指定受管项目或工作空间",
+        ));
+    }
     if kind == "workspaces" && targets.is_empty() {
         return Err(Error::new(
             "INVALID_ARGUMENT",
@@ -195,6 +226,7 @@ fn plan_dedup_with(operation_id: &str, opts: &DedupOptions, started: Instant) ->
     let mut seen_roots: HashSet<String> = HashSet::new();
     let mut seen_root_ids: HashSet<(u64, [u8; 16])> = HashSet::new();
     let mut active_any = false;
+    let mut locks = Vec::new();
     for rec in &selected {
         cancel.check()?;
         let display_name = rec
@@ -318,7 +350,21 @@ fn plan_dedup_with(operation_id: &str, opts: &DedupOptions, started: Instant) ->
             continue;
         }
         let caps = capabilities(chain.last())?;
-        let active = false;
+        if execute {
+            if caps.cluster_bytes != 4096 || !caps.can_clone() || caps.file_system != "ReFS" {
+                return Err(Error::new(
+                    "CLONE_UNSUPPORTED",
+                    "dedup",
+                    "当前仅允许在已验证的 4 KiB 簇 ReFS 卷执行",
+                )
+                .at(&rec.path));
+            }
+            locks.push(crate::workspace::lock_for_dedup(rec, &cancel)?);
+        }
+        let active = !execute
+            && crate::workspace::inspect_leases(&rec.workspace_id)?
+                .iter()
+                .any(|l| l.active);
         active_any |= active;
         if caps.file_system != "ReFS" || !caps.block_refcounting {
             root_reports.push(DedupRootInfo {
@@ -384,6 +430,13 @@ fn plan_dedup_with(operation_id: &str, opts: &DedupOptions, started: Instant) ->
             expected_id: dir_id,
             expected_volume: caps.volume.clone(),
         });
+    }
+    if execute && (roots.is_empty() || roots.len() != selected.len() || !record_errors.is_empty()) {
+        return Err(Error::new(
+            "PATH_UNSAFE",
+            "dedup",
+            "所选工作空间未全部通过授权校验，已停止执行",
+        ));
     }
     timings.resolve_ms = elapsed(started);
     let scan_start = Instant::now();
@@ -887,12 +940,13 @@ fn plan_dedup_with(operation_id: &str, opts: &DedupOptions, started: Instant) ->
         "完整内容相同仍逐字节比较尾部；非对齐尾部保持原样，稀疏、延迟分配及未知映射不参与克隆并单列统计".into(),
         "物理并集按卷和实际簇大小计算；同卷同 FileId 的硬链接别名只统计一次并单独列出".into(),
     ];
-    Ok(DedupPlan {
+    let mut plan = DedupPlan {
         operation_id: operation_id.to_owned(),
         mode: "whole-file".into(),
-        dry_run: true,
-        execute: false,
-        readonly: true,
+        dry_run: !execute,
+        execute,
+        execution: None,
+        readonly: !execute,
         scope: scope_report,
         strategy: DedupStrategyInfo {
             mode: "whole-file".into(),
@@ -916,7 +970,13 @@ fn plan_dedup_with(operation_id: &str, opts: &DedupOptions, started: Instant) ->
         operation_stats,
         persistence_status: "disabled".into(),
         persisted: false,
-    })
+    };
+    if execute {
+        plan.notes[0] =
+            "已声明停写。概要和空间预计值来自执行前扫描，实际克隆和复核结果见 execution。".into();
+        super::execute::apply(&mut plan, &roots, &cancel)?;
+    }
+    Ok(plan)
 }
 
 fn elapsed(start: Instant) -> u64 {

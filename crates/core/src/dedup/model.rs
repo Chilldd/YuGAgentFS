@@ -210,7 +210,8 @@ pub struct DedupPlan {
     pub operation_id: String,
     pub mode: String,
     pub dry_run: bool,
-    /// 1A 只提供只读分析，写入能力明确为 false。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub execution: Option<DedupExecution>,
     pub execute: bool,
     pub readonly: bool,
     pub scope: DedupScopeReport,
@@ -280,4 +281,27 @@ impl DedupPlan {
             ..Default::default()
         }
     }
+}
+
+/// 成功提交与实际复核分开计数。中断时保留每个已提交区间。
+#[derive(Debug, Default, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DedupExecution {
+    pub cloned_bytes: u64,
+    pub newly_shared_bytes: u64,
+    pub verified_files: u64,
+    pub ranges: Vec<ExecutedRange>,
+    pub skipped: Vec<DedupSkip>,
+    pub elapsed_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutedRange {
+    pub target: PathBuf,
+    pub offset: u64,
+    pub length: u64,
+    pub verified: bool,
+    pub extents_before: usize,
+    pub extents_after: Option<usize>,
 }

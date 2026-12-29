@@ -403,7 +403,7 @@ fn phase1a_isolated_dedup_plan_readonly_and_consistency() {
     assert!(human.contains("内容组 2"), "{human}");
     assert!(human.contains("扫描文件 13"), "{human}");
 
-    // --execute 与 hybrid 明确拒绝。
+    // 未声明停写的执行及混合模式必须拒绝。
     let (ec, ev, _, _) = run_cli(
         base,
         home.path(),
@@ -854,4 +854,184 @@ fn phase1a_plain_directory_and_root_replacement_and_group_sharing() {
     // 只读不变：所有候选文件内容保持不变。
     assert_eq!(hash(&ga), hash(&gb));
     let _ = home;
+}
+
+#[test]
+#[ignore = "仅在显式指定的独立 ReFS 测试目录和隔离登记目录运行"]
+fn offline_clone_preserves_files_and_respects_leases() {
+    let _guard = env_lock();
+    let home = prepare_isolated_home();
+    let temp = sandbox();
+    let base = temp.path();
+    let engine = Engine::new();
+    let repo = init_repo(base, "repo");
+    workspace::init(&repo, Some(&base.join("mgmt")), false).unwrap();
+    let a = create_ws(&engine, &repo, "a");
+    let b = create_ws(&engine, &repo, "b");
+    let project = ws_project(&a);
+    fs::create_dir(a.join("nested")).unwrap();
+    let files = [
+        a.join("nested/a.bin"),
+        b.join("b.bin"),
+        a.join("c.bin"),
+        b.join("d.bin"),
+    ];
+    for (i, path) in files.iter().enumerate() {
+        write_pattern(path, if i < 2 { 16384 + 123 } else { 8192 }, 11);
+    }
+    let digests = files.iter().map(|p| hash(p)).collect::<Vec<_>>();
+    let opts = DedupOptions::new(DedupScope::Project {
+        repo: repo.clone(),
+        project: Some(project.clone()),
+    });
+    let before = engine.plan_dedup(&opts).unwrap();
+    assert_eq!(before.summary.planned_clone_bytes, 24576);
+    let lease =
+        workspace::acquire_lease_by_id(&before.scope.roots[0].workspace_id, "fixture", "busy")
+            .unwrap();
+    assert_eq!(
+        engine.execute_dedup_offline(&opts).unwrap_err().code,
+        "WORKSPACE_IN_USE"
+    );
+    lease.release().unwrap();
+    let cancelled = yugfs_core::CancelToken::default();
+    cancelled.cancel();
+    let err = engine
+        .execute_dedup_offline(&opts.clone().cancel(cancelled))
+        .unwrap_err();
+    assert_eq!(err.code, "CANCELLED");
+    assert_eq!(err.data.unwrap()["dryRun"], false);
+
+    // 已有写者时允许只读分析，执行器必须跳过两个目标。
+    let writers: Vec<_> = files
+        .iter()
+        .map(|path| fs::OpenOptions::new().write(true).open(path).unwrap())
+        .collect();
+    let busy = engine.execute_dedup_offline(&opts).unwrap();
+    assert_eq!(busy.summary.planned_clone_bytes, 24576);
+    let skipped = busy.execution.unwrap();
+    assert_eq!(skipped.cloned_bytes, 0);
+    assert_eq!(skipped.skipped.len(), 2);
+    assert!(skipped.skipped.iter().all(|s| s.reason == "FILE_IN_USE"));
+    drop(writers);
+
+    #[cfg(not(feature = "fault-injection"))]
+    let expected = 24576;
+    #[cfg(feature = "fault-injection")]
+    let expected = {
+        use yugfs_core::fault::{self, FaultKind};
+        let _fault = fault::after("storage.duplicate_range", 1, FaultKind::DiskFull);
+        let err = engine.execute_dedup_offline(&opts).unwrap_err();
+        assert_eq!(err.code, "DISK_FULL", "{err:?}");
+        let data = err.data.unwrap();
+        assert_eq!(data["execution"]["ranges"].as_array().unwrap().len(), 1);
+        let done = data["execution"]["newlySharedBytes"].as_u64().unwrap();
+        assert!(done > 0 && done < 24576);
+        24576 - done
+    };
+    let repo_s = repo.to_string_lossy();
+    let (code, json, out, err) = run_cli(
+        base,
+        home.path(),
+        &[
+            "--json",
+            "dedup",
+            "--repo",
+            &repo_s,
+            "--project",
+            &project,
+            "--execute",
+            "--offline",
+        ],
+    );
+    assert_eq!(code, 0, "{out} {err}");
+    let data = &json.unwrap()["data"];
+    assert_eq!(data["execute"], true);
+    assert_eq!(
+        data["execution"]["clonedBytes"], expected,
+        "{}",
+        data["execution"]
+    );
+    assert_eq!(data["execution"]["newlySharedBytes"], expected);
+    assert_eq!(files.iter().map(|p| hash(p)).collect::<Vec<_>>(), digests);
+    let again = engine.execute_dedup_offline(&opts).unwrap();
+    assert_eq!(again.execution.unwrap().cloned_bytes, 0);
+    for old in before.files {
+        let new = again.files.iter().find(|f| f.path == old.path).unwrap();
+        assert_eq!(
+            (
+                &old.file_id,
+                old.logical_bytes,
+                old.last_write_time,
+                old.change_time,
+                old.attrs
+            ),
+            (
+                &new.file_id,
+                new.logical_bytes,
+                new.last_write_time,
+                new.change_time,
+                new.attrs
+            )
+        );
+    }
+    fs::write(&files[0], b"changed").unwrap();
+    assert_eq!(hash(&files[1]), digests[1]);
+}
+
+#[cfg(feature = "fault-injection")]
+#[test]
+#[ignore = "仅限隔离 ReFS 测试卷"]
+fn interrupted_clone_resumes_at_unshared_ranges() {
+    use std::io::{Seek, SeekFrom};
+    use yugfs_core::fault::{self, FaultKind};
+    let _guard = env_lock();
+    let _home = prepare_isolated_home();
+    let temp = sandbox();
+    let base = temp.path();
+    let engine = Engine::new();
+    let repo = init_repo(base, "partial");
+    workspace::init(&repo, Some(&base.join("mgmt")), false).unwrap();
+    let a = create_ws(&engine, &repo, "src");
+    let b = create_ws(&engine, &repo, "dst");
+    let src = a.join("sample.bin");
+    let dst = b.join("sample.bin");
+    write_pattern(&src, 5 * 4096, 63);
+    let digest = hash(&src);
+    engine
+        .clone_path(&src, &dst)
+        .mode(CloneMode::Clone)
+        .run()
+        .unwrap();
+    // 两端写时复制，保留中间三个共享簇。
+    let bytes = fs::read(&src).unwrap();
+    let mut file = fs::OpenOptions::new().write(true).open(&dst).unwrap();
+    for offset in [0usize, 16384] {
+        file.seek(SeekFrom::Start(offset as u64)).unwrap();
+        file.write_all(&bytes[offset..offset + 4096]).unwrap();
+    }
+    file.sync_all().unwrap();
+    drop(file);
+    let opts = DedupOptions::new(DedupScope::Project {
+        repo,
+        project: Some(ws_project(&a)),
+    });
+    assert_eq!(engine.plan_dedup(&opts).unwrap().planned_clones.len(), 2);
+    let guard = fault::after("storage.duplicate_range", 1, FaultKind::DiskFull);
+    let e = engine.execute_dedup_offline(&opts).unwrap_err();
+    drop(guard);
+    assert_eq!(e.code, "DISK_FULL");
+    let data = e.data.unwrap();
+    assert_eq!(data["execution"]["newlySharedBytes"], 4096);
+    assert_eq!(data["execution"]["ranges"][0]["offset"], 0);
+    assert_eq!(hash(&src), digest);
+    assert_eq!(hash(&dst), digest);
+    let report = engine
+        .execute_dedup_offline(&opts)
+        .unwrap()
+        .execution
+        .unwrap();
+    assert_eq!(report.cloned_bytes, 4096);
+    assert_eq!(report.ranges[0].offset, 16384);
+    assert_eq!(hash(&dst), digest);
 }

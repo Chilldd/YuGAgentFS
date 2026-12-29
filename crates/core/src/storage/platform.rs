@@ -113,10 +113,10 @@ pub fn reject_link(f: &File) -> Result<()> {
 }
 // 只传一个已经校验的名称。内核从仍打开的父句柄解析，不经由盘符或可替换的绝对路径。
 pub fn child(parent: &File, s: &str, create_dir: Option<bool>, read: bool) -> Result<File> {
-    open_relative(parent, s, create_dir, read, false)
+    open_relative(parent, s, create_dir, read, FILE_ACCESS_RIGHTS(0))
 }
 pub fn reopen_owned(parent: &File, s: &str) -> Result<File> {
-    open_relative(parent, s, None, false, true)
+    open_relative(parent, s, None, false, DELETE)
 }
 /// 以独占共享模式（`share = 0`）按相对父句柄打开普通文件用于安全核验与删除：
 /// 同时请求 `FILE_READ_ATTRIBUTES | FILE_READ_DATA | DELETE | SYNCHRONIZE` 且不跟随重解析点；
@@ -408,12 +408,22 @@ pub(crate) fn try_lock_file(f: &File, exclusive: bool) -> Result<bool> {
         Err(e) => Err(e.into()),
     }
 }
+/// 扫描只打开已有条目，允许构建进程写入。哈希后由调用方复核文件状态。
+pub(crate) fn open_scan_entry(parent: &File, s: &str) -> Result<File> {
+    open_relative(parent, s, None, false, FILE_GENERIC_READ)
+}
+
+/// 只打开已有目标，禁止写入者和删除者，不创建、不截断、不跟随重解析点。
+pub(crate) fn open_dedup_target(parent: &File, s: &str) -> Result<File> {
+    open_relative(parent, s, None, true, FILE_WRITE_DATA)
+}
+
 fn open_relative(
     parent: &File,
     s: &str,
     create_dir: Option<bool>,
     read: bool,
-    delete: bool,
+    extra_access: FILE_ACCESS_RIGHTS,
 ) -> Result<File> {
     name(s)?;
     let mut buf: Vec<_> = s.encode_utf16().collect();
@@ -433,9 +443,7 @@ fn open_relative(
     let mut h = HANDLE::default();
     let mut opts = nt::FILE_OPEN_REPARSE_POINT | nt::FILE_SYNCHRONOUS_IO_NONALERT;
     let mut access = FILE_READ_ATTRIBUTES | FILE_READ_DATA | SYNCHRONIZE;
-    if delete {
-        access |= DELETE;
-    }
+    access |= extra_access;
     if read {
         access |= FILE_GENERIC_READ;
     }

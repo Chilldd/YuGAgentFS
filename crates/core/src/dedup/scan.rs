@@ -5,8 +5,8 @@ use super::model::*;
 use super::plan::PhysicalSnapshot;
 use crate::stats::ExtentRun;
 use crate::storage::platform::{
-    Chain, basic, capabilities, child, dir_entries_with_attrs, id, inspect_meta_fast, is_link,
-    verify_inherited_acl, verify_no_extra_streams, volume_guid_of,
+    Chain, basic, capabilities, dir_entries_with_attrs, id, inspect_meta_fast, is_link,
+    open_scan_entry, verify_inherited_acl, verify_no_extra_streams, volume_guid_of,
 };
 use crate::{CancelToken, Result};
 use std::collections::{BTreeMap, HashSet};
@@ -283,7 +283,7 @@ pub fn scan_roots(
                     excluded_any = true;
                     continue;
                 }
-                let item = match child(&dir_file, &name, None, true) {
+                let item = match open_scan_entry(&dir_file, &name) {
                     Ok(f) => f,
                     Err(e) => {
                         out.skipped.push(DedupSkip {
@@ -692,7 +692,6 @@ fn root_volume_guid(handle: &File) -> Result<String> {
 fn open_under_root(
     root: &File,
     relative: &str,
-    read: bool,
 ) -> Result<std::result::Result<File, Option<&'static str>>> {
     let mut current = root.try_clone()?;
     let parts: Vec<&str> = relative.split('\\').filter(|p| !p.is_empty()).collect();
@@ -701,12 +700,7 @@ fn open_under_root(
     }
     for (pos, part) in parts.iter().enumerate() {
         let last = pos + 1 == parts.len();
-        let next = match child(
-            &current,
-            part,
-            if last { None } else { Some(true) },
-            last && read,
-        ) {
+        let next = match open_scan_entry(&current, part) {
             Ok(f) => f,
             Err(e) if e.os_code == Some(2) || e.os_code == Some(3) => return Ok(Err(None)),
             Err(e) if e.os_code == Some(5) || e.os_code == Some(32) || e.os_code == Some(33) => {
@@ -740,7 +734,7 @@ pub fn reopen_unchanged(file: &ScannedFile) -> Result<Option<File>> {
     {
         return Ok(None);
     }
-    let f = match open_under_root(&root.handle, &file.relative_path, true)? {
+    let f = match open_under_root(&root.handle, &file.relative_path)? {
         Ok(f) => f,
         Err(_) => return Ok(None),
     };

@@ -1,4 +1,4 @@
-//! 主动去重 CLI：`yugfs dedup`（Phase 1A 只读整文件规划，不开放执行与混合模式）。
+//! 主动去重 CLI：`yugfs dedup`（默认分析，显式离线执行）。
 
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -7,7 +7,7 @@ use yugfs_core::{
     *,
 };
 
-const USAGE: &str = "用法：yugfs dedup [--repo 路径] [--project 项目键 | --workspace 工作空间]... [--dry-run] [--json]（当前仅提供只读分析；裸命令仅在能唯一确定当前受管工作空间时分析）";
+const USAGE: &str = "用法：yugfs dedup [--repo 路径] [--project 项目键 | --workspace 工作空间]... [--dry-run | --execute --offline] [--json]";
 
 fn invalid(msg: &str) -> Error {
     Error::new("INVALID_ARGUMENT", "arguments", msg)
@@ -44,11 +44,9 @@ pub fn run(engine: &Engine, args: &[String]) -> Result<Value> {
                 dry_run = true;
             }
             "--execute" | "--offline" => {
-                return Err(Error::new(
-                    "INVALID_ARGUMENT",
-                    "arguments",
-                    "当前版本只提供只读分析，暂不开放执行或离线写入选项",
-                ));
+                if !seen.insert(flag.as_str()) {
+                    return Err(invalid(USAGE));
+                }
             }
             "--mode" => {
                 let Some(value) = it.next() else {
@@ -77,7 +75,14 @@ pub fn run(engine: &Engine, args: &[String]) -> Result<Value> {
     if project.is_some() && !workspaces.is_empty() {
         return Err(invalid("参数冲突：--project 与 --workspace 不能同时使用"));
     }
-    let _ = dry_run;
+    let execute = seen.contains("--execute");
+    if execute != seen.contains("--offline")
+        || (execute && (dry_run || (project.is_none() && workspaces.is_empty())))
+    {
+        return Err(invalid(
+            "执行需明确指定范围并同时使用 --execute --offline，不能与 --dry-run 共用",
+        ));
+    }
     let scope = if !workspaces.is_empty() {
         DedupScope::Workspaces {
             repo,
@@ -88,7 +93,11 @@ pub fn run(engine: &Engine, args: &[String]) -> Result<Value> {
         DedupScope::Project { repo, project }
     };
     let opts = DedupOptions::new(scope).cancel(super::cancellation()?);
-    let plan = engine.plan_dedup(&opts)?;
+    let plan = if execute {
+        engine.execute_dedup_offline(&opts)?
+    } else {
+        engine.plan_dedup(&opts)?
+    };
     Ok(json!(plan))
 }
 
@@ -107,9 +116,18 @@ fn next_str(it: &mut std::slice::Iter<'_, String>) -> Result<String> {
 }
 
 pub fn show(data: &Value) {
+    if let Some(run) = data.get("execution") {
+        println!(
+            "已克隆 {} B  已确认新增共享 {} B  已验证 {} 个文件  执行跳过 {} 个文件",
+            run["clonedBytes"],
+            run["newlySharedBytes"],
+            run["verifiedFiles"],
+            run["skipped"].as_array().map_or(0, Vec::len)
+        );
+    }
     let scope = &data["scope"];
     println!(
-        "去重分析（只读整文件规划）  模式 {}  策略 {}  范围 {}  项目 {}",
+        "去重分析（整文件规划）  模式 {}  策略 {}  范围 {}  项目 {}",
         data["mode"].as_str().unwrap_or("whole-file"),
         data["strategy"]["mode"].as_str().unwrap_or("whole-file"),
         scope["kind"].as_str().unwrap_or(""),

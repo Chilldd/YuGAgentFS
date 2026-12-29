@@ -54,4 +54,4 @@
 
 `crates/cli/tests/contract.rs` 直接加载 `schemas/yugfs-cli-v1.schema.json`，通过纯 Rust Draft 2020-12 校验器对全部 CLI `--json` 真实输出及核心序列化载荷（成功、失败、部分成功、Dry-Run、取消、Recovery、模式字段）执行持续契约回归测试。
 
-> Phase 1A `dedup --dry-run` 载荷定义见 `$defs.DedupPlan`（`DedupScopeReport`、`DedupSummary`、`DedupFileInfo`、`ContentGroupReport`、`PlannedClone` 等子定义）；取消时失败载荷为 `$defs.DedupFailureData`。示例见 [CLI 参考的 dedup 章节](../../docs/guides/cli-reference.md#yugfs-dedup)。
+> `dedup` 载荷定义见 `$defs.DedupPlan`（`DedupScopeReport`、`DedupSummary`、`DedupFileInfo`、`ContentGroupReport`、`PlannedClone` 等子定义）；执行时增加 `execution`（`$defs.DedupExecution`），中断时失败载荷为 `$defs.DedupFailureData`。示例见 [CLI 参考的 dedup 章节](../docs/guides/cli-reference.md#yugfs-dedup)。
