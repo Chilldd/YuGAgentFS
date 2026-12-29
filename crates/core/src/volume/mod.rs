@@ -211,6 +211,7 @@ impl Record {
         self.root.join(ENTRY)
     }
 
+    #[cfg(test)]
     fn check(&self, write: bool) -> Result<(Chain, Disk)> {
         let host = Chain::plain(&self.root)?;
         if id(host.last())? != self.host_id
@@ -251,6 +252,7 @@ impl Record {
         }
     }
 
+    #[cfg(test)]
     fn verify(&self, disk: &Disk) -> Result<Capabilities> {
         self.verify_mounted(Some(disk))
     }
@@ -711,29 +713,83 @@ pub fn mount(id: &str) -> Result<Volume> {
     res
 }
 
+pub fn info_in_with_ops(id: &str, home: impl AsRef<Path>, ops: &dyn VolumeOps) -> Result<Volume> {
+    let reg_path = local(home.as_ref())?;
+    let rec = read_record_in(id, &reg_path)?;
+    ops::build_record_info(&rec, ops)
+}
+
 pub fn mount_in(id: &str, home: impl AsRef<Path>) -> Result<Volume> {
+    mount_in_with_ops(id, home, &RealVolumeOps)
+}
+
+pub fn mount_in_with_ops(id: &str, home: impl AsRef<Path>, ops: &dyn VolumeOps) -> Result<Volume> {
     let reg_path = local(home.as_ref())?;
     let rec = read_record_in(id, &reg_path)?;
     let mut completed = vec![];
     let mut stage = "preflight";
     let result = (|| -> Result<Volume> {
-        admin()?;
-        let (host, disk) = rec.check(true)?;
-        let dir = entry(host.last())?;
-        if is_link(&dir)? {
-            rec.verify(&disk)?;
-            drop(disk);
-            return rec.info();
+        ops.check_admin()?;
+        let host = Chain::plain(&rec.root)?;
+        if crate::storage::platform::id(host.last())? != rec.host_id
+            || ops.image_info(&rec.image())?.0 != rec.image_id.clone().into()
+            || crate::storage::platform::id(&entry(host.last())?)? != rec.entry_id
+        {
+            return Err(unsafe_path("宿主、镜像或入口已被替换"));
         }
-        empty(&rec.path())?;
-        match disk.number() {
-            Err(e) if matches!(e.os_code, Some(2 | 55 | 1167 | 1168)) => {
-                stage = "attach";
-                disk.attach()?;
-                completed.push("attach");
+        let disk = ops
+            .open_disk(&rec.image(), true)
+            .map_err(|e| e.stage("openImage"))?;
+        if disk.identity()? != rec.virtual_disk_id
+            || ops.image_info(&rec.image())?.0 != rec.image_id.clone().into()
+        {
+            return Err(unsafe_path("虚拟磁盘 ID 不符"));
+        }
+        let dir = entry(host.last())?;
+        let has_mount_point = ops.is_mount_point(&rec.path(), &dir)?;
+        let need_attach = if has_mount_point {
+            if !ops
+                .mount_point_guid(&rec.path())?
+                .eq_ignore_ascii_case(&rec.volume_guid)
+            {
+                return Err(unsafe_path("挂载指向其他卷"));
             }
-            Err(e) => return Err(e),
-            Ok(_) => (),
+            match disk.disk_number() {
+                Ok(_) => {
+                    let ext = disk.extent(&rec.volume_guid)?;
+                    if let (Some(off), Some(len)) = (rec.partition_offset, rec.partition_length)
+                        && ext != (off, len)
+                    {
+                        return Err(unsafe_path("卷区段偏移或长度与登记不符"));
+                    }
+                    if !ops.describe_volume(&rec.volume_guid)?.can_clone() {
+                        return Err(Error::new(
+                            "CLONE_UNSUPPORTED",
+                            "verify",
+                            "受管卷无法使用块克隆",
+                        ));
+                    }
+                    drop(dir);
+                    drop(disk);
+                    return ops::build_record_info(&rec, ops);
+                }
+                // Windows 重启后 VHDX 自动分离，但 NTFS 上的目录挂载点仍持久化保留；
+                // 已核验挂载点指向本卷 GUID 后，直接重新附加 VHDX 即可让原有挂载点恢复生效。
+                Err(e) if ops::is_detached_disk_error(&e) => true,
+                Err(e) => return Err(e),
+            }
+        } else {
+            empty(&rec.path())?;
+            match disk.disk_number() {
+                Err(e) if ops::is_detached_disk_error(&e) => true,
+                Err(e) => return Err(e),
+                Ok(_) => false,
+            }
+        };
+        if need_attach {
+            stage = "attach";
+            disk.attach()?;
+            completed.push("attach");
         }
         stage = "verify";
         let ext = wait(|| disk.extent(&rec.volume_guid))?;
@@ -742,18 +798,40 @@ pub fn mount_in(id: &str, home: impl AsRef<Path>) -> Result<Volume> {
         {
             return Err(unsafe_path("重挂前卷区段偏移或长度与登记不符"));
         }
-        if !describe(&rec.volume_guid)?.can_clone() || disk.identity()? != rec.virtual_disk_id {
+        if !ops.describe_volume(&rec.volume_guid)?.can_clone()
+            || disk.identity()? != rec.virtual_disk_id
+        {
             return Err(unsafe_path("重挂前能力或身份不匹配"));
         }
-        empty(&rec.path())?;
-        stage = "mount";
-        native::mount(&rec.path(), &rec.volume_guid)?;
-        completed.push("mount");
+        if !has_mount_point {
+            empty(&rec.path())?;
+            stage = "mount";
+            ops.mount_volume(&rec.path(), &rec.volume_guid)?;
+            completed.push("mount");
+        }
         stage = "verify";
-        rec.verify(&disk)?;
+        if !ops
+            .mount_point_guid(&rec.path())?
+            .eq_ignore_ascii_case(&rec.volume_guid)
+        {
+            return Err(unsafe_path("挂载指向其他卷"));
+        }
+        let ext_after = disk.extent(&rec.volume_guid)?;
+        if let (Some(off), Some(len)) = (rec.partition_offset, rec.partition_length)
+            && ext_after != (off, len)
+        {
+            return Err(unsafe_path("卷区段偏移或长度与登记不符"));
+        }
+        if !ops.describe_volume(&rec.volume_guid)?.can_clone() {
+            return Err(Error::new(
+                "CLONE_UNSUPPORTED",
+                "verify",
+                "受管卷无法使用块克隆",
+            ));
+        }
         drop(dir);
         drop(disk);
-        rec.info()
+        ops::build_record_info(&rec, ops)
     })();
     result.map_err(|mut e| {
         e.stage = stage;

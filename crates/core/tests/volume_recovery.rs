@@ -17,8 +17,9 @@ use yugfs_core::{
     volume::{
         AttachedDiskInfo, AutoMount, CapacityRisk, CapacitySnapshot, DiskPartitionInfo,
         DiskSession, HostVolumeInfo, PartitionCreated, VolumeOps, VolumeRecoverOptions,
-        VolumeRecoveryKind, VolumeStage, create_with_ops, evaluate_capacity, journals_dir,
-        object_id_of, pending_journal_files, read_journal_in, recover_with_ops,
+        VolumeRecoveryKind, VolumeStage, create_with_ops, evaluate_capacity, info_in_with_ops,
+        journals_dir, mount_in_with_ops, object_id_of, pending_journal_files, read_journal_in,
+        recover_with_ops,
     },
 };
 
@@ -405,6 +406,12 @@ impl VolumeOps for MockOps {
     fn open_disk(&self, vhdx_path: &Path, _write: bool) -> Result<Box<dyn DiskSession>> {
         let key = norm_key(vhdx_path);
         let g = self.inner.lock().unwrap();
+        if !g.is_admin {
+            return Err(Error {
+                os_code: Some(5),
+                ..Error::new("ACCESS_DENIED", "openImage", "拒绝访问")
+            });
+        }
         if !g.disks.contains_key(&key) {
             return Err(Error::new(
                 "SOURCE_NOT_FOUND",
@@ -450,6 +457,12 @@ impl VolumeOps for MockOps {
                 .as_deref()
                 .is_some_and(|vg| vg.eq_ignore_ascii_case(volume_guid))
             {
+                if !d.attached {
+                    return Err(Error {
+                        os_code: Some(2),
+                        ..Error::new("SOURCE_NOT_FOUND", "probe", "系统找不到指定的文件。")
+                    });
+                }
                 return Ok(Capabilities {
                     volume: volume_guid.to_string(),
                     file_system: d.file_system.clone().unwrap_or_else(|| "RAW".into()),
@@ -1280,4 +1293,105 @@ fn concurrent_create_stress_only_one_thread_wins_host_lock() {
     assert_eq!(busy_or_exists.load(Ordering::SeqCst), 3);
     assert_eq!(formal_record_files(&reg).len(), 1);
     assert!(pending_journal_files(&reg).unwrap().is_empty());
+}
+
+#[test]
+fn reboot_dangling_mount_point_remounts_and_reports_unmounted_cleanly() {
+    let tmp = tempfile::tempdir().unwrap();
+    let reg = tmp.path().join("reg");
+    let host = tmp.path().join("vol-host");
+    let ops = MockOps::new();
+
+    let created = create_with_ops(&host, VOLUME_SIZE, false, Some(&reg), &ops).unwrap();
+    assert!(created.mounted);
+    ops.reset_destructive_counters();
+
+    // 模拟 Windows 重启：VHDX 自动分离（attached = false），但 NTFS 上的 yugfs.volume 挂载点仍持久化保留
+    ops.mutate_disk(&host.join("storage.vhdx"), |d| {
+        d.attached = false;
+    });
+
+    // 1. 管理员权限下 info 应干净报告 mounted=false，而不是因悬空挂载点报 SOURCE_NOT_FOUND
+    let detached_info = info_in_with_ops(&created.volume_id, &reg, &ops).unwrap();
+    assert!(!detached_info.mounted);
+    assert!(detached_info.mounts.is_empty());
+    assert!(detached_info.capabilities.is_none());
+
+    // 2. 普通用户权限下（无法打开 VHD 句柄）info 同样应干净报告 mounted=false
+    ops.inner.lock().unwrap().is_admin = false;
+    let non_admin_info = info_in_with_ops(&created.volume_id, &reg, &ops).unwrap();
+    assert!(!non_admin_info.mounted);
+    let non_admin_rec = recover_with_ops(
+        &VolumeRecoverOptions {
+            home: Some(reg.clone()),
+            dry_run: true,
+            volume_id: Some(created.volume_id.clone()),
+        },
+        &ops,
+    )
+    .unwrap();
+    assert_eq!(non_admin_rec.manual_required, 0);
+    assert_eq!(non_admin_rec.failed, 0);
+    ops.inner.lock().unwrap().is_admin = true;
+
+    // 3. recover 应将其识别为正常的重启脱挂状态，而非 IdentityMismatch
+    let rec_rep = recover_with_ops(
+        &VolumeRecoverOptions {
+            home: Some(reg.clone()),
+            dry_run: true,
+            volume_id: Some(created.volume_id.clone()),
+        },
+        &ops,
+    )
+    .unwrap();
+    assert_eq!(rec_rep.manual_required, 0);
+    assert_eq!(rec_rep.failed, 0);
+
+    // 4. mount 应自动重新附加 VHDX 并复用原有挂载点（不重复调用 mount_volume）
+    let remounted = mount_in_with_ops(&created.volume_id, &reg, &ops).unwrap();
+    assert!(remounted.mounted);
+    assert_eq!(remounted.volume_guid, created.volume_guid);
+    assert_eq!(ops.destructive_counters(), (0, 0, 0, 0));
+
+    // 5. 已挂载后再次 mount 保持幂等
+    let idempotent = mount_in_with_ops(&created.volume_id, &reg, &ops).unwrap();
+    assert!(idempotent.mounted);
+    assert_eq!(ops.destructive_counters(), (0, 0, 0, 0));
+}
+
+#[test]
+fn dangling_mount_point_pointing_to_other_volume_is_rejected_without_attach() {
+    let tmp = tempfile::tempdir().unwrap();
+    let reg = tmp.path().join("reg");
+    let host = tmp.path().join("vol-host");
+    let ops = MockOps::new();
+
+    let created = create_with_ops(&host, VOLUME_SIZE, false, Some(&reg), &ops).unwrap();
+    let vhdx = host.join("storage.vhdx");
+    let mount_path = host.join("yugfs.volume");
+
+    // 模拟 VHDX 离线，同时挂载点被篡改为指向其他卷 GUID
+    ops.mutate_disk(&vhdx, |d| {
+        d.attached = false;
+    });
+    ops.inner.lock().unwrap().mounts.insert(
+        norm_key(&mount_path),
+        r"\\?\Volume{99999999-8888-7777-6666-555555555555}\".into(),
+    );
+
+    let mount_err = mount_in_with_ops(&created.volume_id, &reg, &ops).unwrap_err();
+    assert_eq!(mount_err.code, "PATH_UNSAFE");
+    // 绝不能在挂载点指向其他卷时触发 attach
+    assert!(
+        !ops.inner
+            .lock()
+            .unwrap()
+            .disks
+            .get(&norm_key(&vhdx))
+            .unwrap()
+            .attached
+    );
+
+    let info_err = info_in_with_ops(&created.volume_id, &reg, &ops).unwrap_err();
+    assert_eq!(info_err.code, "PATH_UNSAFE");
 }

@@ -254,6 +254,14 @@ impl VolumeOps for RealVolumeOps {
     }
 }
 
+pub(super) fn is_detached_disk_error(err: &crate::Error) -> bool {
+    matches!(err.os_code, Some(2 | 55 | 1167 | 1168))
+}
+
+pub(super) fn is_offline_volume_error(err: &crate::Error) -> bool {
+    err.code == "VOLUME_NOT_READY" || matches!(err.os_code, Some(2 | 3 | 21 | 55 | 1167 | 1168))
+}
+
 pub(super) fn build_record_info(rec: &Record, ops: &dyn VolumeOps) -> Result<super::Volume> {
     let mut volume = probe_record(rec, ops)?;
     if volume.mounted {
@@ -285,30 +293,52 @@ pub(super) fn probe_record(rec: &Record, ops: &dyn VolumeOps) -> Result<super::V
         Err(e) => return Err(e.stage("openImage")),
     };
     let entry_file = super::entry(host.last())?;
-    let mounted = ops.is_mount_point(&rec.path(), &entry_file)?;
-    let caps = if mounted {
-        if ops.mount_point_guid(&rec.path())? != rec.volume_guid {
+    let has_mount_point = ops.is_mount_point(&rec.path(), &entry_file)?;
+    let (mounted, caps) = if has_mount_point {
+        if !ops
+            .mount_point_guid(&rec.path())?
+            .eq_ignore_ascii_case(&rec.volume_guid)
+        {
             return Err(crate::unsafe_path("挂载指向其他卷"));
         }
-        if let Some(d) = disk.as_deref() {
-            let ext = d.extent(&rec.volume_guid)?;
-            if let (Some(off), Some(len)) = (rec.partition_offset, rec.partition_length)
-                && ext != (off, len)
-            {
-                return Err(crate::unsafe_path("卷区段偏移或长度与登记不符"));
+        // Windows 重启会自动分离 VHDX，但 NTFS 上的目录挂载点会持久化保留；
+        // 在挂载点目标 GUID 已确认指向本卷的前提下，再核对虚拟磁盘/卷是否在线，避免把重启脱挂误判为探针故障。
+        let detached = match disk.as_deref() {
+            Some(d) => match d.disk_number() {
+                Ok(_) => false,
+                Err(e) if is_detached_disk_error(&e) => true,
+                Err(e) => return Err(e),
+            },
+            None => false,
+        };
+        if detached {
+            (false, None)
+        } else {
+            if let Some(d) = disk.as_deref() {
+                let ext = d.extent(&rec.volume_guid)?;
+                if let (Some(off), Some(len)) = (rec.partition_offset, rec.partition_length)
+                    && ext != (off, len)
+                {
+                    return Err(crate::unsafe_path("卷区段偏移或长度与登记不符"));
+                }
+            }
+            match ops.describe_volume(&rec.volume_guid) {
+                Ok(c) => {
+                    if !c.can_clone() {
+                        return Err(crate::Error::new(
+                            "CLONE_UNSUPPORTED",
+                            "verify",
+                            "受管卷无法使用块克隆",
+                        ));
+                    }
+                    (true, Some(c))
+                }
+                Err(e) if disk.is_none() && is_offline_volume_error(&e) => (false, None),
+                Err(e) => return Err(e),
             }
         }
-        let c = ops.describe_volume(&rec.volume_guid)?;
-        if !c.can_clone() {
-            return Err(crate::Error::new(
-                "CLONE_UNSUPPORTED",
-                "verify",
-                "受管卷无法使用块克隆",
-            ));
-        }
-        Some(c)
     } else {
-        None
+        (false, None)
     };
     let (_, len, alloc) = ops.image_info(&rec.image())?;
     let image_sparse = ops.image_sparse(&rec.image()).or(rec.sparse);

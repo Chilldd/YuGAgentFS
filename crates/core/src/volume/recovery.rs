@@ -655,6 +655,23 @@ fn verify_formal_record(rec: &Record, ops: &dyn VolumeOps) -> FormalRecordCheck 
             }
         }
         if let Some(d) = disk.as_deref() {
+            match d.disk_number() {
+                Ok(_) => {}
+                Err(e) if super::ops::is_detached_disk_error(&e) => {
+                    return FormalRecordCheck::Healthy {
+                        note: Some(format!(
+                            "受管卷 {} 当前处于未附加状态（挂载点保留于重启前），可运行 yugfs volume mount {} 重新挂载",
+                            rec.volume_id, rec.volume_id
+                        )),
+                    };
+                }
+                Err(e) => {
+                    return FormalRecordCheck::IdentityMismatch {
+                        reason: format!("无法查询虚拟磁盘附加状态：{}", e.message),
+                        err: Some(e),
+                    };
+                }
+            }
             match d.extent(&rec.volume_guid) {
                 Ok(ext) => {
                     if let (Some(eo), Some(el)) = (rec.partition_offset, rec.partition_length)
@@ -683,6 +700,14 @@ fn verify_formal_record(rec: &Record, ops: &dyn VolumeOps) -> FormalRecordCheck 
                 return FormalRecordCheck::IdentityMismatch {
                     reason: "已挂载受管卷不再支持 ReFS 块克隆".into(),
                     err: None,
+                };
+            }
+            Err(e) if disk.is_none() && super::ops::is_offline_volume_error(&e) => {
+                return FormalRecordCheck::Healthy {
+                    note: Some(format!(
+                        "受管卷 {} 当前离线（挂载点保留于重启前），请使用管理员权限运行 yugfs volume mount {} 重新挂载",
+                        rec.volume_id, rec.volume_id
+                    )),
                 };
             }
             Err(e) => {
