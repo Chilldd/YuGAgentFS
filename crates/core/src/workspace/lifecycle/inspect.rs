@@ -696,123 +696,45 @@ pub(super) fn select_raw_target<'a>(
     }
 }
 
-pub(super) fn load_all_records(
+pub(super) fn load_matching_records(
     root: &Path,
     volume: &str,
     project_filter: Option<&str>,
+    target: Option<&str>,
     cancel: &CancelToken,
 ) -> Result<(Vec<LoadedRecord>, Vec<Error>)> {
-    let records_path = root.join("records");
-    let records_dir = match Chain::open(&records_path) {
-        Ok(c) => {
-            if capabilities(c.last())?.volume != volume {
-                return Err(
-                    Error::new("VOLUME_MISMATCH", "probe", "记录目录跨卷").at(&records_path)
-                );
-            }
-            c
-        }
-        Err(e) if is_not_found(&e) => return Ok((vec![], vec![])),
-        Err(e) => return Err(e),
-    };
-
-    let mut files = names(records_dir.last(), cancel)?;
-    files.sort();
-    let mut worktrees_cache: HashMap<PathBuf, std::result::Result<Vec<WorktreeEntry>, String>> =
-        HashMap::new();
-    let mut loaded = vec![];
-    let mut errors = vec![];
-
-    for filename in files {
-        cancel.check()?;
-        if !filename.ends_with(".json") {
-            continue;
-        }
-        let rec_path = records_path.join(&filename);
-        let rec = match read_record(records_dir.last(), &filename) {
-            Ok(r) => r,
-            Err(e) => {
-                errors.push(e.stage("inspect").at(&rec_path));
-                continue;
-            }
-        };
-        let info = inspect_record(&rec, volume, false, &mut worktrees_cache);
-        if let Some(filter) = project_filter
-            && info.project.as_deref() != Some(filter)
-        {
-            continue;
-        }
-        loaded.push(LoadedRecord { raw: rec, info });
-    }
-    loaded.sort_by(|a, b| {
-        b.info
-            .created_at_ms
+    let (mut records, errors) = load_raw_records_with_errors(root, volume, cancel)?;
+    // 保持列表和同名目标提示的顺序。先选定范围，再查询 Git 状态及租约。
+    records.sort_by(|a, b| {
+        b.created_at_ms
             .unwrap_or(0)
-            .cmp(&a.info.created_at_ms.unwrap_or(0))
-            .then_with(|| a.info.workspace_id.cmp(&b.info.workspace_id))
+            .cmp(&a.created_at_ms.unwrap_or(0))
+            .then_with(|| a.workspace_id.cmp(&b.workspace_id))
     });
-    Ok((loaded, errors))
-}
+    if let Some(target) = target {
+        let raw = select_raw_target(&records, &errors, project_filter, target)?;
+        cancel.check()?;
+        let info = inspect_record(raw, volume, false, &mut HashMap::new());
+        return Ok((
+            vec![LoadedRecord {
+                raw: raw.clone(),
+                info,
+            }],
+            errors,
+        ));
+    }
 
-pub(super) fn select_target<'a>(
-    records: &'a [LoadedRecord],
-    errors: &[Error],
-    target: &str,
-) -> Result<&'a LoadedRecord> {
-    if target.is_empty() {
-        return Err(invalid("目标工作空间标识不能为空"));
-    }
-    if let Some(found) = records.iter().find(|r| r.info.workspace_id == target) {
-        return Ok(found);
-    }
-    if let Ok(abs) = local(Path::new(target))
-        && let Some(found) = records.iter().find(|r| path_eq(&r.info.path, &abs))
-    {
-        return Ok(found);
-    }
-    let mut matches: Vec<_> = records
-        .iter()
-        .filter(|r| {
-            r.info.name.eq_ignore_ascii_case(target)
-                || r.info
-                    .path
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .is_some_and(|n| n.eq_ignore_ascii_case(target))
-        })
-        .collect();
-    match matches.len() {
-        0 => {
-            if let Ok(expected) = record_file_name(target)
-                && let Some(corrupt) = errors.iter().find(|e| {
-                    e.path
-                        .as_deref()
-                        .and_then(|p| Path::new(p).file_name())
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|n| n.eq_ignore_ascii_case(&expected))
-                })
-            {
-                return Err(corrupt.clone());
-            }
-            Err(Error::new("WORKSPACE_NOT_FOUND", "locate", "未找到匹配的工作空间").at(target))
+    let mut worktrees_cache = HashMap::new();
+    let mut loaded = vec![];
+    for raw in records {
+        cancel.check()?;
+        if !record_matches_project(&raw, project_filter) {
+            continue;
         }
-        1 => Ok(matches.remove(0)),
-        _ => {
-            let ids: Vec<_> = matches
-                .iter()
-                .map(|m| m.info.workspace_id.as_str())
-                .collect();
-            Err(Error::new(
-                "AMBIGUOUS_TARGET",
-                "locate",
-                format!(
-                    "匹配到多个同名工作空间，请改用 workspaceId：{}",
-                    ids.join(", ")
-                ),
-            )
-            .at(target))
-        }
+        let info = inspect_record(&raw, volume, false, &mut worktrees_cache);
+        loaded.push(LoadedRecord { raw, info });
     }
+    Ok((loaded, errors))
 }
 
 pub fn list(opts: &ListOptions) -> Result<WorkspaceList> {
@@ -840,7 +762,8 @@ pub(super) fn list_in_root(
     project_filter: Option<&str>,
     management: Option<Initialization>,
 ) -> Result<WorkspaceList> {
-    let (loaded, errors) = load_all_records(root, volume, project_filter, &CancelToken::default())?;
+    let (loaded, errors) =
+        load_matching_records(root, volume, project_filter, None, &CancelToken::default())?;
     Ok(WorkspaceList {
         management,
         project: project_filter.map(str::to_owned),

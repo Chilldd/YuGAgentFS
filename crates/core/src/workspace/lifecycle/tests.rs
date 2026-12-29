@@ -1646,3 +1646,27 @@ fn git_global_prune_restricted_preserves_external_worktrees_and_explicit_preview
         "hello\n"
     );
 }
+
+#[test]
+fn project_list_and_targeted_recovery_use_only_matching_records() {
+    let fx = Fixture::new();
+    let other = Fixture::new();
+    let target = fx.add_worktree("ws-target", "shared", None, Some(RecordState::Ready));
+    let unrelated = other.add_worktree("ws-other", "shared", None, Some(RecordState::Ready));
+    fx.save_record(&unrelated, false);
+
+    let list = fx.list().unwrap();
+    assert_eq!(list.workspaces.len(), 1);
+    assert_eq!(list.workspaces[0].workspace_id, target.workspace_id);
+
+    let mut opts = fx.recover_opts();
+    opts.dry_run = true;
+    opts.target = Some("shared".into());
+    // 跨项目同名不会引发歧义，当前项目的正常工作区仍然拒绝恢复。
+    assert_eq!(fx.recover_with(&opts).unwrap_err().code, "INVALID_ARGUMENT");
+    opts.target = Some(unrelated.workspace_id);
+    assert_eq!(
+        fx.recover_with(&opts).unwrap_err().code,
+        "WORKSPACE_NOT_FOUND"
+    );
+}

@@ -255,6 +255,16 @@ impl VolumeOps for RealVolumeOps {
 }
 
 pub(super) fn build_record_info(rec: &Record, ops: &dyn VolumeOps) -> Result<super::Volume> {
+    let mut volume = probe_record(rec, ops)?;
+    if volume.mounted {
+        volume.mounts = ops.volume_mounts(&rec.volume_guid)?;
+    }
+    volume.auto_mount = ops.auto_mount_status(&rec.volume_id);
+    Ok(volume)
+}
+
+/// 容量预检和卷详情共用身份校验，只有详情需要枚举挂载点和查询计划任务。
+pub(super) fn probe_record(rec: &Record, ops: &dyn VolumeOps) -> Result<super::Volume> {
     let host = Chain::plain(&rec.root)?;
     if id(host.last())? != rec.host_id
         || ops.image_info(&rec.image())?.0 != rec.image_id.clone().into()
@@ -315,11 +325,7 @@ pub(super) fn build_record_info(rec: &Record, ops: &dyn VolumeOps) -> Result<sup
         volume_id: rec.volume_id.clone(),
         managed: true,
         mounted,
-        mounts: if mounted {
-            ops.volume_mounts(&rec.volume_guid)?
-        } else {
-            vec![]
-        },
+        mounts: vec![],
         capabilities: caps,
         image: Some(rec.image()),
         virtual_bytes: Some(rec.virtual_bytes),
@@ -329,7 +335,7 @@ pub(super) fn build_record_info(rec: &Record, ops: &dyn VolumeOps) -> Result<sup
         host_free_bytes: host_caps.free_bytes,
         virtual_disk_id: Some(rec.virtual_disk_id.clone()),
         volume_guid: rec.volume_guid.clone(),
-        auto_mount: ops.auto_mount_status(&rec.volume_id),
+        auto_mount: None,
         image_sparse,
         is_physical_dev_drive: false,
     })

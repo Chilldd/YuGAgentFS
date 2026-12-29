@@ -3,8 +3,8 @@ use super::remove::RemoveTestHooks;
 use super::{
     super::{git, *},
     inspect::{
-        HeadPreservation, LoadedRecord, WorkspaceInfo, WorkspaceStatus, format_sample,
-        inspect_record, load_all_records, select_target,
+        HeadPreservation, WorkspaceInfo, WorkspaceStatus, format_sample, inspect_record,
+        load_matching_records,
     },
     lease::{LeaseInfo, cleanup_stale_leases, format_leases_summary, inspect_leases},
     lock::{WorkspaceLock, check_activity_locks, is_operation_temp_name},
@@ -132,10 +132,17 @@ pub(in crate::workspace) fn recover_in_root(
     opts: &RecoverOptions,
 ) -> Result<RecoverReport> {
     opts.cancel.check()?;
-    let (loaded, mut errors) = load_all_records(root, volume, project_filter, &opts.cancel)?;
+    let (targets, mut errors) = load_matching_records(
+        root,
+        volume,
+        project_filter,
+        opts.target.as_deref(),
+        &opts.cancel,
+    )?;
 
-    let targets: Vec<&LoadedRecord> = if let Some(target) = &opts.target {
-        let found = select_target(&loaded, &errors, target)?;
+    if opts.target.is_some()
+        && let Some(found) = targets.first()
+    {
         match found.info.status {
             WorkspaceStatus::InProgress => {
                 return Err(Error::new(
@@ -163,11 +170,9 @@ pub(in crate::workspace) fn recover_in_root(
                 )
                 .at(&found.info.path));
             }
-            WorkspaceStatus::Incomplete | WorkspaceStatus::Missing => vec![found],
+            WorkspaceStatus::Incomplete | WorkspaceStatus::Missing => {}
         }
-    } else {
-        loaded.iter().collect()
-    };
+    }
 
     let mut report = RecoverReport {
         management,
@@ -188,7 +193,7 @@ pub(in crate::workspace) fn recover_in_root(
         None
     };
 
-    for item in targets {
+    for item in &targets {
         opts.cancel.check()?;
         if !item.info.recoverable {
             if matches!(
