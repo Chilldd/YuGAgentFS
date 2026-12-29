@@ -2074,6 +2074,7 @@
         "version": { "type": "string", "minLength": 1 },
         "gitCommit": { "$ref": "#/$defs/NullableString" },
         "gitDirty": { "$ref": "#/$defs/NullableBoolean" },
+        "sourceFingerprint": { "$ref": "#/$defs/NullableString" },
         "buildProfile": { "type": "string" },
         "targetTriple": { "type": "string" },
         "buildId": { "type": "string", "minLength": 1 },
@@ -2106,6 +2107,11 @@
       "properties": {
         "statsSchemaVersion": { "type": "integer", "minimum": 1 },
         "range": { "type": "object" },
+        "projectId": { "$ref": "#/$defs/NullableString" },
+        "workspaceId": { "$ref": "#/$defs/NullableString" },
+        "volumeId": { "$ref": "#/$defs/NullableString" },
+        "capacityScope": { "$ref": "#/$defs/NullableString" },
+        "sharedVolumeIds": { "type": "array", "items": { "type": "string" } },
         "hasRecords": { "type": "boolean" },
         "operationsTotal": { "type": "integer", "minimum": 0 },
         "operationsSucceeded": { "type": "integer", "minimum": 0 },
@@ -2169,7 +2175,10 @@
         "before": { "type": "object" },
         "after": { "type": "object" },
         "delta": { "type": "object" },
-        "comparability": { "type": "string", "enum": ["comparable", "partial", "insufficient"] },
+        "comparability": {
+          "type": "string",
+          "enum": ["comparable", "partial", "incomparable", "insufficient"]
+        },
         "caveats": { "type": "array", "items": { "type": "string" } }
       }
     },
@@ -2184,12 +2193,17 @@
         "notes": { "type": "array", "items": { "type": "string" } }
       }
     },
+    "PersistenceStatus": {
+      "type": "string",
+      "enum": ["persisted", "partial", "failed", "disabled"]
+    },
     "StatsSampleReport": {
       "type": "object",
-      "required": ["sampledAtUtcMs", "persisted", "volumeSamples"],
+      "required": ["sampledAtUtcMs", "persisted", "persistenceStatus", "volumeSamples"],
       "properties": {
         "sampledAtUtcMs": { "type": "integer", "minimum": 0 },
         "persisted": { "type": "boolean" },
+        "persistenceStatus": { "$ref": "#/$defs/PersistenceStatus" },
         "volumeSamples": { "type": "array" },
         "deepSample": { "type": ["object", "null"] },
         "warnings": { "type": "array", "items": { "type": "string" } }
@@ -2223,6 +2237,25 @@
         "buildCount": { "type": "integer", "minimum": 0 },
         "projectCount": { "type": "integer", "minimum": 0 },
         "processWriteFailures": { "type": "integer", "minimum": 0 },
+        "persistedWriteFailures": { "type": "integer", "minimum": 0 },
+        "diagnosticsPath": { "$ref": "#/$defs/NullableString" },
+        "recentDiagnostics": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["timestampUtcMs", "pid", "stage", "errorCode", "message"],
+            "properties": {
+              "timestampUtcMs": { "type": "integer", "minimum": 0 },
+              "pid": { "type": "integer", "minimum": 0 },
+              "operationId": { "$ref": "#/$defs/NullableString" },
+              "operationKind": { "$ref": "#/$defs/NullableString" },
+              "stage": { "type": "string" },
+              "errorCode": { "type": "string" },
+              "message": { "type": "string" }
+            }
+          }
+        },
+        "lastDiagnostic": { "$ref": "#/$defs/NullableString" },
         "currentBuild": { "$ref": "#/$defs/BuildIdentity" }
       }
     },
@@ -2254,7 +2287,8 @@
         "worktree",
         "settledAtUtcMs",
         "peerCount",
-        "persisted"
+        "persisted",
+        "persistenceStatus"
       ],
       "properties": {
         "operationId": { "type": "string" },
@@ -2269,6 +2303,7 @@
         "hostFreeBytes": { "$ref": "#/$defs/NullableUInt" },
         "deep": { "type": ["object", "null"] },
         "persisted": { "type": "boolean" },
+        "persistenceStatus": { "$ref": "#/$defs/PersistenceStatus" },
         "warnings": { "type": "array", "items": { "type": "string" } }
       }
     },

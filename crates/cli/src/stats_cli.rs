@@ -10,8 +10,8 @@ use yugfs_core::{
     *,
 };
 
-const USAGE_SUMMARY: &str = "用法：yugfs stats summary [--days N | --today] [--from 时间] [--to 时间] [--repo 路径] [--app-version 版本] [--operation 类型] [--group-by project|version]";
-const USAGE_HISTORY: &str = "用法：yugfs stats history [--limit N] [--offset N] [--days N | --today] [--from 时间] [--to 时间] [--repo 路径] [--app-version 版本] [--operation 类型]";
+const USAGE_SUMMARY: &str = "用法：yugfs stats summary [--days N | --today] [--from 时间] [--to 时间] [--repo 路径] [--workspace ID] [--volume 卷ID] [--app-version 版本] [--operation 类型] [--group-by project|version]";
+const USAGE_HISTORY: &str = "用法：yugfs stats history [--limit N] [--offset N] [--days N | --today] [--from 时间] [--to 时间] [--repo 路径] [--workspace ID] [--volume 卷ID] [--app-version 版本] [--operation 类型]";
 const USAGE_VERSIONS: &str =
     "用法：yugfs stats versions [--days N | --today] [--from 时间] [--to 时间]";
 const USAGE_COMPARE: &str = "用法：yugfs stats compare <旧版本> <新版本> [--operation 类型] [--repo 路径] [--mode 模式] [--profile 构建模式] [--from-commit SHA] [--to-commit SHA] [--days N | --today] [--from 时间] [--to 时间]";
@@ -95,6 +95,8 @@ pub fn summary(args: &[String]) -> Result<Value> {
     let mut from: Option<u64> = None;
     let mut to: Option<u64> = None;
     let mut repo: Option<PathBuf> = None;
+    let mut workspace_id: Option<String> = None;
+    let mut volume_id: Option<String> = None;
     let mut app_version: Option<String> = None;
     let mut operation_kind: Option<String> = None;
     let mut group_by: Option<SummaryGroupBy> = None;
@@ -126,6 +128,8 @@ pub fn summary(args: &[String]) -> Result<Value> {
                 )?)?)
             }
             "--repo" => repo = Some(PathBuf::from(next_value(&mut it, USAGE_SUMMARY)?)),
+            "--workspace" => workspace_id = Some(next_value(&mut it, USAGE_SUMMARY)?.to_owned()),
+            "--volume" => volume_id = Some(next_value(&mut it, USAGE_SUMMARY)?.to_owned()),
             "--app-version" => app_version = Some(next_value(&mut it, USAGE_SUMMARY)?.to_owned()),
             "--operation" => operation_kind = Some(next_value(&mut it, USAGE_SUMMARY)?.to_owned()),
             "--group-by" => {
@@ -146,6 +150,8 @@ pub fn summary(args: &[String]) -> Result<Value> {
             range,
             repo,
             project_id: None,
+            workspace_id,
+            volume_id,
             app_version,
             operation_kind,
             group_by,
@@ -160,6 +166,8 @@ pub fn history(args: &[String]) -> Result<Value> {
     let mut from: Option<u64> = None;
     let mut to: Option<u64> = None;
     let mut repo: Option<PathBuf> = None;
+    let mut workspace_id: Option<String> = None;
+    let mut volume_id: Option<String> = None;
     let mut app_version: Option<String> = None;
     let mut operation_kind: Option<String> = None;
     let mut limit = DEFAULT_HISTORY_LIMIT;
@@ -192,6 +200,8 @@ pub fn history(args: &[String]) -> Result<Value> {
                 )?)?)
             }
             "--repo" => repo = Some(PathBuf::from(next_value(&mut it, USAGE_HISTORY)?)),
+            "--workspace" => workspace_id = Some(next_value(&mut it, USAGE_HISTORY)?.to_owned()),
+            "--volume" => volume_id = Some(next_value(&mut it, USAGE_HISTORY)?.to_owned()),
             "--app-version" => app_version = Some(next_value(&mut it, USAGE_HISTORY)?.to_owned()),
             "--operation" => operation_kind = Some(next_value(&mut it, USAGE_HISTORY)?.to_owned()),
             "--limit" => {
@@ -223,6 +233,8 @@ pub fn history(args: &[String]) -> Result<Value> {
             range,
             repo,
             project_id: None,
+            workspace_id,
+            volume_id,
             app_version,
             operation_kind,
             limit,
@@ -555,7 +567,10 @@ pub fn show(cmd: &str, v: &Value) {
             };
             let profile = v["buildProfile"].as_str().unwrap_or("unknown");
             let target = v["targetTriple"].as_str().unwrap_or("unknown");
-            println!("yugfs {ver} (commit {commit}{dirty}, profile {profile}, target {target})");
+            let build_id = v["buildId"].as_str().unwrap_or("unknown");
+            println!(
+                "yugfs {ver} (build {build_id}, commit {commit}{dirty}, profile {profile}, target {target})"
+            );
         }
         "stats summary" => {
             if v["hasRecords"] != Value::Bool(true) {
@@ -717,16 +732,24 @@ pub fn show(cmd: &str, v: &Value) {
                 v["comparability"].as_str().unwrap_or("")
             );
             println!(
-                "  before: 样本 {}  P50 {:?} ms  P95 {:?} ms",
+                "  before: 样本 {}  P50 {:?} ms  P95 {:?} ms  中位文件 {:?}  中位字节 {:?}",
                 v["before"]["latency"]["sampleCount"],
                 v["before"]["latency"]["p50Ms"].as_u64(),
-                v["before"]["latency"]["p95Ms"].as_u64()
+                v["before"]["latency"]["p95Ms"].as_u64(),
+                v["before"]["workload"]["medianScannedFiles"].as_u64(),
+                v["before"]["workload"]["medianLogicalBytes"]
+                    .as_u64()
+                    .map(fmt_bytes)
             );
             println!(
-                "  after:  样本 {}  P50 {:?} ms  P95 {:?} ms",
+                "  after:  样本 {}  P50 {:?} ms  P95 {:?} ms  中位文件 {:?}  中位字节 {:?}",
                 v["after"]["latency"]["sampleCount"],
                 v["after"]["latency"]["p50Ms"].as_u64(),
-                v["after"]["latency"]["p95Ms"].as_u64()
+                v["after"]["latency"]["p95Ms"].as_u64(),
+                v["after"]["workload"]["medianScannedFiles"].as_u64(),
+                v["after"]["workload"]["medianLogicalBytes"]
+                    .as_u64()
+                    .map(fmt_bytes)
             );
             if let Some(p50_pct) = v["delta"]["p50ChangePct"].as_f64() {
                 println!("  P50 变化：{p50_pct:+.2}%");
@@ -759,7 +782,8 @@ pub fn show(cmd: &str, v: &Value) {
         }
         "stats sample" => {
             println!(
-                "显式采样完成  持久化 {}  卷样本 {} 条  深度采样 {}",
+                "显式采样完成  持久化状态 {}（persisted={}）  卷样本 {} 条  深度采样 {}",
+                v["persistenceStatus"].as_str().unwrap_or("unknown"),
                 v["persisted"],
                 v["volumeSamples"].as_array().map_or(0, Vec::len),
                 if v["deepSample"].is_object() {
@@ -790,6 +814,13 @@ pub fn show(cmd: &str, v: &Value) {
                 v["deepSampleCount"],
                 v["buildCount"]
             );
+            let persisted_fail = v["persistedWriteFailures"].as_u64().unwrap_or(0);
+            if persisted_fail > 0 {
+                println!(
+                    "持久化写入失败诊断：累计 {persisted_fail} 条（{}）",
+                    v["diagnosticsPath"].as_str().unwrap_or("-")
+                );
+            }
             if let Some(diag) = v["lastDiagnostic"].as_str() {
                 println!("最近诊断：{diag}");
             }

@@ -4,11 +4,21 @@
 
 ## 1. 核心子命令速查
 
-### 环境诊断、统计与独立块克隆
+### 环境诊断、版本、统计与独立块克隆
 ```powershell
+yugfs --version [--json]
 yugfs doctor [--json]
 yugfs doctor <源路径> <目标路径> [--json]
 yugfs stats [--deep] [--repo 路径] [--all] [--json]
+yugfs stats summary [--days N | --today] [--from 时间] [--to 时间] [--repo 路径] [--workspace ID] [--volume 卷ID] [--app-version 版本] [--operation 类型] [--group-by project|version] [--json]
+yugfs stats history [--limit N] [--offset N] [--days N | --today] [--from 时间] [--to 时间] [--repo 路径] [--workspace ID] [--volume 卷ID] [--app-version 版本] [--operation 类型] [--json]
+yugfs stats versions [--days N | --today] [--from 时间] [--to 时间] [--json]
+yugfs stats compare <旧版本> <新版本> [--operation 类型] [--repo 路径] [--mode 模式] [--profile 构建模式] [--from-commit SHA] [--to-commit SHA] [--days N | --today] [--from 时间] [--to 时间] [--json]
+yugfs stats capacity [--days N | --today] [--from 时间] [--to 时间] [--volume 卷ID] [--json]
+yugfs stats sample [--repo 路径] [--all] [--deep] [--json]
+yugfs stats export [--days N | --today] [--from 时间] [--to 时间] [--format jsonl|json]
+yugfs stats status [--json]
+yugfs stats prune --before <YYYY-MM-DD|UTC毫秒> (--dry-run | --yes) [--json]
 yugfs clone <源路径> <目标路径> [--mode clone|clone-only|copy|auto] [--threads N] [--dry-run] [--json]
 ```
 
@@ -29,9 +39,10 @@ yugfs workspace create `
 # 过渡兼容别名（与 workspace create 通用路径完全一致）
 yugfs workspace derive ...
 
-# 为外部工具（如 T3 Code）已建同卷 Git Worktree 安全应用非跟踪状态（绝不覆盖跟踪源码）
+# 为外部工具（如 T3 Code）已建同卷 Git Worktree 安全应用非跟踪状态与结算收尾采样
 yugfs workspace apply --worktree <路径> (--source <来源> | --snapshot <目标>) `
   [--inherit-ignored none|safe|paths] [--inherit 相对路径]... [--allow-copy] [--dry-run] [--json]
+yugfs workspace settle [--worktree <路径>] [--deep] [--json]
 
 # 统计、查询、安全移除、恢复、受限 Git 清理与协作式租约
 yugfs workspace stats <目标> [--deep] [--repo 路径] [--all] [--json]
@@ -95,9 +106,10 @@ yugfs baseline create|list|info|remove|prune|recover|apply ...
 |---|---|
 | **通用 `workspace create` / `derive`（`DeriveReport`）** | `data.workspaceId`、`data.path`、`data.requestedMode`、`data.actualMode`、`data.cloneSupported`、`data.cloneVerified`、`data.clonedBytes`、`data.copiedBytes`、`data.isGitRepo`、`data.stats` |
 | **兼容模式 `workspace create`（`Workspace`）** | `data.workspaceId`、`data.path`、`data.requestedMode`、`data.actualMode`、`data.cloneSupported`、`data.cloneVerified`、`data.clonedBytes`、`data.copiedBytes`、`data.transfers[]`、`data.nextActions[]` |
-| **外部 Worktree `workspace apply`（`ExternalApplyReport`）** | `data.targetPath`、`data.requestedMode`、`data.actualMode`、`data.cloneSupported`、`data.cloneVerified`、`data.clonedBytes`、`data.copiedBytes`、`data.stats`、`data.intentId` |
+| **外部 Worktree `workspace apply` / `settle`** | `apply`: `data.worktree`、`data.sourceKind`、`data.cloneSupported`、`data.cloneVerified`、`data.clonedBytes`、`data.copiedBytes`、`data.stats`；`settle`: `data.persisted`、`data.persistenceStatus`（`persisted`/`partial`/`failed`/`disabled`）、`data.deep` |
 | **`snapshot create/info/restore`** | `data.snapshotId`、`data.path`、`data.status`、`data.integrityVerified`、`data.storageStats`、`data.fileSemantics` |
-| **`stats [--deep]` / `workspace stats --deep`** | 顶层模式契约字段（`requestedMode`/`actualMode`/`cloneSupported`/`cloneVerified`/`clonedBytes`/`copiedBytes`）与 `data.deep`：`logicalBytes`、`allocatedBytes`、`clonedBytesReported`、`uniquePhysicalClusterBytes`、`sharedPhysicalClusterBytes`、`dedupedTotalPhysicalBytes`、`unallocatedOrDelayedBytes`、`caveats` |
+| **`stats [--deep]` / `workspace stats --deep`** | 顶层模式契约字段与 `data.deep`：`logicalBytes`、`dedupedTotalPhysicalBytes`、`sharedWithPeersBytes`、`exclusivePhysicalClusterBytes`（仅范围内相对独占，非必然释放空间）、`measurementComplete`、`targetMeasurementComplete`、`peerMeasurementComplete`、`failedCount`、`peerFailedCount`、`excludedPeerCount`、`excludedItems`、`caveats` |
+| **`stats summary` / `compare` / `sample` / `status`** | `summary`: `capacityScope`、`sharedVolumeIds`、`latestVolumeSample`、`latestDeepSample`；`compare`: `comparability`（`comparable`/`partial`/`incomparable`/`insufficient`）、`before/after.workload`；`sample`: `persisted`、`persistenceStatus`；`status`: `persistedWriteFailures`、`diagnosticsPath`、`recentDiagnostics`、`currentBuild.sourceFingerprint` |
 | **`volume list/info` / `volume compact-preflight`** | `volumeUsedBytes`、`imageLength`、`hostAllocatedBytes`、`imageSparse`、`canCompact`、`activeLeases`、`activeLocks`、`blockers`、`capacity` |
 | **批量 `prune` / `recover`** | 即使退出 `0`，须检查 `data.items`、`data.skipped`、`data.failed`、`data.errors`（`workspace recover` 同时覆盖未完成工作空间与 `apply-intents` 残留） |
 

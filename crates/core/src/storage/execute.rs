@@ -624,6 +624,11 @@ impl Request<'_> {
         let res = self.normalized().and_then(|req| req.run_local());
         collector.finish_result(&res, |c, rep| {
             c.set_operation_id(rep.operation_id.clone());
+            if let Some(vid) = crate::volume::resolve_canonical_volume_id(&self.dst) {
+                c.set_volume_id(vid);
+            } else {
+                c.set_volume_id(&rep.plan.probe.destination.volume);
+            }
             let actual_str = rep.plan.actual_mode.map(|m| match m {
                 CloneMode::Clone => "clone",
                 CloneMode::CloneOnly => "clone-only",

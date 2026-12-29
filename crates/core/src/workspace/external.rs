@@ -4,8 +4,8 @@ use super::{digest, git, resolve_project_key};
 use crate::{
     Result,
     stats::{
-        DeepClusterStats, DeepProbeOptions, DeepSample, OperationCollector, StatsConfig,
-        StatsStore, current_build_identity, now_utc_ms, probe_deep_clusters_vs_peers,
+        DeepClusterStats, DeepProbeOptions, DeepSample, OperationCollector, PersistenceStatus,
+        current_build_identity, now_utc_ms, probe_deep_clusters_vs_peers,
     },
     storage::{CancelToken, platform::*},
     unsafe_path, volume,
@@ -50,35 +50,59 @@ pub fn external_worktree_id(path: &Path) -> Result<String> {
     Ok(format!("ext-{}", &digest(&format!("{fid:?}"))[..12]))
 }
 
-/// 发现与目标目录同属一个 Git 仓库且位于同一物理卷的其他 worktree（含主仓与兄弟 worktree）。
-/// 仅当目标本身是 Git 工作树根目录时才进行同仓兄弟对比，且严格排除祖先/子目录重叠路径。
-pub fn discover_same_volume_peer_worktrees(target: &Path) -> Result<(PathBuf, Vec<PathBuf>)> {
+/// 同卷对照工作树发现结果（显式区分纳入对照、跨卷排除与无法读取的条目）。
+#[derive(Debug, Clone, Default)]
+pub struct PeerDiscoveryReport {
+    pub real_target: PathBuf,
+    pub peers: Vec<PathBuf>,
+    pub unreadable_peer_count: u64,
+    pub cross_volume_peer_count: u64,
+    pub excluded_notes: Vec<String>,
+}
+
+/// 发现与目标目录同属一个 Git 仓库且位于同一物理卷的其他 worktree，并完整记录无法读取或排除的条目。
+pub fn discover_same_volume_peers_detailed(target: &Path) -> Result<PeerDiscoveryReport> {
     let real_target = resolve_real_dir(target)?;
     let target_chain = Chain::open(&real_target)?;
     let target_id = id(target_chain.last())?;
     let target_vol = capabilities(target_chain.last())?.volume;
 
     let Ok(entries) = git::list_worktrees(&real_target) else {
-        return Ok((real_target, Vec::new()));
+        return Ok(PeerDiscoveryReport {
+            real_target,
+            ..Default::default()
+        });
     };
 
     // 确认目标本身就是该 Git 仓库的某个 worktree 根目录（而非任意祖先仓库内的子目录）
     let mut target_is_worktree_root = false;
     let mut resolved_entries: Vec<(PathBuf, Id)> = Vec::new();
+    let mut unreadable_peer_count = 0u64;
+    let mut cross_volume_peer_count = 0u64;
+    let mut excluded_notes = Vec::new();
+
     for entry in entries {
+        if entry.bare {
+            continue;
+        }
         let Ok(peer_real) = resolve_real_dir(&entry.path) else {
+            unreadable_peer_count += 1;
             continue;
         };
         let Ok(peer_chain) = Chain::open(&peer_real) else {
+            unreadable_peer_count += 1;
             continue;
         };
         let Ok(peer_caps) = capabilities(peer_chain.last()) else {
+            unreadable_peer_count += 1;
             continue;
         };
         if peer_caps.volume != target_vol {
+            cross_volume_peer_count += 1;
             continue;
         }
         let Ok(peer_id) = id(peer_chain.last()) else {
+            unreadable_peer_count += 1;
             continue;
         };
         if peer_id == target_id {
@@ -89,21 +113,51 @@ pub fn discover_same_volume_peer_worktrees(target: &Path) -> Result<(PathBuf, Ve
     }
 
     if !target_is_worktree_root {
-        return Ok((real_target, Vec::new()));
+        return Ok(PeerDiscoveryReport {
+            real_target,
+            ..Default::default()
+        });
     }
 
     let mut seen: HashSet<Id> = HashSet::new();
     seen.insert(target_id);
     let mut peers: Vec<PathBuf> = Vec::new();
+    let mut overlap_excluded = 0u64;
     for (peer_real, peer_id) in resolved_entries {
         if paths_overlap(&peer_real, &real_target) {
+            overlap_excluded += 1;
             continue;
         }
         if seen.insert(peer_id) {
             peers.push(peer_real);
         }
     }
-    Ok((real_target, peers))
+    if unreadable_peer_count > 0 {
+        excluded_notes.push(format!(
+            "unreadable-peer-worktrees({unreadable_peer_count})"
+        ));
+    }
+    if cross_volume_peer_count > 0 {
+        excluded_notes.push(format!("cross-volume-worktrees({cross_volume_peer_count})"));
+    }
+    if overlap_excluded > 0 {
+        excluded_notes.push(format!("overlapping-worktrees({overlap_excluded})"));
+    }
+
+    Ok(PeerDiscoveryReport {
+        real_target,
+        peers,
+        unreadable_peer_count,
+        cross_volume_peer_count,
+        excluded_notes,
+    })
+}
+
+/// 发现与目标目录同属一个 Git 仓库且位于同一物理卷的其他 worktree（含主仓与兄弟 worktree）。
+/// 仅当目标本身是 Git 工作树根目录时才进行同仓兄弟对比，且严格排除祖先/子目录重叠路径。
+pub fn discover_same_volume_peer_worktrees(target: &Path) -> Result<(PathBuf, Vec<PathBuf>)> {
+    let report = discover_same_volume_peers_detailed(target)?;
+    Ok((report.real_target, report.peers))
 }
 
 /// 发现指定仓库在当前同一卷上的全部活跃 Git worktree（含主仓，按目录对象 ID 去重）。
@@ -159,7 +213,9 @@ pub fn inspect_external_worktree_stats(
     deep: bool,
     cancel: CancelToken,
 ) -> Result<ExternalWorktreeStats> {
-    let (real_target, peers) = discover_same_volume_peer_worktrees(target)?;
+    let disc = discover_same_volume_peers_detailed(target)?;
+    let real_target = disc.real_target;
+    let peers = disc.peers;
     let chain = Chain::open(&real_target)?;
     let caps = capabilities(chain.last())?;
     let ws_id = external_worktree_id(&real_target)?;
@@ -178,6 +234,8 @@ pub fn inspect_external_worktree_stats(
             &DeepProbeOptions {
                 measurement_scope: format!("external-worktree:{ws_id}"),
                 cloned_bytes_reported: None,
+                unreadable_peer_count: disc.unreadable_peer_count,
+                excluded_peer_notes: disc.excluded_notes,
                 cancel,
             },
         )?)
@@ -235,45 +293,81 @@ pub struct ExternalWorktreeSettleReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deep: Option<DeepClusterStats>,
     pub persisted: bool,
+    pub persistence_status: PersistenceStatus,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
 }
 
+struct SettlePrepared {
+    report: ExternalWorktreeSettleReport,
+    capacity: Option<volume::CapacityReport>,
+    capacity_failed: bool,
+    deep_sample: Option<DeepSample>,
+}
+
 /// 记录外部 Worktree 结算/销毁前的容量与可选物理簇快照（纯观测，不修改或删除任何业务文件）。
+///
+/// 严格在数据库实际写入完成后，依据真实落盘结果填充 `persisted` 与 `persistenceStatus`，绝不提前返回虚假成功。
 pub fn settle_external_worktree(
     opts: &ExternalWorktreeSettleOptions,
 ) -> Result<ExternalWorktreeSettleReport> {
     let collector = OperationCollector::start("workspace.settle");
     let op_id = collector.operation_id().to_owned();
-    let res = settle_external_worktree_inner(opts, &op_id);
-    collector.finish_result(&res, |c, rep| {
-        c.set_operation_id(rep.operation_id.clone());
-        c.set_project_key(&rep.project);
-        c.set_workspace_id(&rep.workspace_id);
-        c.set_sample_volume_path(&rep.worktree, true);
-        if let Some(ref d) = rep.deep {
+    let prepared = settle_external_worktree_prepare(opts, &op_id);
+    let mut cap_failed = false;
+    let outcome = collector.finish_with_outcome(&prepared, |c, prep| {
+        c.set_operation_id(prep.report.operation_id.clone());
+        c.set_project_key(&prep.report.project);
+        c.set_workspace_id(&prep.report.workspace_id);
+        cap_failed = prep.capacity_failed;
+        if let Some(ref cap) = prep.capacity {
+            c.set_precomputed_volume_capacity(cap.clone(), true);
+        }
+        if let Some(ref d) = prep.report.deep {
             c.set_bytes(Some(d.logical_bytes), None, None);
         }
+        if let Some(ref ds) = prep.deep_sample {
+            c.set_extra_deep_sample(ds.clone());
+        }
     });
-    res
+
+    let mut report = prepared?.report;
+    let final_status = match outcome.status {
+        PersistenceStatus::Disabled => PersistenceStatus::Disabled,
+        PersistenceStatus::Failed => PersistenceStatus::Failed,
+        PersistenceStatus::Partial => PersistenceStatus::Partial,
+        PersistenceStatus::Persisted => {
+            if cap_failed {
+                PersistenceStatus::Partial
+            } else {
+                PersistenceStatus::Persisted
+            }
+        }
+    };
+    report.persistence_status = final_status;
+    report.persisted = final_status == PersistenceStatus::Persisted;
+    report.warnings.extend(outcome.warnings);
+    Ok(report)
 }
 
-fn settle_external_worktree_inner(
+fn settle_external_worktree_prepare(
     opts: &ExternalWorktreeSettleOptions,
     op_id: &str,
-) -> Result<ExternalWorktreeSettleReport> {
+) -> Result<SettlePrepared> {
     opts.cancel.check()?;
     let mut warnings = Vec::new();
-    let (real_target, peers) = discover_same_volume_peer_worktrees(&opts.worktree)?;
+    let disc = discover_same_volume_peers_detailed(&opts.worktree)?;
+    let real_target = disc.real_target;
+    let peers = disc.peers;
     let ws_id = external_worktree_id(&real_target)?;
     let project = resolve_project_key(&real_target)?;
     let settled_at = now_utc_ms();
 
-    let cap = match volume::check_volume_capacity(&real_target, 0) {
-        Ok(c) => Some(c),
+    let (cap, capacity_failed) = match volume::check_volume_capacity(&real_target, 0) {
+        Ok(c) => (Some(c), false),
         Err(e) => {
             warnings.push(format!("结算时读取卷容量失败：{}", e.message));
-            None
+            (None, true)
         }
     };
 
@@ -285,6 +379,8 @@ fn settle_external_worktree_inner(
             &DeepProbeOptions {
                 measurement_scope: format!("workspace-settle:{ws_id}"),
                 cloned_bytes_reported: None,
+                unreadable_peer_count: disc.unreadable_peer_count,
+                excluded_peer_notes: disc.excluded_notes,
                 cancel: opts.cancel.clone(),
             },
         )?)
@@ -292,51 +388,42 @@ fn settle_external_worktree_inner(
         None
     };
 
-    let mut persisted = false;
-    if let Ok(cfg) = StatsConfig::from_env()
-        && cfg.enabled
-    {
-        persisted = true;
-        if let Some(ref d) = deep_stats {
-            let build = current_build_identity();
-            let sample = DeepSample {
-                sample_id: crate::operation_id(),
-                scope_kind: "workspace-settle".into(),
-                scope_id: Some(ws_id.clone()),
-                scope_definition: format!(
-                    "external worktree vs {} same-volume peer(s)",
-                    peers.len()
-                ),
-                sampled_at_utc_ms: settled_at,
-                build_id: build.build_id.clone(),
-                logical_bytes: d.logical_bytes,
-                deduped_physical_bytes: d.deduped_total_physical_bytes,
-                shared_physical_bytes: d
-                    .shared_with_peers_bytes
-                    .unwrap_or(d.shared_physical_cluster_bytes),
-                unique_physical_bytes: d
-                    .exclusive_physical_cluster_bytes
-                    .unwrap_or(d.unique_physical_cluster_bytes),
-                unallocated_bytes: d.unallocated_or_delayed_bytes,
-                file_count: d.file_count,
-                failed_count: d.failed_count,
-                skipped_links: d.skipped_links,
-                measurement_complete: d.measurement_complete,
-                probe_ms: u64::try_from(d.probe_ms).unwrap_or(u64::MAX),
-                caveats: d.caveats.clone(),
-            };
-            match StatsStore::open_write(&cfg) {
-                Ok(mut store) => {
-                    if let Err(e) = store.record_deep_sample(&build, &sample) {
-                        warnings.push(format!("持久化结算物理簇快照失败：{}", e.message));
-                    }
-                }
-                Err(e) => warnings.push(format!("打开统计库保存结算快照失败：{}", e.message)),
-            }
+    let deep_sample = deep_stats.as_ref().map(|d| {
+        let build = current_build_identity();
+        let (pid, _) = crate::stats::project_identity_from_key(&project, true);
+        let vol_id = cap
+            .as_ref()
+            .and_then(|c| c.volume_id.clone().or_else(|| c.volume_guid.clone()))
+            .or_else(|| volume::resolve_canonical_volume_id(&real_target));
+        DeepSample {
+            sample_id: crate::operation_id(),
+            scope_kind: "workspace-settle".into(),
+            scope_id: Some(ws_id.clone()),
+            project_id: Some(pid),
+            workspace_id: Some(ws_id.clone()),
+            volume_id: vol_id,
+            scope_definition: format!("external worktree vs {} same-volume peer(s)", peers.len()),
+            sampled_at_utc_ms: settled_at,
+            build_id: build.build_id,
+            logical_bytes: d.logical_bytes,
+            deduped_physical_bytes: d.deduped_total_physical_bytes,
+            shared_physical_bytes: d
+                .shared_with_peers_bytes
+                .unwrap_or(d.shared_physical_cluster_bytes),
+            unique_physical_bytes: d
+                .exclusive_physical_cluster_bytes
+                .unwrap_or(d.unique_physical_cluster_bytes),
+            unallocated_bytes: d.unallocated_or_delayed_bytes,
+            file_count: d.file_count,
+            failed_count: d.failed_count,
+            skipped_links: d.skipped_links,
+            measurement_complete: d.measurement_complete,
+            probe_ms: u64::try_from(d.probe_ms).unwrap_or(u64::MAX),
+            caveats: d.caveats.clone(),
         }
-    }
+    });
 
-    Ok(ExternalWorktreeSettleReport {
+    let report = ExternalWorktreeSettleReport {
         operation_id: op_id.to_owned(),
         workspace_id: ws_id,
         project,
@@ -348,7 +435,15 @@ fn settle_external_worktree_inner(
         host_allocated_bytes: cap.as_ref().and_then(|c| c.host_allocated_bytes),
         host_free_bytes: cap.as_ref().and_then(|c| c.host_free_bytes),
         deep: deep_stats,
-        persisted,
+        persisted: false,
+        persistence_status: PersistenceStatus::Failed,
         warnings,
+    };
+
+    Ok(SettlePrepared {
+        report,
+        capacity: cap,
+        capacity_failed,
+        deep_sample,
     })
 }

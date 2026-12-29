@@ -132,13 +132,34 @@ fn open_rel_file(root: &File, segs: &[String], read: bool) -> Result<File> {
     cur.ok_or_else(|| unsafe_path("空相对路径"))
 }
 
-pub(crate) type OnPublishedCallback<'a> = &'a (dyn Fn(&str, &Id) + Sync);
+/// 单个已生成/已发布文件的内容与身份证明（供 External Apply 持久化所有权日志使用）。
+#[derive(Debug, Clone)]
+pub(crate) struct PublishedFileProof {
+    pub id: Id,
+    pub size: u64,
+    pub mtime: i64,
+    pub creation_time: i64,
+    pub change_time: Option<i64>,
+    pub sha256: String,
+}
+
+/// `(rel_dir, staging_name, target_rel, staging_id, creation_time)`
+pub(crate) type OnStagingCreatedCallback<'a> =
+    &'a (dyn Fn(&str, &str, &str, &Id, i64) -> Result<()> + Sync);
+/// `(target_rel, rel_dir, staging_name, proof)`
+pub(crate) type OnBeforePublishCallback<'a> =
+    &'a (dyn Fn(&str, &str, &str, &PublishedFileProof) -> Result<()> + Sync);
+/// `(target_rel, proof)`
+pub(crate) type OnPublishedCallback<'a> =
+    &'a (dyn Fn(&str, &PublishedFileProof) -> Result<()> + Sync);
 
 #[derive(Default)]
 pub(crate) struct BatchExecutionContext<'a> {
     pub original_readonly: Option<&'a std::collections::BTreeSet<String>>,
     pub staging_prefix: Option<&'a str>,
     pub pinned_dirs: Option<&'a std::collections::HashMap<String, Id>>,
+    pub on_staging_created: Option<OnStagingCreatedCallback<'a>>,
+    pub on_before_publish: Option<OnBeforePublishCallback<'a>>,
     pub on_published: Option<OnPublishedCallback<'a>>,
 }
 
@@ -519,10 +540,28 @@ fn transfer_single_planned_file(
     } else {
         format!(".yugfs-b-{}", crate::operation_id())
     };
+    let rel_dir = if pf.dst_segs.len() <= 1 {
+        String::new()
+    } else {
+        pf.dst_segs[..pf.dst_segs.len() - 1].join("/")
+    };
+    let norm_rel = pf.dst_segs.join("/");
     let dest = child(parent_dir, &tmp_name, Some(false), false)
         .map_err(|e| e.stage("transfer").at(&pf.dst_rel))?;
 
     let res = (|| -> Result<(u64, u64)> {
+        if let Some(cb) = ctx.on_staging_created {
+            let staging_id = id(&dest)?;
+            let staging_basic = basic(&dest)?;
+            cb(
+                &rel_dir,
+                &tmp_name,
+                &norm_rel,
+                &staging_id,
+                staging_basic.CreationTime,
+            )?;
+        }
+
         let mut actual_cloned = 0u64;
         let mut actual_written = 0u64;
         if pf.meta.is_sparse() {
@@ -591,6 +630,12 @@ fn transfer_single_planned_file(
         if inspect_with_hardlinks(&source, allow_hl)? != pf.meta {
             return Err(super::changed(&pf.dst_rel));
         }
+        let need_proof = ctx.on_before_publish.is_some() || ctx.on_published.is_some();
+        let digest = if need_proof {
+            Some(sha256_file_handle(&dest)?)
+        } else {
+            None
+        };
         let mut target = pf.meta.clone();
         if pf.clear_readonly {
             target.attrs &= !1;
@@ -599,12 +644,30 @@ fn transfer_single_planned_file(
             }
         }
         finish(&dest, &target)?;
+        let mut proof_opt = if let Some(sha256) = digest {
+            let dest_id = id(&dest)?;
+            let dest_basic = basic(&dest)?;
+            let proof = PublishedFileProof {
+                id: dest_id,
+                size: pf.meta.len,
+                mtime: dest_basic.LastWriteTime,
+                creation_time: dest_basic.CreationTime,
+                change_time: None,
+                sha256,
+            };
+            if let Some(cb) = ctx.on_before_publish {
+                cb(&norm_rel, &rel_dir, &tmp_name, &proof)?;
+            }
+            Some(proof)
+        } else {
+            None
+        };
         crate::maybe_fail("batch.before_file_publish", Some(&pf.dst_rel))?;
         publish(&dest, parent_dir, leaf_name)?;
-        if let Some(cb) = ctx.on_published {
-            let published_id = id(&dest)?;
-            let norm_rel = pf.dst_segs.join("/");
-            cb(&norm_rel, &published_id);
+        if let (Some(cb), Some(proof)) = (ctx.on_published, proof_opt.as_mut()) {
+            let post_basic = basic(&dest)?;
+            proof.change_time = Some(post_basic.ChangeTime);
+            cb(&norm_rel, proof)?;
         }
         crate::maybe_fail("batch.after_file_publish", Some(&pf.dst_rel))?;
         Ok((actual_cloned, actual_written))
@@ -1062,6 +1125,34 @@ impl Engine {
                     let leaf_name = pf.dst_segs.last().unwrap();
                     absent(parent_dir, leaf_name)
                         .map_err(|e| e.stage("transfer").at(&pf.dst_rel))?;
+                    let norm_rel = pf.dst_segs.join("/");
+                    let rel_dir = if pf.dst_segs.len() <= 1 {
+                        String::new()
+                    } else {
+                        pf.dst_segs[..pf.dst_segs.len() - 1].join("/")
+                    };
+                    let mut hl_proof = if ctx.on_before_publish.is_some()
+                        || ctx.on_published.is_some()
+                    {
+                        let primary_read = open_rel_file(dst_chain.last(), &primary.dst_segs, true)
+                            .map_err(|e| e.stage("transfer").at(&pf.dst_rel))?;
+                        let primary_basic = basic(&primary_read)?;
+                        let sha256 = sha256_file_handle(&primary_read)?;
+                        let proof = PublishedFileProof {
+                            id: primary_dst_id.clone(),
+                            size: primary_read.metadata()?.len(),
+                            mtime: primary_basic.LastWriteTime,
+                            creation_time: primary_basic.CreationTime,
+                            change_time: None,
+                            sha256,
+                        };
+                        if let Some(cb) = ctx.on_before_publish {
+                            cb(&norm_rel, &rel_dir, "", &proof)?;
+                        }
+                        Some(proof)
+                    } else {
+                        None
+                    };
                     create_hardlink_relative(&primary_dst_file, parent_dir, leaf_name)
                         .map_err(|e| e.stage("transfer").at(&pf.dst_rel))?;
                     let link_verify = open_readonly_verify(parent_dir, leaf_name)
@@ -1072,9 +1163,10 @@ impl Engine {
                             .stage("transfer")
                             .at(&pf.dst_rel));
                     }
-                    if let Some(cb) = ctx.on_published {
-                        let norm_rel = pf.dst_segs.join("/");
-                        cb(&norm_rel, &link_id);
+                    if let (Some(cb), Some(proof)) = (ctx.on_published, hl_proof.as_mut()) {
+                        let post_basic = basic(&link_verify)?;
+                        proof.change_time = Some(post_basic.ChangeTime);
+                        cb(&norm_rel, proof)?;
                     }
                     actual.hardlinked += 1;
                 }

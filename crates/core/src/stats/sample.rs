@@ -4,10 +4,10 @@ use super::{
     DeepProbeOptions,
     collector::now_utc_ms,
     deep::probe_deep_clusters_multi,
-    event::{DeepSample, VolumeSample, current_build_identity},
-    store::{StatsConfig, StatsStore},
+    event::{DeepSample, PersistenceStatus, VolumeSample, current_build_identity},
+    store::{StatsConfig, StatsStore, record_diagnostic_for},
 };
-use crate::{Engine, Error, Result, storage::CancelToken, volume, workspace};
+use crate::{Engine, Result, storage::CancelToken, volume, workspace};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
@@ -40,6 +40,7 @@ impl Default for SampleOptions {
 pub struct SampleReport {
     pub sampled_at_utc_ms: u64,
     pub persisted: bool,
+    pub persistence_status: PersistenceStatus,
     pub volume_samples: Vec<VolumeSample>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deep_sample: Option<DeepSample>,
@@ -53,24 +54,28 @@ pub fn collect_and_record_sample(engine: &Engine, opts: &SampleOptions) -> Resul
     collect_and_record_sample_with_config(engine, opts, &cfg)
 }
 
-/// 使用指定配置执行显式采样（便于测试隔离）。
+/// 使用指定配置执行显式采样（便于测试隔离）；如实汇报 `persisted` / `partial` / `failed` / `disabled`。
 pub fn collect_and_record_sample_with_config(
     engine: &Engine,
     opts: &SampleOptions,
     cfg: &StatsConfig,
 ) -> Result<SampleReport> {
-    if !cfg.enabled {
-        return Err(Error::new(
-            "STATS_DISABLED",
-            "stats",
-            "统计已通过 YUGFS_STATS 禁用，无法执行持久化采样",
-        ));
-    }
     let sampled_at = now_utc_ms();
+    if !cfg.enabled {
+        return Ok(SampleReport {
+            sampled_at_utc_ms: sampled_at,
+            persisted: false,
+            persistence_status: PersistenceStatus::Disabled,
+            volume_samples: Vec::new(),
+            deep_sample: None,
+            warnings: vec!["本地统计已通过 YUGFS_STATS 禁用，未写入数据库".into()],
+        });
+    }
     let build = current_build_identity();
     let mut warnings: Vec<String> = Vec::new();
     let mut volume_samples: Vec<VolumeSample> = Vec::new();
     let mut seen_volumes: HashSet<String> = HashSet::new();
+    let mut collection_failures = 0usize;
 
     // 1. 采集当前目录所在卷容量
     match volume::check_volume_capacity(&opts.repo, 0) {
@@ -102,6 +107,7 @@ pub fn collect_and_record_sample_with_config(
             });
         }
         Err(e) => {
+            collection_failures += 1;
             warnings.push(format!("当前路径卷容量采样失败：{}", e.message));
         }
     }
@@ -137,10 +143,14 @@ pub fn collect_and_record_sample_with_config(
                     });
                 }
                 for err in inv.errors {
+                    collection_failures += 1;
                     warnings.push(format!("受管卷枚举异常：{}", err.message));
                 }
             }
-            Err(e) => warnings.push(format!("枚举受管卷失败：{}", e.message)),
+            Err(e) => {
+                collection_failures += 1;
+                warnings.push(format!("枚举受管卷失败：{}", e.message));
+            }
         }
     }
 
@@ -162,7 +172,7 @@ pub fn collect_and_record_sample_with_config(
                     warnings.push("当前范围内无活跃受管工作空间，跳过深度物理簇采样".into());
                 } else {
                     let refs: Vec<&Path> = active_paths.iter().map(PathBuf::as_path).collect();
-                    let deep = probe_deep_clusters_multi(
+                    match probe_deep_clusters_multi(
                         &refs,
                         &DeepProbeOptions {
                             measurement_scope: if opts.all {
@@ -172,51 +182,156 @@ pub fn collect_and_record_sample_with_config(
                             },
                             cloned_bytes_reported: None,
                             cancel: opts.cancel.clone(),
+                            ..Default::default()
                         },
-                    )?;
-                    deep_sample = Some(DeepSample {
-                        sample_id: crate::operation_id(),
-                        scope_kind: if opts.all {
-                            "all-workspaces".into()
-                        } else {
-                            "project-workspaces".into()
-                        },
-                        scope_id: None,
-                        scope_definition: format!(
-                            "{} active workspace(s); excludes source repo and global tool caches",
-                            active_paths.len()
-                        ),
-                        sampled_at_utc_ms: sampled_at,
-                        build_id: build.build_id.clone(),
-                        logical_bytes: deep.logical_bytes,
-                        deduped_physical_bytes: deep.deduped_total_physical_bytes,
-                        shared_physical_bytes: deep.shared_physical_cluster_bytes,
-                        unique_physical_bytes: deep.unique_physical_cluster_bytes,
-                        unallocated_bytes: deep.unallocated_or_delayed_bytes,
-                        file_count: deep.file_count,
-                        failed_count: deep.failed_count,
-                        skipped_links: deep.skipped_links,
-                        measurement_complete: deep.measurement_complete,
-                        probe_ms: u64::try_from(deep.probe_ms).unwrap_or(u64::MAX),
-                        caveats: deep.caveats,
-                    });
+                    ) {
+                        Ok(deep) => {
+                            let scoped_project_id = if opts.all {
+                                None
+                            } else {
+                                workspace::resolve_project_key(&opts.repo)
+                                    .ok()
+                                    .map(|k| super::event::project_identity_from_key(&k, true).0)
+                            };
+                            let scoped_volume_id = if opts.all {
+                                None
+                            } else {
+                                volume_samples
+                                    .first()
+                                    .map(|v| v.volume_id.clone())
+                                    .or_else(|| volume::resolve_canonical_volume_id(&opts.repo))
+                            };
+                            deep_sample = Some(DeepSample {
+                                sample_id: crate::operation_id(),
+                                scope_kind: if opts.all {
+                                    "all-workspaces".into()
+                                } else {
+                                    "project-workspaces".into()
+                                },
+                                scope_id: scoped_project_id.clone(),
+                                project_id: scoped_project_id,
+                                workspace_id: None,
+                                volume_id: scoped_volume_id,
+                                scope_definition: format!(
+                                    "{} active workspace(s); excludes source repo and global tool caches",
+                                    active_paths.len()
+                                ),
+                                sampled_at_utc_ms: sampled_at,
+                                build_id: build.build_id.clone(),
+                                logical_bytes: deep.logical_bytes,
+                                deduped_physical_bytes: deep.deduped_total_physical_bytes,
+                                shared_physical_bytes: deep.shared_physical_cluster_bytes,
+                                unique_physical_bytes: deep.unique_physical_cluster_bytes,
+                                unallocated_bytes: deep.unallocated_or_delayed_bytes,
+                                file_count: deep.file_count,
+                                failed_count: deep.failed_count,
+                                skipped_links: deep.skipped_links,
+                                measurement_complete: deep.measurement_complete,
+                                probe_ms: u64::try_from(deep.probe_ms).unwrap_or(u64::MAX),
+                                caveats: deep.caveats,
+                            });
+                        }
+                        Err(e) => {
+                            collection_failures += 1;
+                            warnings.push(format!("深度物理簇探测失败：{}", e.message));
+                        }
+                    }
                 }
             }
-            Err(e) => warnings.push(format!("列举工作空间以执行深度采样失败：{}", e.message)),
+            Err(e) => {
+                collection_failures += 1;
+                warnings.push(format!("列举工作空间以执行深度采样失败：{}", e.message));
+            }
         }
     }
 
-    let mut store = StatsStore::open_write(cfg)?;
+    if volume_samples.is_empty() && deep_sample.is_none() {
+        warnings.push("未采集到任何可持久化的容量或深度物理簇样本".into());
+        return Ok(SampleReport {
+            sampled_at_utc_ms: sampled_at,
+            persisted: false,
+            persistence_status: PersistenceStatus::Failed,
+            volume_samples,
+            deep_sample,
+            warnings,
+        });
+    }
+
+    let mut store = match StatsStore::open_write(cfg) {
+        Ok(s) => s,
+        Err(e) => {
+            let msg = format!("打开统计数据库保存采样失败：{}", e.message);
+            record_diagnostic_for(
+                Some(cfg),
+                None,
+                Some("stats.sample"),
+                "open_write",
+                e.code,
+                &msg,
+            );
+            warnings.push(msg);
+            return Ok(SampleReport {
+                sampled_at_utc_ms: sampled_at,
+                persisted: false,
+                persistence_status: PersistenceStatus::Failed,
+                volume_samples,
+                deep_sample,
+                warnings,
+            });
+        }
+    };
+
+    let mut writes_succeeded = 0usize;
+    let mut writes_failed = 0usize;
     for sample in &volume_samples {
-        store.record_volume_sample(&build, sample)?;
+        match store.record_volume_sample(&build, sample) {
+            Ok(()) => writes_succeeded += 1,
+            Err(e) => {
+                writes_failed += 1;
+                let msg = format!("持久化卷容量样本失败：{}", e.message);
+                record_diagnostic_for(
+                    Some(cfg),
+                    None,
+                    Some("stats.sample"),
+                    "record_volume_sample",
+                    e.code,
+                    &msg,
+                );
+                warnings.push(msg);
+            }
+        }
     }
     if let Some(ref ds) = deep_sample {
-        store.record_deep_sample(&build, ds)?;
+        match store.record_deep_sample(&build, ds) {
+            Ok(()) => writes_succeeded += 1,
+            Err(e) => {
+                writes_failed += 1;
+                let msg = format!("持久化深度物理簇样本失败：{}", e.message);
+                record_diagnostic_for(
+                    Some(cfg),
+                    None,
+                    Some("stats.sample"),
+                    "record_deep_sample",
+                    e.code,
+                    &msg,
+                );
+                warnings.push(msg);
+            }
+        }
     }
+
+    let persistence_status = if writes_succeeded == 0 {
+        PersistenceStatus::Failed
+    } else if writes_failed > 0 || collection_failures > 0 {
+        PersistenceStatus::Partial
+    } else {
+        PersistenceStatus::Persisted
+    };
 
     Ok(SampleReport {
         sampled_at_utc_ms: sampled_at,
-        persisted: true,
+        persisted: persistence_status == PersistenceStatus::Persisted,
+        persistence_status,
         volume_samples,
         deep_sample,
         warnings,

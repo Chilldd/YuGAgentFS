@@ -352,15 +352,21 @@ pub fn stats(engine: &Engine, args: &[String]) -> Result<Value> {
             let deep_stats = if deep && info.directory_exists && info.identity_matched {
                 let cancel = super::cancellation()?;
                 let cloned_reported = info.stats_summary.as_ref().map(|s| s.counts.cloned_bytes);
-                let (real_path, peers) = workspace::discover_same_volume_peer_worktrees(&info.path)
-                    .unwrap_or_else(|_| (info.path.clone(), vec![]));
-                let peer_refs: Vec<&std::path::Path> = peers.iter().map(PathBuf::as_path).collect();
+                let disc = workspace::discover_same_volume_peers_detailed(&info.path)
+                    .unwrap_or_else(|_| workspace::PeerDiscoveryReport {
+                        real_target: info.path.clone(),
+                        ..Default::default()
+                    });
+                let peer_refs: Vec<&std::path::Path> =
+                    disc.peers.iter().map(PathBuf::as_path).collect();
                 Some(stats::probe_deep_clusters_vs_peers(
-                    &real_path,
+                    &disc.real_target,
                     &peer_refs,
                     &DeepProbeOptions {
                         measurement_scope: format!("workspace:{}", info.workspace_id),
                         cloned_bytes_reported: cloned_reported,
+                        unreadable_peer_count: disc.unreadable_peer_count,
+                        excluded_peer_notes: disc.excluded_notes,
                         cancel,
                     },
                 )?)
@@ -732,9 +738,10 @@ fn fmt_human_bytes(b: u64) -> String {
 
 fn show_ws_settle(v: &Value) {
     println!(
-        "工作树收尾统计  {}  项目 {}  已持久化 {}\n路径  {}",
+        "工作树收尾统计  {}  项目 {}  持久化状态 {}（persisted={}）\n路径  {}",
         v["workspaceId"].as_str().unwrap_or(""),
         v["project"].as_str().unwrap_or(""),
+        v["persistenceStatus"].as_str().unwrap_or("unknown"),
         v["persisted"],
         v["worktree"].as_str().unwrap_or("")
     );
@@ -757,6 +764,13 @@ fn show_deep_block(d: &serde_json::Map<String, Value>) {
     let logical = d["logicalBytes"].as_u64().unwrap_or(0);
     let dedup = d["dedupedTotalPhysicalBytes"].as_u64().unwrap_or(0);
     let probe_ms = d["probeMs"].as_u64().unwrap_or(0);
+    let complete = d["measurementComplete"].as_bool().unwrap_or(false);
+    let failed = d["failedCount"].as_u64().unwrap_or(0);
+    let completeness_str = if complete {
+        "完整".to_owned()
+    } else {
+        format!("不完整（失败 {failed} 项）")
+    };
     if let (Some(excl), Some(shared_peers)) = (
         d.get("exclusivePhysicalClusterBytes")
             .and_then(Value::as_u64),
@@ -764,7 +778,7 @@ fn show_deep_block(d: &serde_json::Map<String, Value>) {
     ) {
         let peers = d.get("peerCount").and_then(Value::as_u64).unwrap_or(0);
         println!(
-            "物理簇占用（对比同卷 {peers} 个主仓/兄弟工作树，耗时 {probe_ms} ms）\n  逻辑大小 {}  ·  与主仓/兄弟共享 {}  ·  本工作树独占 {}  ·  自身去重物理 {}",
+            "物理簇占用（对比同卷 {peers} 个对照工作树，测量 {completeness_str}，耗时 {probe_ms} ms）\n  逻辑大小 {}  ·  与已测对照共享 {}  ·  范围内相对独占 {}  ·  自身去重物理 {}",
             fmt_human_bytes(logical),
             fmt_human_bytes(shared_peers),
             fmt_human_bytes(excl),
@@ -772,7 +786,7 @@ fn show_deep_block(d: &serde_json::Map<String, Value>) {
         );
     } else {
         println!(
-            "深度物理簇分析  逻辑 {}  分配 {}  独享簇 {}  共享簇 {}  去重总物理 {}  未落盘/空洞 {}  耗时 {} ms",
+            "深度物理簇分析（测量 {completeness_str}）  逻辑 {}  分配 {}  独享簇 {}  共享簇 {}  去重总物理 {}  未落盘/空洞 {}  耗时 {} ms",
             fmt_human_bytes(logical),
             fmt_human_bytes(d["allocatedBytes"].as_u64().unwrap_or(0)),
             fmt_human_bytes(d["uniquePhysicalClusterBytes"].as_u64().unwrap_or(0)),

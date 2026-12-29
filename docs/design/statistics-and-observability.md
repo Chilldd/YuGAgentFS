@@ -1,8 +1,7 @@
 # YuGFS 统计与可观测性设计
 
-> 状态：已定稿（实施中）  
+> 状态：已落地实现\
 > 更新日期：2026-12-25  
-> 设计基准：YuGAgentFS `21bbb3e0103297d4590b5be5f6870171680e4b11`  
 > 配套文档：[statistics-and-performance.md](statistics-and-performance.md)、[architecture.md](architecture.md)、[volume-manager.md](volume-manager.md)、[workspace-lifecycle.md](workspace-lifecycle.md)
 
 ## 1. 背景与目标
@@ -130,12 +129,13 @@ crates/core/src/stats/
 | 字段 | 来源与约束 |
 | --- | --- |
 | `version` | `CARGO_PKG_VERSION` |
-| `gitCommit` | 优先读取 CI 环境变量 `YUGFS_GIT_COMMIT`，其次在 `build.rs` 仅读取 `.git/HEAD` 及其指向 ref（不扫描工作树） |
-| `gitDirty` | 由 CI/Release 通过 `YUGFS_GIT_DIRTY` 注入（`true`/`false`）；本地日常开发构建默认 `null`，避免破坏 Cargo 增量编译缓存 |
+| `gitCommit` | 优先读取 CI 环境变量 `YUGFS_GIT_COMMIT`，其次在 `build.rs` 读取 `.git/HEAD` 及其指向 ref（含 worktree `commondir` 与 `packed-refs`） |
+| `gitDirty` | 优先读取 `YUGFS_GIT_DIRTY`（`true`/`false`），否则在 `build.rs` 中以 `GIT_OPTIONAL_LOCKS=0 git status --porcelain=v1` 自动检测工作树脏状态 |
+| `sourceFingerprint` | `build.rs` 对工作区 `Cargo.toml`、`Cargo.lock` 与 `crates/{core,cli}/src/**/*.rs` 计算确定性 SHA-256 源码指纹（16 位十六进制），通过 `cargo:rerun-if-changed` 仅在源码变更时重算 |
 | `buildProfile` | 编译期 `debug` / `release`（`PROFILE`） |
 | `targetTriple` | 编译期目标平台（`TARGET`） |
-| `buildId` | 优先读取 `YUGFS_BUILD_ID`，否则按 `(version, gitCommit, gitDirty, buildProfile, targetTriple)` 生成确定性短标识 |
-| `statsSchemaVersion` | 统计数据库 schema 版本（当前为 `1`） |
+| `buildId` | 优先读取 `YUGFS_BUILD_ID`，否则按 `(version, gitCommit, gitDirty, sourceFingerprint, buildProfile, targetTriple, features)` 生成确定性短标识，确保同一 Git Commit 下不同源码修改产物可唯一区分 |
+| `statsSchemaVersion` | 统计数据库 schema 版本（当前为 `3`） |
 
 CLI 提供 `yugfs --version` 与 `yugfs --version --json`（纳入 `yugfs-cli-v1.schema.json`）；查询子命令中的版本筛选统一使用 `--app-version` 避免参数冲突。
 
@@ -151,31 +151,37 @@ CLI 提供 `yugfs --version` 与 `yugfs --version --json`（纳入 `yugfs-cli-v1
   - 拒绝在 UNC 网络共享路径上初始化或启用 WAL。
   - 说明：由于 SQLite 通过路径打开文件而非 Win32 相对父句柄，防重解析点为打开前校验（存在极小 TOCTOU 窗口），且统计库本身不承载任何业务安全判定。
 
-### 6.2 数据库 Schema（`PRAGMA user_version = 1`）
+### 6.2 数据库 Schema（`PRAGMA user_version = 3`）
 
 | 表 | 关键字段 |
 | --- | --- |
-| `builds` | `build_id` PK, `version`, `git_commit`, `git_dirty`, `build_profile`, `target_triple`, `stats_schema_version`, `first_seen_utc_ms` |
+| `builds` | `build_id` PK, `version`, `git_commit`, `git_dirty`, `source_fingerprint`, `build_profile`, `target_triple`, `stats_schema_version`, `first_seen_utc_ms` |
 | `projects` | `project_id` PK, `display_name`（可空）, `first_seen_utc_ms`, `last_seen_utc_ms` |
-| `operation_events` | `operation_id` PK, `build_id`, `project_id`, `workspace_id`, `volume_id`, `kind`, `started_at_utc_ms`, `finished_at_utc_ms`, `status`, `duration_ms`, `requested_mode`, `actual_mode`, `clone_supported`, `clone_verified`, `scanned_files`, `logical_bytes`, `cloned_bytes`, `written_bytes`, `partial_bytes`, `recovered_items`, `counts_json`, `timings_json`, `error_code`, `error_stage`, `data_complete`, `event_schema_version` |
+| `operation_events` | `operation_id` PK, `build_id`, `project_id`, `workspace_id`, `volume_id`, `kind`, `started_at_utc_ms`, `finished_at_utc_ms`, `status`, `duration_ms`, `requested_mode`, `actual_mode`, `clone_supported`, `clone_verified`, `scanned_files`, `logical_bytes`, `cloned_bytes`, `written_bytes`, `partial_bytes`, `recovered_items`, `counts_json`, `timings_json`, `error_code`, `error_stage`, `runtime_env`, `data_complete`, `event_schema_version` |
 | `volume_samples` | `sample_id` PK, `volume_id`, `image_generation`, `build_id`, `operation_id`, `sampled_at_utc_ms`, `managed`, `is_physical_dev_drive`, `virtual_bytes`, `volume_used_bytes`, `volume_free_bytes`, `image_length`, `host_allocated_bytes`, `host_free_bytes`, `image_sparse`, `sample_status`, `trigger` |
-| `deep_samples` | `sample_id` PK, `scope_kind`, `scope_id`, `scope_definition`, `sampled_at_utc_ms`, `build_id`, `logical_bytes`, `deduped_physical_bytes`, `shared_physical_bytes`, `unique_physical_bytes`, `unallocated_bytes`, `file_count`, `failed_count`, `skipped_links`, `measurement_complete`, `probe_ms`, `caveats_json` |
+| `deep_samples` | `sample_id` PK, `scope_kind`, `scope_id`, `project_id`, `workspace_id`, `volume_id`, `scope_definition`, `sampled_at_utc_ms`, `build_id`, `logical_bytes`, `deduped_physical_bytes`, `shared_physical_bytes`, `unique_physical_bytes`, `unallocated_bytes`, `file_count`, `failed_count`, `skipped_links`, `measurement_complete`, `probe_ms`, `caveats_json` |
 
 补充约定：
 
-- `project_id` 对已知项目使用稳定标识（如 `sha256(project_key)[..16]` 或原键；`YUGFS_STATS_HIDE_PROJECT_NAME=1` 时不落库 `display_name`），默认不保存逐文件路径、完整命令行、环境变量、凭据或异常堆栈，不入库 `ReasonCount.sample_paths`。
+- `project_id` 对已知项目使用稳定标识（`proj-` + `sha256(project_key)[..16]`；`YUGFS_STATS_HIDE_PROJECT_NAME=1` 时不落库 `display_name`），默认不保存逐文件路径、完整命令行、环境变量、凭据或异常堆栈，不入库 `ReasonCount.sample_paths`。
 - 所有 `u64` 写 SQLite 前经受控转换（超 `i64::MAX` 记为 `NULL` 并标记 `data_complete = 0`），聚合时使用 `i128` 防止溢出。
-- `PRAGMA journal_mode = WAL`、`PRAGMA synchronous = NORMAL`、`PRAGMA busy_timeout = 50`（有限等待）；所有写入均在短事务内完成。
-- `PRAGMA user_version > 1` 时拒绝写入并在诊断状态标注“数据库版本高于当前二进制”，绝不降级覆盖；数据库文件损坏时不自动删除重建，保持核心业务正常执行。
+- **并发与初始化安全**：
+  - 首次建库、切换 `WAL` 与 Schema 迁移（`0 -> 3`、`1 -> 2 -> 3`）由跨进程文件锁 `<YUGFS_HOME>/stats/.stats-init.lock` 串行化，彻底消除多进程冷启动 WAL 锁升级竞态；常态（已处于 WAL 且为最新 Schema）走无锁快速路径，零额外文件锁开销。
+  - 写连接启用 `PRAGMA journal_mode = WAL`、`PRAGMA synchronous = NORMAL`、`PRAGMA busy_timeout = 3000`，并对瞬态 `SQLITE_BUSY` / `SQLITE_LOCKED` / `SQLITE_PROTOCOL` 执行有界抖动退避重试（总上限 5s）。
+- **持久化写入失败诊断**：所有统计写入失败除记录进程内计数外，同时追加写入独立于 SQLite 的 `<YUGFS_HOME>/stats/diagnostics.jsonl`（受体积上限与防符号链接校验约束），CLI 进程退出后仍可通过 `yugfs stats status` 追踪 `persistedWriteFailures` 与 `recentDiagnostics`。
+- **持久化状态诚实上报**：`workspace settle` 与 `stats sample` 统一返回 `persisted` 与四态 `persistenceStatus`（`persisted` / `partial` / `failed` / `disabled`），仅在全部目标记录实际提交成功后才返回 `persisted = true`。
+- **作用域隔离与共享卷不归属单项目**：`stats summary` 统一按时间范围、项目、工作空间与工作卷过滤操作、容量及深度采样；当多个项目共享同一工作卷时，项目视图下返回 `capacityScope: "shared-volume-unattributed"`，绝不将整卷容量及变化归属于单个项目。
+- **多维度版本对比可比性**：`stats compare` 综合样本量、文件数/逻辑字节数工作量漂移（`>= 2x` 判为 `incomparable`）、存储模式与块克隆能力（ReFS/NTFS）、构建 profile、目标架构、运行环境（`runtimeEnv`）、工作卷及 `gitDirty` 状态输出 `comparable` / `partial` / `incomparable` / `insufficient`。
+- `PRAGMA user_version > 3` 时拒绝写入并在诊断状态标注“数据库版本高于当前二进制”，绝不降级覆盖；旧版 v1/v2 库在纯只读查询下保持兼容、首次写入自动幂等升级；数据库文件损坏时不自动删除重建，保持核心业务正常执行。
 
 ## 7. 事件采集与生命周期
 
 ### 7.1 采集边界与嵌套抑制
 
 - 在 Core 根操作边界统一采集（覆盖 CLI 与 Rust Library 直接调用）：
-  - `workspace.create`、`workspace.derive`、`workspace.apply`、`workspace.remove`、`workspace.recover`
-  - `snapshot.create`、`snapshot.restore`、`snapshot.remove`、`snapshot.recover`
-  - `baseline.create`、`baseline.apply`、`baseline.remove`、`baseline.recover`
+  - `workspace.create`、`workspace.derive`、`workspace.apply`、`workspace.settle`、`workspace.remove`、`workspace.recover`
+  - `snapshot.create`、`snapshot.restore`、`snapshot.remove`、`snapshot.prune`、`snapshot.recover`
+  - `baseline.create`、`baseline.apply`、`baseline.remove`、`baseline.prune`、`baseline.recover`
   - `clone`（仅独立 `Request::run()`，排除 `plan()` 与内部嵌套调用）
   - `volume.create`、`volume.mount`、`volume.recover`
 - **嵌套抑制**：通过线程局部作用域深度（`StatsScope`）实现——外层业务操作进入时深度 `0 -> 1`，内部调用 `engine.clone_path(...).run()` 检测到深度 `> 0` 时自动跳过独立记账，仅由根操作汇总一次事件，无需改动任何公开 API 签名。
@@ -195,15 +201,16 @@ CLI 提供 `yugfs --version` 与 `yugfs --version --json`（纳入 `yugfs-cli-v1
 | 命令 | JSON `command` 值 | 用途 |
 | --- | --- | --- |
 | `yugfs --version [--json]` | `version` | 输出二进制 `BuildIdentity` |
-| `yugfs stats summary [--days N \| --today] [--from <ms/date>] [--to <ms/date>] [--repo <path>] [--group-by project\|version]` | `stats summary` | 历史总览（支持按项目或按版本分组聚合） |
-| `yugfs stats history [--limit N] [--offset N] [--operation <kind>] [--app-version <ver>] [--repo <path>] [--days N]` | `stats history` | 分页查询事件明细（默认 50，最大 1000） |
+| `yugfs stats summary [--days N \| --today] [--from <ms/date>] [--to <ms/date>] [--repo <path>] [--workspace <id>] [--volume <id>] [--app-version <ver>] [--operation <kind>] [--group-by project\|version]` | `stats summary` | 历史总览（统一项目/工作空间/工作卷/时间过滤，支持分组聚合） |
+| `yugfs stats history [--limit N] [--offset N] [--operation <kind>] [--app-version <ver>] [--repo <path>] [--workspace <id>] [--volume <id>] [--days N]` | `stats history` | 分页查询事件明细（默认 50，最大 1000） |
 | `yugfs stats versions [--days N]` | `stats versions` | 列出历史版本、commit、buildProfile 与样本量 |
-| `yugfs stats compare <before> <after> [--operation <kind>] [--repo <path>] [--from-commit <sha>] [--to-commit <sha>] [--days N]` | `stats compare` | 版本性能与可靠性对比及可比性说明 |
-| `yugfs stats capacity [--days N] [--volume <id>]` | `stats capacity` | 卷与 VHDX 宿主容量历史采样序列 |
-| `yugfs stats sample [--repo <path>] [--all] [--deep]` | `stats sample` | 显式采集并持久化容量或深度物理簇样本 |
+| `yugfs stats compare <before> <after> [--operation <kind>] [--repo <path>] [--mode <mode>] [--profile <profile>] [--from-commit <sha>] [--to-commit <sha>] [--days N]` | `stats compare` | 版本性能与可靠性对比及工作量/模式/环境多维可比性说明 |
+| `yugfs stats capacity [--days N] [--volume <id>]` | `stats capacity` | 卷与 VHDX 宿主容量历史采样序列（标注多项目共享卷） |
+| `yugfs stats sample [--repo <path>] [--all] [--deep]` | `stats sample` | 显式采集并持久化容量或深度物理簇样本（回报 `persistenceStatus`） |
 | `yugfs stats export [--days N] [--format jsonl\|json]` | 专用导出流（与 `--json` 互斥） | 流式导出本地统计历史 |
-| `yugfs stats status` | `stats status` | 查看统计库路径、schema 版本、记录数、起止时间及诊断状态 |
+| `yugfs stats status` | `stats status` | 查看统计库路径、schema 版本、记录数、持久化写入失败诊断及当前构建身份 |
 | `yugfs stats prune --before <date> (--dry-run \| --yes)` | `stats prune` | 预览或裁剪历史统计数据（不影响任何工作空间/卷/快照） |
+| `yugfs workspace settle [--worktree <path>] [--deep]` | `workspace settle` | 外部 Worktree 销毁/结算前采样与落盘（如实回报 `persisted` 与 `persistenceStatus`） |
 
 所有新查询命令（除专用流式 `stats export` 外）均遵守 `schemas/yugfs-cli-v1.schema.json` 统一 envelope 契约，并纳入 `crates/cli/tests/contract.rs` 校验。
 

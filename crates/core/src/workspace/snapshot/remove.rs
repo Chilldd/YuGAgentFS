@@ -154,6 +154,24 @@ pub(super) fn remove_snapshot_in_root(
 }
 
 pub fn prune_snapshots(opts: &SnapshotPruneOptions) -> Result<SnapshotPruneReport> {
+    if opts.dry_run {
+        return prune_snapshots_inner(opts);
+    }
+    let collector = crate::stats::OperationCollector::start("snapshot.prune");
+    let res = prune_snapshots_inner(opts);
+    collector.finish_result(&res, |c, rep| {
+        if let Some(proj) = &rep.project {
+            c.set_project_key(proj);
+        }
+        c.set_recovered_items(rep.removed as u64);
+        if rep.removed > 0 {
+            c.set_sample_volume_path(&opts.repo, true);
+        }
+    });
+    res
+}
+
+fn prune_snapshots_inner(opts: &SnapshotPruneOptions) -> Result<SnapshotPruneReport> {
     opts.cancel.check()?;
     let scope = resolve_scope(&opts.repo, opts.all)?;
     let Some(mgmt) = scope.management else {

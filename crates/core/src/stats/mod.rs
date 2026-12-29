@@ -16,18 +16,21 @@ use crate::storage::Counts;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-pub use collector::{CliOperationScope, OperationCollector, SuppressStatsGuard, now_utc_ms};
+pub use collector::{
+    CliOperationScope, FlushOutcome, OperationCollector, SuppressStatsGuard, now_utc_ms,
+};
 pub use compare::{
     CompareDelta, CompareFilter, CompareReport, LatencySummary, MIN_RECOMMENDED_SAMPLES,
-    VersionSliceMetrics, compare_versions, compute_latency_summary, nearest_rank,
+    VersionSliceMetrics, WorkloadSummary, compare_versions, compute_latency_summary, nearest_rank,
 };
 pub use deep::{
     DeepProbeOptions, FileExtentSummary, probe_deep_clusters, probe_deep_clusters_multi,
     probe_deep_clusters_vs_peers, query_file_extents,
 };
 pub use event::{
-    BuildIdentity, DeepSample, OperationEvent, OperationStatus, STATS_SCHEMA_VERSION, StatsStatus,
-    VolumeSample, current_build_identity, project_identity_from_key,
+    BuildIdentity, DeepSample, OperationEvent, OperationStatus, PersistenceStatus,
+    STATS_SCHEMA_VERSION, StatsDiagnosticEntry, StatsStatus, VolumeSample, compute_build_id,
+    current_build_identity, current_runtime_env, project_identity_from_key,
 };
 pub use query::{
     CapacityHistoryReport, CapacityPeriodSummary, CapacityQueryFilter, DEFAULT_HISTORY_LIMIT,
@@ -40,7 +43,9 @@ pub use query::{
 pub use sample::{
     SampleOptions, SampleReport, collect_and_record_sample, collect_and_record_sample_with_config,
 };
-pub use store::{StatsConfig, StatsStore, process_diagnostics, stats_status};
+pub use store::{
+    StatsConfig, StatsStore, process_diagnostics, read_persisted_diagnostics, stats_status,
+};
 
 /// 各阶段耗时统计（毫秒）。
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -132,11 +137,27 @@ pub struct DeepClusterStats {
     #[serde(default)]
     pub measurement_complete: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_failed_count: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_measurement_complete: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exclusive_physical_cluster_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared_with_peers_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer_count: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_file_count: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_failed_count: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_skipped_links: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_measurement_complete: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub excluded_peer_count: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded_items: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub caveats: Vec<String>,
 }

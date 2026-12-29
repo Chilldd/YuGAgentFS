@@ -718,6 +718,7 @@ fn global_stats(engine: &Engine, args: &[String]) -> Result<Value> {
                     measurement_scope: "global-workspaces".into(),
                     cloned_bytes_reported: Some(total_cloned),
                     cancel,
+                    ..Default::default()
                 },
             )?)
         } else {

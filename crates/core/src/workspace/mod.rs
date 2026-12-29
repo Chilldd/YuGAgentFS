@@ -25,8 +25,9 @@ pub use derive::{
 };
 pub use external::{
     ExternalWorktreeSettleOptions, ExternalWorktreeSettleReport, ExternalWorktreeStats,
-    discover_repo_same_volume_worktrees, discover_same_volume_peer_worktrees, external_worktree_id,
-    inspect_external_worktree_stats, settle_external_worktree,
+    PeerDiscoveryReport, discover_repo_same_volume_worktrees, discover_same_volume_peer_worktrees,
+    discover_same_volume_peers_detailed, external_worktree_id, inspect_external_worktree_stats,
+    settle_external_worktree,
 };
 use git::Repo;
 pub use git::git_version;
