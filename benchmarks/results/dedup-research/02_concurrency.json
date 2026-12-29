@@ -1,0 +1,62 @@
+{
+  "sandbox_dir": "D:\\YuG-Workspaces-Sparse\\yugfs.volume\\_dedup_exp_sandbox\\concurrency",
+  "cases": [
+    {
+      "name": "share_mode_read_only_eliminates_toctou",
+      "passed": true,
+      "summary": "持有 FILE_SHARE_READ 句柄期间：并发读=true, 并发写错误=Some(Some(32)), 并发删错误=Some(Some(32)), 并发改名错误=Some(Some(32)), 原子替换错误=Some(Some(32))",
+      "details": {
+        "external_atomic_replace_os_error": 32,
+        "external_delete_os_error": 32,
+        "external_read_ok": true,
+        "external_rename_os_error": 32,
+        "external_write_os_error": 32,
+        "verified_equal": true
+      }
+    },
+    {
+      "name": "unsafe_share_mode_silent_overwrite_reproduced",
+      "passed": true,
+      "summary": "反面实验复现成功=true：若使用 SHARE_WRITE 或校验后释放句柄，校验后/克隆前的写入会被静默覆盖回旧数据",
+      "details": {
+        "after_unsafe_clone_hash": "4e29ad18ab9f42d7c233500771a39d7c852b200baf328fd00fbbe3fecea1eb56",
+        "new_writer_hash": "03fb19ead9a8323654df9d9fd0e2866d1d962f0be09ec3e721aa8e0872de7b9e",
+        "old_hash": "4e29ad18ab9f42d7c233500771a39d7c852b200baf328fd00fbbe3fecea1eb56",
+        "silent_data_loss_reproduced": true
+      }
+    },
+    {
+      "name": "active_writer_interaction",
+      "passed": true,
+      "summary": "活写竞争实测：写者成功=232次、写者被去重器短锁拒写=95次；去重器遇忙跳过=8次、内容不一致跳过=57次、安全克隆=118次（证明：必须避开活跃构建期，不能在热构建时争抢句柄）",
+      "details": {
+        "dedup_skipped_busy": 8,
+        "dedup_skipped_mismatch": 57,
+        "dedup_succeeded": 118,
+        "writer_cycles": 232,
+        "writer_sharing_violations_caused_by_dedup": 95
+      }
+    },
+    {
+      "name": "concurrent_dedup_workers_8_threads",
+      "passed": true,
+      "summary": "8 并发去重线程争抢 20 文件：成功克隆=239，遇忙安全跳过=521，全部文件 SHA-256 完好=true",
+      "details": {
+        "all_hashes_intact": true,
+        "busy_skips": 521,
+        "ok_clones": 239
+      }
+    },
+    {
+      "name": "process_crash_mid_clone_integrity",
+      "passed": true,
+      "summary": "分段克隆中途强杀（完成 4/16 段，部分已共享=16777216 B）：重启后目标文件 SHA-256 100% 完好=true，无数据撕裂",
+      "details": {
+        "completed_chunks_before_kill": 4,
+        "file_size": 67108864,
+        "hash_intact_after_kill": true,
+        "shared_bytes_after_kill": 16777216
+      }
+    }
+  ]
+}

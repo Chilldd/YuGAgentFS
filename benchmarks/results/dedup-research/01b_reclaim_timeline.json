@@ -1,0 +1,48 @@
+{
+  "free_before_create": 140204478464,
+  "free_after_create": 139904552960,
+  "timeline_after_inplace_clone": [
+    {
+      "sec": 0.0,
+      "free": 139904552960,
+      "reclaimed_mib": 0.0
+    },
+    {
+      "sec": 0.5,
+      "free": 139903856640,
+      "reclaimed_mib": -0.66
+    },
+    {
+      "sec": 1.0,
+      "free": 139903856640,
+      "reclaimed_mib": -0.66
+    },
+    {
+      "sec": 2.0,
+      "free": 139903856640,
+      "reclaimed_mib": -0.66
+    },
+    {
+      "sec": 3.0,
+      "free": 139903856640,
+      "reclaimed_mib": -0.66
+    },
+    {
+      "sec": 5.0,
+      "free": 139903860736,
+      "reclaimed_mib": -0.66
+    },
+    {
+      "sec": 8.0,
+      "free": 139904520192,
+      "reclaimed_mib": -0.03
+    },
+    {
+      "sec": 12.0,
+      "free": 140070506496,
+      "reclaimed_mib": 158.27
+    }
+  ],
+  "free_after_delete_b": 140070576128,
+  "free_after_delete_a": 140070559744
+}

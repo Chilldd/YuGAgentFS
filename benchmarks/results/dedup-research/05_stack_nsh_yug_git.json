@@ -1,0 +1,437 @@
+{
+  "stack": "rust_nsh_yug_git",
+  "ext_native_timings_ms": {
+    "ws1_build": 56891.6,
+    "ws2_cow_clone": 470.4,
+    "ws1_inc_build": 1132.3,
+    "ws2_inc_build": 6951.0,
+    "ws2_recache_build": 137.2,
+    "ws3_full_build": 52369.5
+  },
+  "ext_native_3ws_analysis": {
+    "roots": [
+      "D:\\YuG-Workspaces-Sparse\\yugfs.volume\\_dedup_exp_sandbox\\exp_stack_nsh_yug_git\\ws1_base",
+      "D:\\YuG-Workspaces-Sparse\\yugfs.volume\\_dedup_exp_sandbox\\exp_stack_nsh_yug_git\\ws2_cow",
+      "D:\\YuG-Workspaces-Sparse\\yugfs.volume\\_dedup_exp_sandbox\\exp_stack_nsh_yug_git\\ws3_independent"
+    ],
+    "baseline_before": {
+      "cluster_bytes": 4096,
+      "scanned_files": 6180,
+      "hardlink_deduped_files": 585,
+      "skipped_reparse_or_unreadable": 0,
+      "total_logical_bytes": 4923337609,
+      "total_allocated_bytes": 4941082624,
+      "unique_physical_bytes": 2440192000,
+      "shared_physical_bytes": 1228414976,
+      "deduped_physical_bytes": 3668606976,
+      "unallocated_or_delayed_bytes": 44060672,
+      "volume_free_bytes": 136030908416,
+      "scan_ms": 191,
+      "extent_dist": {
+        "total_files": 6180,
+        "files_with_extents": 6078,
+        "total_extents": 10598,
+        "avg_extents_per_file": 1.7436656794998355,
+        "p50_extents": 1,
+        "p95_extents": 4,
+        "p99_extents": 10,
+        "max_extents": 114,
+        "multi_extent_files": 2027
+      }
+    },
+    "scheme_a": {
+      "candidate_size_groups": 961,
+      "candidate_files": 4974,
+      "skipped_already_shared_files": 42,
+      "fast_fp_read_bytes": 13921599,
+      "full_hash_files": 4729,
+      "full_hash_read_bytes": 2882978732,
+      "duplicate_groups": 1298,
+      "duplicate_files_excess": 3424,
+      "logical_duplicate_bytes": 1465131661,
+      "already_physically_shared_bytes": 1228414976,
+      "reclaimable_physical_aligned_bytes": 234229760,
+      "reclaimable_physical_with_tail_cluster_bytes": 245841920,
+      "unaligned_tail_loss_bytes": 1245184,
+      "small_files_under_cluster_dup_bytes": 761331,
+      "prefilter_ms": 0,
+      "hash_ms": 3819,
+      "clone_ms": 143,
+      "total_ms": 3963,
+      "executed": true,
+      "cloned_files": 304,
+      "cloned_bytes": 234229760,
+      "clone_skipped_busy_or_err": 0,
+      "user_cpu_ms": 312.5,
+      "kernel_cpu_ms": 296.875,
+      "peak_working_set_bytes": 8953856,
+      "top_dup_extensions": [
+        [
+          ".rmeta",
+          142,
+          135032832
+        ],
+        [
+          ".rlib",
+          47,
+          97644544
+        ],
+        [
+          ".rs",
+          193,
+          1388544
+        ],
+        [
+          ".d",
+          128,
+          45056
+        ],
+        [
+          ".lock",
+          2,
+          45056
+        ],
+        [
+          ".md",
+          1,
+          36864
+        ],
+        [
+          ".json",
+          454,
+          24576
+        ],
+        [
+          ".bin",
+          1,
+          12288
+        ],
+        [
+          ".lib",
+          22,
+          0
+        ],
+        [
+          ".tag",
+          2,
+          0
+        ],
+        [
+          ".expr",
+          2,
+          0
+        ],
+        [
+          ".timestamp",
+          688,
+          0
+        ],
+        [
+          ".toml",
+          4,
+          0
+        ],
+        [
+          ".exp",
+          11,
+          0
+        ],
+        [
+          "<no-ext>",
+          1138,
+          0
+        ]
+      ]
+    },
+    "scheme_b_list": [
+      {
+        "block_size": 4096,
+        "eligible_files": 2634,
+        "total_blocks_hashed": 1200361,
+        "unique_block_hashes": 718224,
+        "estimated_index_bytes": 45966336,
+        "read_bytes": 4916678656,
+        "logical_duplicate_bytes": 1974833152,
+        "already_physically_shared_bytes": 1179168768,
+        "reclaimable_physical_bytes": 746418176,
+        "extra_over_scheme_a_reclaimable_bytes": 512188416,
+        "hash_ms": 12849,
+        "clone_ms": 0,
+        "total_ms": 12849,
+        "executed": false,
+        "clone_ioctls": 0,
+        "cloned_bytes": 0,
+        "clone_errors": 0,
+        "user_cpu_ms": 1468.75,
+        "kernel_cpu_ms": 703.125,
+        "peak_working_set_bytes": 85639168
+      },
+      {
+        "block_size": 16384,
+        "eligible_files": 2117,
+        "total_blocks_hashed": 299092,
+        "unique_block_hashes": 181607,
+        "estimated_index_bytes": 11622848,
+        "read_bytes": 4900323328,
+        "logical_duplicate_bytes": 1924874240,
+        "already_physically_shared_bytes": 1195098112,
+        "reclaimable_physical_bytes": 700071936,
+        "extra_over_scheme_a_reclaimable_bytes": 465842176,
+        "hash_ms": 5883,
+        "clone_ms": 0,
+        "total_ms": 5883,
+        "executed": false,
+        "clone_ioctls": 0,
+        "cloned_bytes": 0,
+        "clone_errors": 0,
+        "user_cpu_ms": 1343.75,
+        "kernel_cpu_ms": 265.625,
+        "peak_working_set_bytes": 85639168
+      },
+      {
+        "block_size": 65536,
+        "eligible_files": 1655,
+        "total_blocks_hashed": 73972,
+        "unique_block_hashes": 45432,
+        "estimated_index_bytes": 2907648,
+        "read_bytes": 4847828992,
+        "logical_duplicate_bytes": 1870397440,
+        "already_physically_shared_bytes": 1198587904,
+        "reclaimable_physical_bytes": 656605184,
+        "extra_over_scheme_a_reclaimable_bytes": 422375424,
+        "hash_ms": 2869,
+        "clone_ms": 0,
+        "total_ms": 2869,
+        "executed": false,
+        "clone_ioctls": 0,
+        "cloned_bytes": 0,
+        "clone_errors": 0,
+        "user_cpu_ms": 1250.0,
+        "kernel_cpu_ms": 515.625,
+        "peak_working_set_bytes": 85639168
+      }
+    ],
+    "scheme_c": {
+      "min_chunk": 8192,
+      "target_chunk": 16384,
+      "max_chunk": 32768,
+      "min_file_cutoff": 8192,
+      "eligible_files": 2362,
+      "read_bytes": 4920138107,
+      "total_chunks": 230577,
+      "unique_chunks": 86496,
+      "estimated_index_bytes": 6227712,
+      "theoretical_dup_bytes_ignoring_alignment": 3091744956,
+      "theoretical_new_reclaimable_ignoring_alignment": 2089876738,
+      "phase_matched_hits": 69874,
+      "phase_mismatched_hits": 74207,
+      "refs_aligned_actually_reclaimable_bytes": 380436480,
+      "aligned4k_cdc_total_chunks": 151121,
+      "aligned4k_cdc_reclaimable_bytes": 680824832,
+      "aligned4k_cdc_ms": 3330,
+      "standard_cdc_ms": 5680,
+      "user_cpu_ms": 3343.75,
+      "kernel_cpu_ms": 312.5,
+      "peak_working_set_bytes": 85639168
+    },
+    "baseline_after": {
+      "cluster_bytes": 4096,
+      "scanned_files": 6180,
+      "hardlink_deduped_files": 585,
+      "skipped_reparse_or_unreadable": 0,
+      "total_logical_bytes": 4923337609,
+      "total_allocated_bytes": 4941082624,
+      "unique_physical_bytes": 2249965568,
+      "shared_physical_bytes": 1228472320,
+      "deduped_physical_bytes": 3478437888,
+      "unallocated_or_delayed_bytes": 0,
+      "volume_free_bytes": 136631275520,
+      "scan_ms": 179,
+      "extent_dist": {
+        "total_files": 6180,
+        "files_with_extents": 6084,
+        "total_extents": 10879,
+        "avg_extents_per_file": 1.7881328073635765,
+        "p50_extents": 1,
+        "p95_extents": 4,
+        "p99_extents": 10,
+        "max_extents": 114,
+        "multi_extent_files": 2178
+      }
+    },
+    "post_dedup_volume_reclaimed_bytes": 600367104,
+    "wall_ms": 35264.2
+  },
+  "full_18gb_nsh_target_3ws_scheme_a": {
+    "clone_big_a_ms": 6473.5,
+    "clone_big_b_ms": 1630.8,
+    "clone_big_c_ms": 1816.3,
+    "simulated_rebuilt_rlib_count": 15,
+    "simulated_rebuilt_rlib_bytes_per_ws": 4310729718,
+    "analysis": {
+      "roots": [
+        "D:\\YuG-Workspaces-Sparse\\yugfs.volume\\_dedup_exp_sandbox\\exp_stack_nsh_yug_git\\big_nsh_target\\ws_a",
+        "D:\\YuG-Workspaces-Sparse\\yugfs.volume\\_dedup_exp_sandbox\\exp_stack_nsh_yug_git\\big_nsh_target\\ws_b",
+        "D:\\YuG-Workspaces-Sparse\\yugfs.volume\\_dedup_exp_sandbox\\exp_stack_nsh_yug_git\\big_nsh_target\\ws_c"
+      ],
+      "baseline_before": {
+        "cluster_bytes": 4096,
+        "scanned_files": 38865,
+        "hardlink_deduped_files": 0,
+        "skipped_reparse_or_unreadable": 0,
+        "total_logical_bytes": 57328166976,
+        "total_allocated_bytes": 57436876800,
+        "unique_physical_bytes": 13902143488,
+        "shared_physical_bytes": 12549586944,
+        "deduped_physical_bytes": 26451730432,
+        "unallocated_or_delayed_bytes": 41037824,
+        "volume_free_bytes": 127287390208,
+        "scan_ms": 829,
+        "extent_dist": {
+          "total_files": 38865,
+          "files_with_extents": 38428,
+          "total_extents": 87477,
+          "avg_extents_per_file": 2.27638700947226,
+          "p50_extents": 1,
+          "p95_extents": 5,
+          "p99_extents": 12,
+          "max_extents": 154,
+          "multi_extent_files": 18889
+        }
+      },
+      "scheme_a": {
+        "candidate_size_groups": 4779,
+        "candidate_files": 38428,
+        "skipped_already_shared_files": 760,
+        "fast_fp_read_bytes": 155454657,
+        "full_hash_files": 37668,
+        "full_hash_read_bytes": 48626186304,
+        "duplicate_groups": 9645,
+        "duplicate_files_excess": 28783,
+        "logical_duplicate_bytes": 40065309794,
+        "already_physically_shared_bytes": 30870863872,
+        "reclaimable_physical_aligned_bytes": 9163476992,
+        "reclaimable_physical_with_tail_cluster_bytes": 9227968512,
+        "unaligned_tail_loss_bytes": 917504,
+        "small_files_under_cluster_dup_bytes": 6255705,
+        "prefilter_ms": 1,
+        "hash_ms": 84477,
+        "clone_ms": 19161,
+        "total_ms": 103640,
+        "executed": true,
+        "cloned_files": 224,
+        "cloned_bytes": 9163476992,
+        "clone_skipped_busy_or_err": 0,
+        "user_cpu_ms": 6406.25,
+        "kernel_cpu_ms": 3781.25,
+        "peak_working_set_bytes": 33996800,
+        "top_dup_extensions": [
+          [
+            ".rlib",
+            34,
+            8621391872
+          ],
+          [
+            ".exe",
+            3,
+            258543616
+          ],
+          [
+            ".o",
+            253,
+            118104064
+          ],
+          [
+            ".lib",
+            166,
+            94384128
+          ],
+          [
+            ".a",
+            54,
+            31600640
+          ],
+          [
+            ".dll",
+            10,
+            23724032
+          ],
+          [
+            ".c",
+            38,
+            8908800
+          ],
+          [
+            ".h",
+            116,
+            2777088
+          ],
+          [
+            ".rs",
+            67,
+            2531328
+          ],
+          [
+            ".ts",
+            24,
+            1204224
+          ],
+          [
+            ".lock",
+            1,
+            159744
+          ],
+          [
+            ".ico",
+            1,
+            69632
+          ],
+          [
+            ".json",
+            2621,
+            24576
+          ],
+          [
+            ".tsbuildinfo",
+            1,
+            20480
+          ],
+          [
+            ".txt",
+            5,
+            12288
+          ]
+        ]
+      },
+      "scheme_b_list": [],
+      "scheme_c": null,
+      "baseline_after": {
+        "cluster_bytes": 4096,
+        "scanned_files": 38865,
+        "hardlink_deduped_files": 0,
+        "skipped_reparse_or_unreadable": 0,
+        "total_logical_bytes": 57328166976,
+        "total_allocated_bytes": 57436876800,
+        "unique_physical_bytes": 153481216,
+        "shared_physical_bytes": 17249054720,
+        "deduped_physical_bytes": 17402535936,
+        "unallocated_or_delayed_bytes": 0,
+        "volume_free_bytes": 130496217088,
+        "scan_ms": 1137,
+        "extent_dist": {
+          "total_files": 38865,
+          "files_with_extents": 38428,
+          "total_extents": 88129,
+          "avg_extents_per_file": 2.2933538045175395,
+          "p50_extents": 1,
+          "p95_extents": 5,
+          "p99_extents": 13,
+          "max_extents": 154,
+          "multi_extent_files": 18945
+        }
+      },
+      "post_dedup_volume_reclaimed_bytes": 3208826880,
+      "wall_ms": 105923.1
+    }
+  }
+}

@@ -1,0 +1,382 @@
+{
+  "64k": {
+    "block_size": 65536,
+    "noop_before_ms": 86.7,
+    "noop_after_ms": 59.8,
+    "inc_after_ms": 3185.4,
+    "post_dedup_exe_version": "yugfs 0.1.0 (build 0.1.0-c209ec66e778, commit unknown, profile debug, target x86_64-pc-windows-msvc)",
+    "analysis": {
+      "roots": [
+        "D:\\YuG-Workspaces-Sparse\\yugfs.volume\\_dedup_exp_sandbox\\exp_scheme_b_real_exec\\run_64k\\ws1",
+        "D:\\YuG-Workspaces-Sparse\\yugfs.volume\\_dedup_exp_sandbox\\exp_scheme_b_real_exec\\run_64k\\ws2",
+        "D:\\YuG-Workspaces-Sparse\\yugfs.volume\\_dedup_exp_sandbox\\exp_scheme_b_real_exec\\run_64k\\ws3"
+      ],
+      "baseline_before": {
+        "cluster_bytes": 4096,
+        "scanned_files": 3744,
+        "hardlink_deduped_files": 449,
+        "skipped_reparse_or_unreadable": 0,
+        "total_logical_bytes": 2722652484,
+        "total_allocated_bytes": 2731786240,
+        "unique_physical_bytes": 1279291392,
+        "shared_physical_bytes": 567721984,
+        "deduped_physical_bytes": 1847013376,
+        "unallocated_or_delayed_bytes": 312127488,
+        "volume_free_bytes": 137319989248,
+        "scan_ms": 100,
+        "extent_dist": {
+          "total_files": 3744,
+          "files_with_extents": 3240,
+          "total_extents": 5784,
+          "avg_extents_per_file": 1.7851851851851852,
+          "p50_extents": 1,
+          "p95_extents": 3,
+          "p99_extents": 9,
+          "max_extents": 66,
+          "multi_extent_files": 1493
+        }
+      },
+      "scheme_a": {
+        "candidate_size_groups": 869,
+        "candidate_files": 3677,
+        "skipped_already_shared_files": 14,
+        "fast_fp_read_bytes": 19530204,
+        "full_hash_files": 3307,
+        "full_hash_read_bytes": 2032208401,
+        "duplicate_groups": 950,
+        "duplicate_files_excess": 1757,
+        "logical_duplicate_bytes": 676752302,
+        "already_physically_shared_bytes": 572645376,
+        "reclaimable_physical_aligned_bytes": 101941248,
+        "reclaimable_physical_with_tail_cluster_bytes": 106479616,
+        "unaligned_tail_loss_bytes": 749568,
+        "small_files_under_cluster_dup_bytes": 469608,
+        "prefilter_ms": 0,
+        "hash_ms": 2075,
+        "clone_ms": 0,
+        "total_ms": 2075,
+        "executed": false,
+        "cloned_files": 0,
+        "cloned_bytes": 0,
+        "clone_skipped_busy_or_err": 0,
+        "user_cpu_ms": 625.0,
+        "kernel_cpu_ms": 234.375,
+        "peak_working_set_bytes": 7229440,
+        "top_dup_extensions": [
+          [
+            ".rmeta",
+            43,
+            68194304
+          ],
+          [
+            ".rlib",
+            11,
+            30859264
+          ],
+          [
+            ".rs",
+            99,
+            2252800
+          ],
+          [
+            ".o",
+            167,
+            524288
+          ],
+          [
+            ".bin",
+            7,
+            77824
+          ],
+          [
+            ".json",
+            145,
+            20480
+          ],
+          [
+            ".lock",
+            1,
+            12288
+          ],
+          [
+            ".d",
+            42,
+            0
+          ],
+          [
+            ".toml",
+            6,
+            0
+          ],
+          [
+            ".exp",
+            3,
+            0
+          ],
+          [
+            ".tag",
+            2,
+            0
+          ],
+          [
+            ".lib",
+            6,
+            0
+          ],
+          [
+            ".timestamp",
+            224,
+            0
+          ],
+          [
+            "<no-ext>",
+            352,
+            0
+          ]
+        ]
+      },
+      "scheme_b_list": [
+        {
+          "block_size": 65536,
+          "eligible_files": 1557,
+          "total_blocks_hashed": 40563,
+          "unique_block_hashes": 20048,
+          "estimated_index_bytes": 1283072,
+          "read_bytes": 2658336768,
+          "logical_duplicate_bytes": 1344471040,
+          "already_physically_shared_bytes": 546308096,
+          "reclaimable_physical_bytes": 787808256,
+          "extra_over_scheme_a_reclaimable_bytes": 685867008,
+          "hash_ms": 1638,
+          "clone_ms": 575,
+          "total_ms": 2213,
+          "executed": true,
+          "clone_ioctls": 1651,
+          "cloned_bytes": 798031872,
+          "clone_errors": 0,
+          "user_cpu_ms": 1078.125,
+          "kernel_cpu_ms": 390.625,
+          "peak_working_set_bytes": 12226560
+        }
+      ],
+      "scheme_c": null,
+      "baseline_after": {
+        "cluster_bytes": 4096,
+        "scanned_files": 3744,
+        "hardlink_deduped_files": 449,
+        "skipped_reparse_or_unreadable": 0,
+        "total_logical_bytes": 2722652484,
+        "total_allocated_bytes": 2731786240,
+        "unique_physical_bytes": 677560320,
+        "shared_physical_bytes": 682213376,
+        "deduped_physical_bytes": 1359773696,
+        "unallocated_or_delayed_bytes": 11689984,
+        "volume_free_bytes": 137383727104,
+        "scan_ms": 77,
+        "extent_dist": {
+          "total_files": 3744,
+          "files_with_extents": 3554,
+          "total_extents": 9492,
+          "avg_extents_per_file": 2.670793472144063,
+          "p50_extents": 2,
+          "p95_extents": 5,
+          "p99_extents": 12,
+          "max_extents": 589,
+          "multi_extent_files": 1814
+        }
+      },
+      "post_dedup_volume_reclaimed_bytes": 63737856,
+      "wall_ms": 4772.8
+    }
+  },
+  "16k": {
+    "block_size": 16384,
+    "noop_before_ms": 73.4,
+    "noop_after_ms": 61.7,
+    "inc_after_ms": 3088.4,
+    "post_dedup_exe_version": "yugfs 0.1.0 (build 0.1.0-c209ec66e778, commit unknown, profile debug, target x86_64-pc-windows-msvc)",
+    "analysis": {
+      "roots": [
+        "D:\\YuG-Workspaces-Sparse\\yugfs.volume\\_dedup_exp_sandbox\\exp_scheme_b_real_exec\\run_16k\\ws1",
+        "D:\\YuG-Workspaces-Sparse\\yugfs.volume\\_dedup_exp_sandbox\\exp_scheme_b_real_exec\\run_16k\\ws2",
+        "D:\\YuG-Workspaces-Sparse\\yugfs.volume\\_dedup_exp_sandbox\\exp_scheme_b_real_exec\\run_16k\\ws3"
+      ],
+      "baseline_before": {
+        "cluster_bytes": 4096,
+        "scanned_files": 3744,
+        "hardlink_deduped_files": 449,
+        "skipped_reparse_or_unreadable": 0,
+        "total_logical_bytes": 2722660682,
+        "total_allocated_bytes": 2731794432,
+        "unique_physical_bytes": 1279361024,
+        "shared_physical_bytes": 567721984,
+        "deduped_physical_bytes": 1847083008,
+        "unallocated_or_delayed_bytes": 312066048,
+        "volume_free_bytes": 137369452544,
+        "scan_ms": 100,
+        "extent_dist": {
+          "total_files": 3744,
+          "files_with_extents": 3240,
+          "total_extents": 5702,
+          "avg_extents_per_file": 1.7598765432098766,
+          "p50_extents": 1,
+          "p95_extents": 3,
+          "p99_extents": 9,
+          "max_extents": 19,
+          "multi_extent_files": 1487
+        }
+      },
+      "scheme_a": {
+        "candidate_size_groups": 871,
+        "candidate_files": 3681,
+        "skipped_already_shared_files": 14,
+        "fast_fp_read_bytes": 19562711,
+        "full_hash_files": 3309,
+        "full_hash_read_bytes": 2163927561,
+        "duplicate_groups": 950,
+        "duplicate_files_excess": 1757,
+        "logical_duplicate_bytes": 676752298,
+        "already_physically_shared_bytes": 572645376,
+        "reclaimable_physical_aligned_bytes": 101941248,
+        "reclaimable_physical_with_tail_cluster_bytes": 106479616,
+        "unaligned_tail_loss_bytes": 749568,
+        "small_files_under_cluster_dup_bytes": 469608,
+        "prefilter_ms": 0,
+        "hash_ms": 1845,
+        "clone_ms": 0,
+        "total_ms": 1845,
+        "executed": false,
+        "cloned_files": 0,
+        "cloned_bytes": 0,
+        "clone_skipped_busy_or_err": 0,
+        "user_cpu_ms": 593.75,
+        "kernel_cpu_ms": 234.375,
+        "peak_working_set_bytes": 7135232,
+        "top_dup_extensions": [
+          [
+            ".rmeta",
+            43,
+            68194304
+          ],
+          [
+            ".rlib",
+            11,
+            30859264
+          ],
+          [
+            ".rs",
+            99,
+            2252800
+          ],
+          [
+            ".o",
+            167,
+            524288
+          ],
+          [
+            ".bin",
+            7,
+            77824
+          ],
+          [
+            ".json",
+            145,
+            20480
+          ],
+          [
+            ".lock",
+            1,
+            12288
+          ],
+          [
+            "<no-ext>",
+            352,
+            0
+          ],
+          [
+            ".toml",
+            6,
+            0
+          ],
+          [
+            ".tag",
+            2,
+            0
+          ],
+          [
+            ".d",
+            42,
+            0
+          ],
+          [
+            ".lib",
+            6,
+            0
+          ],
+          [
+            ".timestamp",
+            224,
+            0
+          ],
+          [
+            ".exp",
+            3,
+            0
+          ]
+        ]
+      },
+      "scheme_b_list": [
+        {
+          "block_size": 16384,
+          "eligible_files": 1937,
+          "total_blocks_hashed": 164955,
+          "unique_block_hashes": 72744,
+          "estimated_index_bytes": 4655616,
+          "read_bytes": 2702622720,
+          "logical_duplicate_bytes": 1510785024,
+          "already_physically_shared_bytes": 555810816,
+          "reclaimable_physical_bytes": 942047232,
+          "extra_over_scheme_a_reclaimable_bytes": 840105984,
+          "hash_ms": 1783,
+          "clone_ms": 813,
+          "total_ms": 2596,
+          "executed": true,
+          "clone_ioctls": 4542,
+          "cloned_bytes": 954925056,
+          "clone_errors": 0,
+          "user_cpu_ms": 1031.25,
+          "kernel_cpu_ms": 625.0,
+          "peak_working_set_bytes": 20738048
+        }
+      ],
+      "scheme_c": null,
+      "baseline_after": {
+        "cluster_bytes": 4096,
+        "scanned_files": 3744,
+        "hardlink_deduped_files": 449,
+        "skipped_reparse_or_unreadable": 0,
+        "total_logical_bytes": 2722660682,
+        "total_allocated_bytes": 2731794432,
+        "unique_physical_bytes": 507998208,
+        "shared_physical_bytes": 706969600,
+        "deduped_physical_bytes": 1214967808,
+        "unallocated_or_delayed_bytes": 2183168,
+        "volume_free_bytes": 137362370560,
+        "scan_ms": 81,
+        "extent_dist": {
+          "total_files": 3744,
+          "files_with_extents": 3692,
+          "total_extents": 14489,
+          "avg_extents_per_file": 3.924431202600217,
+          "p50_extents": 2,
+          "p95_extents": 8,
+          "p99_extents": 16,
+          "max_extents": 1274,
+          "multi_extent_files": 1968
+        }
+      },
+      "post_dedup_volume_reclaimed_bytes": -7081984,
+      "wall_ms": 4931.4
+    }
+  }
+}

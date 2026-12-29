@@ -1,0 +1,202 @@
+{
+  "sandbox_dir": "D:\\YuG-Workspaces-Sparse\\yugfs.volume\\_dedup_exp_sandbox\\probe",
+  "cluster_bytes": 4096,
+  "cases": [
+    {
+      "name": "inplace_dedup_and_reclaim_64mb",
+      "passed": false,
+      "summary": "原地块克隆 64 MiB：去重前共享 0 B -> 去重后共享 67108864 B，卷可用空间净增 163840 B，FileId 不变=true",
+      "details": {
+        "attrs_after": 32,
+        "attrs_before": 32,
+        "change_time_changed_without_freeze": false,
+        "creation_time_changed_without_freeze": false,
+        "dacl_unchanged": true,
+        "file_id_unchanged": true,
+        "file_size": 67108864,
+        "free_after_create": 140056702976,
+        "free_after_dedup": 140056866816,
+        "free_before_create": 140199112704,
+        "last_access_time_changed_without_freeze": false,
+        "last_write_time_changed_without_freeze": false,
+        "reclaimed_volume_bytes": 163840,
+        "shared_after_bytes": 67108864,
+        "shared_before_bytes": 0
+      }
+    },
+    {
+      "name": "metadata_timestamps_and_ex_api",
+      "passed": true,
+      "summary": "freeze(-1)保LastWriteTime=true 保ChangeTime=true; 显式恢复保LastWriteTime=true 保ChangeTime=true; EX(flags=0)=Ok(\"OK\"); EX(SOURCE_ATOMIC)=Ok(\"OK\")",
+      "details": {
+        "dacl_unchanged": true,
+        "ex_flags_0": null,
+        "ex_source_atomic": null,
+        "freeze_change_time_unchanged": true,
+        "freeze_err": null,
+        "freeze_last_access_unchanged": true,
+        "freeze_last_write_unchanged": true,
+        "restore_change_time_unchanged": true,
+        "restore_last_write_unchanged": true
+      }
+    },
+    {
+      "name": "alignment_tail_and_small_files",
+      "passed": true,
+      "summary": "已实测精确长度、向上取整簇长度、向下取整簇长度在 1B ~ 1MiB+123B 上的实际行为与错误码",
+      "details": {
+        "records": [
+          {
+            "exact_len_call": "ERR(Some(50))",
+            "floor_call": null,
+            "floor_hash_ok": true,
+            "floor_shared_bytes": 0,
+            "floored": 0,
+            "label": "tiny_1b",
+            "rounded_up": 4096,
+            "roundup_call": "OK",
+            "roundup_hash_ok": true,
+            "roundup_len_after": 1,
+            "roundup_shared_bytes": 0,
+            "size": 1
+          },
+          {
+            "exact_len_call": "ERR(Some(50))",
+            "floor_call": null,
+            "floor_hash_ok": true,
+            "floor_shared_bytes": 0,
+            "floored": 0,
+            "label": "small_512b",
+            "rounded_up": 4096,
+            "roundup_call": "OK",
+            "roundup_hash_ok": true,
+            "roundup_len_after": 512,
+            "roundup_shared_bytes": 0,
+            "size": 512
+          },
+          {
+            "exact_len_call": "ERR(Some(50))",
+            "floor_call": null,
+            "floor_hash_ok": true,
+            "floor_shared_bytes": 0,
+            "floored": 0,
+            "label": "small_4095b",
+            "rounded_up": 4096,
+            "roundup_call": "OK",
+            "roundup_hash_ok": true,
+            "roundup_len_after": 4095,
+            "roundup_shared_bytes": 0,
+            "size": 4095
+          },
+          {
+            "exact_len_call": "OK",
+            "floor_call": "OK",
+            "floor_hash_ok": true,
+            "floor_shared_bytes": 4096,
+            "floored": 4096,
+            "label": "exact_4096b",
+            "rounded_up": 4096,
+            "roundup_call": "OK",
+            "roundup_hash_ok": true,
+            "roundup_len_after": 4096,
+            "roundup_shared_bytes": 4096,
+            "size": 4096
+          },
+          {
+            "exact_len_call": "ERR(Some(50))",
+            "floor_call": "OK",
+            "floor_hash_ok": true,
+            "floor_shared_bytes": 4096,
+            "floored": 4096,
+            "label": "unaligned_4097b",
+            "rounded_up": 8192,
+            "roundup_call": "OK",
+            "roundup_hash_ok": true,
+            "roundup_len_after": 4097,
+            "roundup_shared_bytes": 4096,
+            "size": 4097
+          },
+          {
+            "exact_len_call": "ERR(Some(50))",
+            "floor_call": "OK",
+            "floor_hash_ok": true,
+            "floor_shared_bytes": 8192,
+            "floored": 8192,
+            "label": "unaligned_10000b",
+            "rounded_up": 12288,
+            "roundup_call": "OK",
+            "roundup_hash_ok": true,
+            "roundup_len_after": 10000,
+            "roundup_shared_bytes": 8192,
+            "size": 10000
+          },
+          {
+            "exact_len_call": "ERR(Some(50))",
+            "floor_call": "OK",
+            "floor_hash_ok": true,
+            "floor_shared_bytes": 1048576,
+            "floored": 1048576,
+            "label": "unaligned_1mb_plus_123b",
+            "rounded_up": 1052672,
+            "roundup_call": "OK",
+            "roundup_hash_ok": true,
+            "roundup_len_after": 1048699,
+            "roundup_shared_bytes": 1048576,
+            "size": 1048699
+          }
+        ]
+      }
+    },
+    {
+      "name": "sparse_and_integrity_constraints",
+      "passed": true,
+      "summary": "sparse->normal=Err(Some(50)), normal->sparse=Ok(\"OK\")(shared=262144B), sparse->sparse=Ok(\"OK\"), integrity_mismatch=Some(Err(Some(50)))",
+      "details": {
+        "integrity_mismatch_clone": "Some(50): 不支持该请求。 (os error 50)",
+        "integrity_set_res": null,
+        "normal_to_sparse": null,
+        "normal_to_sparse_shared_bytes": 262144,
+        "sparse_to_normal": "Some(50): 不支持该请求。 (os error 50)",
+        "sparse_to_sparse": null
+      }
+    },
+    {
+      "name": "shared_refcount_limit",
+      "passed": true,
+      "summary": "单物理簇共享引用实测：源占用 1 + 成功克隆 8175 次（总引用=8176），首次失败=Some((8176, Some(347), \"正在引用的文件系统块已达到最大引用计数，无法进一步引用。 (os error 347)\"))",
+      "details": {
+        "clones_succeeded": 8175,
+        "first_failure": [
+          8176,
+          347,
+          "正在引用的文件系统块已达到最大引用计数，无法进一步引用。 (os error 347)"
+        ],
+        "source_initial_ref": 1,
+        "total_refs_at_limit": 8176
+      }
+    },
+    {
+      "name": "correctness_matrix_all_scenarios",
+      "passed": true,
+      "summary": "跨偏移局部共享=4194304B, 1B修改后保持共享=4190208B(仅分裂1簇), 重写后共享=0B, 截断/改名/删源/删目标全独立=true",
+      "details": {
+        "already_shared_detected": true,
+        "ext_a_clusters": 2048,
+        "ext_b_after_mod_extents": 9,
+        "idempotent_hash_ok": true,
+        "iso_c_intact_after_delete_dst": true,
+        "iso_c_intact_after_delete_src": true,
+        "partial_a_intact_after_mod": true,
+        "partial_a_intact_after_rewrite": true,
+        "partial_hash_ok": true,
+        "partial_shared_bytes": 4194304,
+        "shared_after_1byte_cow": 4190208,
+        "shared_after_rewrite": 0,
+        "small_2k_roundup_err": 0,
+        "small_2k_roundup_ok": 200,
+        "small_4k_deduped": 500,
+        "trunc_head_ok": true
+      }
+    }
+  ]
+}

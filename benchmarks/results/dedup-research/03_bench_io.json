@@ -1,0 +1,37 @@
+{
+  "sandbox_dir": "D:\\YuG-Workspaces-Sparse\\yugfs.volume\\_dedup_exp_sandbox\\bench_io",
+  "entries": [
+    {
+      "label": "baseline_contiguous_32mb",
+      "file_size_bytes": 33554432,
+      "extent_count": 1,
+      "seq_read_mb_s": 612.3312022931804,
+      "rand4k_read_iops": 9581.650755537115,
+      "cow_write_1mb_ms": 14.2702
+    },
+    {
+      "label": "scheme_a_whole_file_cloned_32mb",
+      "file_size_bytes": 33554432,
+      "extent_count": 4,
+      "seq_read_mb_s": 1887.092874455249,
+      "rand4k_read_iops": 10457.795214408332,
+      "cow_write_1mb_ms": 17.614500000000003
+    },
+    {
+      "label": "scheme_b_64k_interleaved_32mb",
+      "file_size_bytes": 33554432,
+      "extent_count": 512,
+      "seq_read_mb_s": 1195.559989090515,
+      "rand4k_read_iops": 11106.353889528431,
+      "cow_write_1mb_ms": 16.0768
+    },
+    {
+      "label": "scheme_b_4k_interleaved_32mb",
+      "file_size_bytes": 33554432,
+      "extent_count": 8192,
+      "seq_read_mb_s": 157.51008064516128,
+      "rand4k_read_iops": 11581.211800096704,
+      "cow_write_1mb_ms": 14.943299999999999
+    }
+  ]
+}
