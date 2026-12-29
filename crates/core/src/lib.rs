@@ -1,4 +1,5 @@
 //! Windows 本地存储。调用方应保证源稳定，且只在可信目录使用。
+pub mod dedup;
 #[cfg(any(test, feature = "fault-injection"))]
 pub mod fault;
 pub mod stats;

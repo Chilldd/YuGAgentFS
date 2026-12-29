@@ -181,12 +181,12 @@ pub struct Plan {
 }
 #[derive(Debug, PartialEq, Clone)]
 pub(crate) struct Meta {
-    id: Id,
-    dir: bool,
-    len: u64,
-    attrs: u32,
-    mtime: i64,
-    change: i64,
+    pub(crate) id: Id,
+    pub(crate) dir: bool,
+    pub(crate) len: u64,
+    pub(crate) attrs: u32,
+    pub(crate) mtime: i64,
+    pub(crate) change: i64,
     pub(crate) nlinks: u32,
 }
 impl Meta {

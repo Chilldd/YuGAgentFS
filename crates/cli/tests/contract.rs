@@ -6,6 +6,12 @@ use std::{
     process::Command,
     sync::OnceLock,
 };
+use yugfs_core::dedup::{
+    ContentGroupReport, DedupExtent, DedupFailureData, DedupFileInfo, DedupPlan, DedupRootInfo,
+    DedupScopeReport, DedupSkip, DedupStrategyInfo, DedupSummary, DedupTimings, DedupVolumeInfo,
+    HardlinkAlias, MappingCoverage, PlannedClone, VolumePhysicalEstimate,
+};
+use yugfs_core::stats::{OperationStats, PersistenceStatus, ReasonCount, StageTimings};
 use yugfs_core::{
     Capabilities, Cleanup, CloneMode, Counts, Error, Plan, Probe, Report,
     volume::{
@@ -343,6 +349,7 @@ fn schema_document_declares_all_commands_and_exit_codes() {
         "init",
         "doctor",
         "clone",
+        "dedup",
         "workspace create",
         "workspace derive",
         "workspace apply",
@@ -568,11 +575,64 @@ fn workspace_and_baseline_cli_contracts() {
     assert_eq!(prune_yes["data"]["dryRun"], false);
     assert_eq!(prune_yes["data"]["pruned"], true);
 
+    // dedup 只读规划：参数错误、互斥、禁用选项与任意路径拒绝均为退出码 2。
+    let dedup_cases: &[(&[&str], &str)] = &[
+        (
+            &["dedup", "--project", "demo", "--workspace", "ws-1"],
+            "参数冲突",
+        ),
+        (
+            &["dedup", "--project", "demo", "--project", "other"],
+            "--project 只能指定一次",
+        ),
+        (&["dedup", "--project", "demo", "--execute"], "暂不开放执行"),
+        (&["dedup", "--project", "demo", "--offline"], "暂不开放执行"),
+        (
+            &["dedup", "--project", "demo", "--mode", "hybrid"],
+            "未开放混合模式",
+        ),
+        (
+            &["dedup", "--project", "demo", ".\\candidate"],
+            "不接受位置参数路径",
+        ),
+        (
+            &["dedup", "--project", "demo", "--dry-run", "--unknown"],
+            "未知参数",
+        ),
+    ];
+    for (args, expected_message) in dedup_cases {
+        let v = cli(&repo, args, 2);
+        assert_eq!(v["command"], "dedup", "{v}");
+        assert_eq!(v["error"]["code"], "INVALID_ARGUMENT", "{v}");
+        let msg = v["error"]["message"].as_str().unwrap_or_default();
+        assert!(msg.contains(expected_message), "{args:?} -> {msg}");
+    }
+
+    // 裸命令与仅 --dry-run 在当前卷/目录无法唯一确定受管工作空间时明确拒绝（结构化失败，data 为 null）。
+    for args in [&["dedup"][..], &["dedup", "--dry-run"][..]] {
+        let dedup_unscoped = cli(&repo, args, 1);
+        assert_eq!(dedup_unscoped["command"], "dedup");
+        assert_eq!(
+            dedup_unscoped["error"]["code"], "WORKSPACE_NOT_FOUND",
+            "{dedup_unscoped}"
+        );
+        assert!(dedup_unscoped["data"].is_null(), "{dedup_unscoped}");
+    }
+
+    // 显式工作空间选择器在当前卷未初始化管理根时返回结构化「未找到」（退出码 1）。
+    let dedup_default = cli(&repo, &["dedup", "--workspace", "ws-1", "--dry-run"], 1);
+    assert_eq!(dedup_default["command"], "dedup");
+    assert_eq!(dedup_default["error"]["code"], "WORKSPACE_NOT_FOUND");
+
+    // 未初始化管理根时显式项目键返回结构化「未找到」（退出码 1）。
+    let dedup_project = cli(&repo, &["dedup", "--project", "demo", "--dry-run"], 1);
+    assert_eq!(dedup_project["command"], "dedup");
+    assert_eq!(dedup_project["error"]["code"], "WORKSPACE_NOT_FOUND");
+
     // NTFS 常规目录上的工作空间与基线命令均应返回结构化 JSON 契约（非 ReFS 拒绝退出码 4）
     let init_err = cli(&repo, &["init", "--dry-run"], 4);
     assert_eq!(init_err["command"], "init");
     assert_eq!(init_err["error"]["code"], "CLONE_UNSUPPORTED");
-
     let ws_create = cli(&repo, &["workspace", "create", "--dry-run"], 4);
     assert_eq!(ws_create["command"], "workspace create");
     assert_eq!(ws_create["error"]["code"], "CLONE_UNSUPPORTED");
@@ -1552,6 +1612,225 @@ fn all_core_serializable_payloads_match_formal_schema() {
     let cancelled_env = envelope_err("clone", &cancel_err, json!(cancelled_report));
     assert_eq!(cancelled_env["status"], "cancelled");
     assert_matches_schema(&cancelled_env, "cancelled clone");
+
+    // dedup 只读整文件规划（Phase 1A）成功与取消诊断载荷
+    let dedup_plan = sample_dedup_plan();
+    let dedup_env = envelope_ok("dedup", json!(dedup_plan));
+    assert_matches_schema(&dedup_env, "dedup plan");
+    let dedup_failure = DedupFailureData {
+        operation_id: "op-dedup-cancel-1".into(),
+        dry_run: true,
+        partial: true,
+        warnings: vec!["扫描期间部分文件发生变化".into()],
+        error: Error::new("CANCELLED", "scan", "操作已取消"),
+    };
+    let dedup_cancel = envelope_err("dedup", &cancel_err, json!(dedup_failure));
+    assert_eq!(dedup_cancel["status"], "cancelled");
+    assert_matches_schema(&dedup_cancel, "cancelled dedup");
+}
+
+fn sample_dedup_plan() -> DedupPlan {
+    let caps = sample_caps();
+    let root = DedupRootInfo {
+        workspace_id: "ws-1".into(),
+        name: "feat-demo".into(),
+        path: PathBuf::from(r"R:\.yug\workspaces\demo\feat-demo"),
+        project: Some("demo-1234".into()),
+        volume: Some(caps.volume.clone()),
+        cluster_bytes: Some(caps.cluster_bytes),
+        active: false,
+        eligible: true,
+        excluded_files_due_to_skip: 1,
+        scan_ok: true,
+        skip_reason: None,
+        warnings: vec![],
+    };
+    let left = PathBuf::from(r"R:\.yug\workspaces\demo\feat-demo\a.bin");
+    let right = PathBuf::from(r"R:\.yug\workspaces\demo\feat-demo\b.bin");
+    let extent = DedupExtent {
+        vcn_start: 0,
+        lcn: 1024,
+        clusters: 2,
+    };
+    let coverage = MappingCoverage {
+        mapped_bytes: 8192,
+        sparse_hole_bytes: 0,
+        delayed_bytes: 0,
+        unknown_bytes: 0,
+        tail_bytes: 0,
+    };
+    let file_info = |path: &PathBuf, lcn: i64| DedupFileInfo {
+        workspace_id: "ws-1".into(),
+        path: path.clone(),
+        relative_path: path.file_name().unwrap().to_string_lossy().into_owned(),
+        volume: caps.volume.clone(),
+        file_id: "00000001:0123456789abcdef".into(),
+        logical_bytes: 8192,
+        allocated_bytes: 8192,
+        cluster_bytes: caps.cluster_bytes,
+        nlinks: 1,
+        attrs: 0x20,
+        last_write_time: 1_700_000_000_000_000_000,
+        change_time: 1_700_000_000_000_000_000,
+        copy_eligible: true,
+        skip_reason: None,
+        fully_shared: false,
+        partial_shared: false,
+        mapping_complete: true,
+        coverage: coverage.clone(),
+        mappings: vec![DedupExtent { lcn, ..extent }],
+        unknown_bytes: 0,
+        tail_bytes: 0,
+    };
+    let clone = PlannedClone {
+        source: left.clone(),
+        target: right.clone(),
+        source_offset: 0,
+        target_offset: 0,
+        length: 8192,
+        source_volume: caps.volume.clone(),
+        target_volume: caps.volume.clone(),
+        source_file_id: "00000001:0123456789abcdef".into(),
+        target_file_id: "00000002:0123456789abcdef".into(),
+        clusters: 2,
+        source_lcn: 1024,
+        target_lcn: 2048,
+        already_shared_clusters: 0,
+    };
+    DedupPlan {
+        operation_id: "op-dedup-1".into(),
+        mode: "whole-file".into(),
+        dry_run: true,
+        execute: false,
+        readonly: true,
+        scope: DedupScopeReport {
+            kind: "project".into(),
+            project: Some("demo-1234".into()),
+            management_root: Some(PathBuf::from(r"R:\.yug")),
+            volumes: vec![DedupVolumeInfo {
+                volume: caps.volume.clone(),
+                file_system: caps.file_system.clone(),
+                cluster_bytes: caps.cluster_bytes,
+                block_refcounting: caps.block_refcounting,
+                free_bytes: caps.free_bytes,
+                cluster_state: caps.clone(),
+            }],
+            roots: vec![root],
+            warnings: vec![],
+        },
+        strategy: DedupStrategyInfo {
+            mode: "whole-file".into(),
+            whole_file_only: true,
+            block_size: 4096,
+            keep_tail: true,
+            hash_algorithm: "sha256".into(),
+            quick_fingerprint: "head-tail-4k".into(),
+        },
+        timings: DedupTimings {
+            total_ms: 12,
+            resolve_ms: 1,
+            scan_ms: 4,
+            fingerprint_ms: 2,
+            hash_ms: 3,
+            plan_ms: 1,
+            stats_ms: 1,
+            stage_timings: StageTimings {
+                total_ms: 12,
+                scan_ms: 4,
+                ..Default::default()
+            },
+        },
+        summary: DedupSummary {
+            logical_duplicate_bytes: 8192,
+            already_shared_bytes: 0,
+            planned_clone_bytes: 8192,
+            estimated_reclaimable_bytes: 8192,
+            mapped_physical_union_bytes: 16384,
+            simulated_mapped_physical_union_bytes: 8192,
+            unallocated_or_delayed_bytes: 0,
+            unknown_mapping_bytes: 0,
+            tail_bytes: 0,
+            scanned_files: 3,
+            considered_files: 2,
+            skipped_files: 1,
+            hardlink_alias_groups: 0,
+            file_system_groups: 1,
+            content_groups: 1,
+            hash_read_bytes: 24576,
+            quick_fingerprint_read_bytes: 16384,
+            full_hash_read_bytes: 8192,
+            fingerprint_bytes: 8192,
+            full_hash_bytes: 8192,
+            quick_fingerprint_files: 2,
+            full_hash_files: 2,
+            changed_during_scan_files: 0,
+            reuse_capabilities_queries: 2,
+            complete: true,
+        },
+        volume_estimates: vec![VolumePhysicalEstimate {
+            volume: caps.volume.clone(),
+            cluster_bytes: caps.cluster_bytes,
+            mapped_union_bytes: 16384,
+            simulated_mapped_union_bytes: 8192,
+            estimated_reclaimable_bytes: 8192,
+            unallocated_or_delayed_bytes: 0,
+            unknown_mapping_bytes: 0,
+            tail_bytes: 0,
+            complete: true,
+        }],
+        files: vec![file_info(&left, 1024), file_info(&right, 2048)],
+        hardlinks: vec![HardlinkAlias {
+            file_id: "00000003:0123456789abcdef".into(),
+            canonical_path: r"R:\.yug\workspaces\demo\feat-demo\c.bin".into(),
+            aliases: vec![r"R:\.yug\workspaces\demo\feat-demo\c-alias.bin".into()],
+            nlinks: 2,
+            excluded_reason: "hardlink-multiple-links".into(),
+        }],
+        content_groups: vec![ContentGroupReport {
+            volume: caps.volume.clone(),
+            length: 8192,
+            master: left.clone(),
+            members: vec![left.clone(), right.clone()],
+            logical_duplicate_bytes: 8192,
+            already_shared_bytes: 0,
+            planned_clone_bytes: 8192,
+            estimated_reclaimable_bytes: 8192,
+            planned_clones: vec![clone.clone()],
+            skip_reasons: vec![DedupSkip {
+                path: Some(right.clone()),
+                reason: "planned-clone".into(),
+                detail: Some("主本 0".into()),
+            }],
+        }],
+        planned_clones: vec![clone],
+        skipped: vec![DedupSkip {
+            path: Some(r"R:\.yug\workspaces\demo\feat-demo\tiny.bin".into()),
+            reason: "below-one-cluster".into(),
+            detail: Some("文件长度小于一个簇".into()),
+        }],
+        warnings: vec![],
+        notes: vec!["仅提供只读整文件规划，不修改候选文件".into()],
+        unmanaged_writes: vec![],
+        operation_stats: OperationStats {
+            requested_strategy: "whole-file".into(),
+            actual_strategy: "whole-file".into(),
+            scanned_files: 3,
+            counts: sample_counts(),
+            timings: StageTimings::default(),
+            skip_reasons: vec![ReasonCount::new("below-one-cluster", 1)],
+            ..Default::default()
+        },
+        persistence_status: PersistenceStatus::Disabled.as_str().into(),
+        persisted: false,
+    }
+}
+
+fn sample_counts() -> Counts {
+    Counts {
+        skipped: 1,
+        logical_bytes: 16384,
+        ..Default::default()
+    }
 }
 
 #[test]

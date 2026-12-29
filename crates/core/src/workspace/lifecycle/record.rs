@@ -61,7 +61,7 @@ pub(in crate::workspace) fn now_ms() -> u64 {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(in crate::workspace) struct WorkspaceRecord {
+pub(crate) struct WorkspaceRecord {
     #[serde(default = "record_version")]
     pub version: u32,
     pub workspace_id: String,
@@ -191,10 +191,33 @@ pub(in crate::workspace) fn path_eq(a: &Path, b: &Path) -> bool {
     crate::storage::platform::paths_equal(a, b)
 }
 
-pub(in crate::workspace) struct Scope {
+pub(crate) struct Scope {
     pub volume: String,
     pub project_filter: Option<String>,
     pub management: Option<Initialization>,
+}
+
+/// 去重分析入口与工作空间记录的授权判定结果。
+pub(crate) struct DedupAuthorization {
+    pub authorized: bool,
+    pub skip_reason: Option<&'static str>,
+    pub detail: Option<String>,
+}
+
+pub(super) fn management_for_volume(volume: &str) -> Result<Option<Initialization>> {
+    let Some(r) = registration(volume)? else {
+        return Ok(None);
+    };
+    let pin = same(&r.root, volume)?;
+    if id(pin.last())? != r.id {
+        return Err(unsafe_path("管理根身份改变").at(&r.root));
+    }
+    Ok(Some(Initialization {
+        volume: volume.to_owned(),
+        root: r.root,
+        needs_init: false,
+        initialized: true,
+    }))
 }
 
 pub(in crate::workspace) fn resolve_scope(repo: &Path, all: bool) -> Result<Scope> {

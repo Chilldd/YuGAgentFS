@@ -12,10 +12,12 @@ mod tests;
 
 use super::*;
 
+pub(crate) use inspect::load_raw_records_with_errors;
 pub use inspect::{
     HeadPreservation, InfoOptions, ListOptions, UsageState, WorkspaceInfo, WorkspaceList,
     WorkspaceStatus, info, list,
 };
+pub(crate) use inspect::{dedup_authorize_record, dedup_scope_resolution};
 pub use lease::{
     LeaseAcquireOptions, LeaseInfo, LeaseList, LeaseListOptions, LeaseReleaseOptions,
     LeaseReleaseResult, WorkspaceLease, acquire_lease_by_id, inspect_leases, release_lease_by_id,
@@ -24,10 +26,12 @@ pub use prune_git::{
     PrunableWorktree, PruneGitOptions, PruneGitReport, git_worktree_prune,
     git_worktree_prune_preview,
 };
+pub(crate) use record::{DedupAuthorization, WorkspaceRecord as DedupWorkspaceRecord};
 pub use record::{RecordError, RecordState};
 #[cfg(test)]
 pub(in crate::workspace) use recovery::recover_in_root;
 pub use recovery::{RecoverItem, RecoverOptions, RecoverReport, recover};
+pub(crate) use remove::validate_removable_path;
 pub use remove::{RemoveOptions, RemoveResult, remove};
 
 pub(super) use lock::{WorkspaceLock, check_activity_locks, is_operation_temp_name};

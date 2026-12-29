@@ -76,7 +76,6 @@ pub enum ExtentKind {
 
 /// 将按 VCN 升序的映射区间整理为覆盖 `[0, logical_clusters)` 的完整分段列表。
 /// 未知位置显式补为 `ExtentKind::Unknown`，绝不把空洞或缺失映射当作已映射簇。
-#[allow(dead_code)]
 pub(crate) fn normalize_mappings(
     logical_clusters: u64,
     mappings: &[ExtentRun],

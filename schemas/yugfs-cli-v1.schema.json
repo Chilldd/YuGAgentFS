@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://yugfs.local/schemas/yugfs-cli-v1.schema.json",
   "title": "YuGAgentFS CLI JSON Output Contract (v1)",
-  "description": "YuGAgentFS CLI `--json` 正式机器消费契约（Schema Version 1）。覆盖全部 35 个现行子命令，以及成功、失败、部分成功、Dry-Run、用户取消（status=cancelled, exit=130）、Recovery、统一请求/实际模式与块克隆验证状态、受管卷三指标空间统计与结构化错误语义。消费端应严格基于结构化字段与稳定退出码判断结果，禁止解析中文 `message`/`warnings`/`reason`/`suggestion` 展示文案。",
+  "description": "YuGAgentFS CLI `--json` 正式机器消费契约（Schema Version 1）。覆盖全部 46 个现行子命令，以及成功、失败、部分成功、Dry-Run、用户取消（status=cancelled, exit=130）、Recovery、统一请求/实际模式与块克隆验证状态、受管卷三指标空间统计与结构化错误语义。消费端应严格基于结构化字段与稳定退出码判断结果，禁止解析中文 `message`/`warnings`/`reason`/`suggestion` 展示文案。",
   "x-exit-codes": {
     "0": {
       "status": "completed",
@@ -79,6 +79,7 @@
     "error": {
       "anyOf": [
         { "type": "null" },
+        { "$ref": "#/$defs/DedupFailureData" },
         { "$ref": "#/$defs/StructuredError" }
       ],
       "description": "失败或取消时的结构化错误对象；成功时恒为 null。"
@@ -134,6 +135,13 @@
         "required": ["success", "command"]
       },
       "then": { "properties": { "data": { "$ref": "#/$defs/Initialization" } } }
+    },
+    {
+      "if": {
+        "properties": { "success": { "const": true }, "command": { "const": "dedup" } },
+        "required": ["success", "command"]
+      },
+      "then": { "properties": { "data": { "$ref": "#/$defs/DedupPlan" } } }
     },
     {
       "if": {
@@ -415,6 +423,7 @@
         "init",
         "doctor",
         "clone",
+        "dedup",
         "workspace create",
         "workspace derive",
         "workspace apply",
@@ -2307,10 +2316,281 @@
         "warnings": { "type": "array", "items": { "type": "string" } }
       }
     },
+    "DedupMappingCoverage": {
+      "type": "object",
+      "required": ["mappedBytes","sparseHoleBytes","delayedBytes","unknownBytes","tailBytes"],
+      "additionalProperties": false,
+      "properties": {
+        "mappedBytes": {"type":"integer","minimum":0},
+        "sparseHoleBytes": {"type":"integer","minimum":0},
+        "delayedBytes": {"type":"integer","minimum":0},
+        "unknownBytes": {"type":"integer","minimum":0},
+        "tailBytes": {"type":"integer","minimum":0}
+      }
+    },
+    "DedupExtent": {
+      "type": "object",
+      "required": ["vcnStart","lcn","clusters"],
+      "additionalProperties": false,
+      "properties": {
+        "vcnStart": {"type":"integer","minimum":0},
+        "lcn": {"type":"integer"},
+        "clusters": {"type":"integer","minimum":0}
+      }
+    },
+    "DedupVolumeInfo": {
+      "type": "object",
+      "required": ["volume","fileSystem","clusterBytes","blockRefcounting","freeBytes","clusterState"],
+      "additionalProperties": false,
+      "properties": {
+        "volume": {"type":"string"},
+        "fileSystem": {"type":"string"},
+        "clusterBytes": {"type":"integer","minimum":0},
+        "blockRefcounting": {"type":"boolean"},
+        "freeBytes": {"$ref":"#/$defs/NullableUInt"},
+        "clusterState": {"$ref":"#/$defs/Capabilities"}
+      }
+    },
+    "DedupRootInfo": {
+      "type": "object",
+      "required": ["workspaceId","name","path","project","volume","clusterBytes","active","eligible","excludedFilesDueToSkip","scanOk","skipReason","warnings"],
+      "additionalProperties": false,
+      "properties": {
+        "workspaceId": {"type":"string"},
+        "name": {"type":"string"},
+        "path": {"type":"string"},
+        "project": {"$ref":"#/$defs/NullableString"},
+        "volume": {"$ref":"#/$defs/NullableString"},
+        "clusterBytes": {"$ref":"#/$defs/NullableUInt"},
+        "active": {"type":"boolean"},
+        "eligible": {"type":"boolean"},
+        "excludedFilesDueToSkip": {"type":"integer","minimum":0},
+        "scanOk": {"type":"boolean"},
+        "skipReason": {"$ref":"#/$defs/NullableString"},
+        "warnings": {"type":"array","items":{"type":"string"}}
+      }
+    },
+    "DedupScopeReport": {
+      "type": "object",
+      "required": ["kind","project","managementRoot","volumes","roots","warnings"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type":"string"},
+        "project": {"$ref":"#/$defs/NullableString"},
+        "managementRoot": {"$ref":"#/$defs/NullableString"},
+        "volumes": {"type":"array","items":{"$ref":"#/$defs/DedupVolumeInfo"}},
+        "roots": {"type":"array","items":{"$ref":"#/$defs/DedupRootInfo"}},
+        "warnings": {"type":"array","items":{"type":"string"}}
+      }
+    },
+    "DedupFileInfo": {
+      "type": "object",
+      "required": ["workspaceId","path","relativePath","volume","fileId","logicalBytes","allocatedBytes","clusterBytes","nlinks","attrs","lastWriteTime","changeTime","copyEligible","skipReason","fullyShared","partialShared","mappingComplete","coverage","mappings","unknownBytes","tailBytes"],
+      "additionalProperties": false,
+      "properties": {
+        "workspaceId": {"type":"string"},
+        "path": {"type":"string"},
+        "relativePath": {"type":"string"},
+        "volume": {"type":"string"},
+        "fileId": {"type":"string"},
+        "logicalBytes": {"type":"integer","minimum":0},
+        "allocatedBytes": {"type":"integer","minimum":0},
+        "clusterBytes": {"type":"integer","minimum":0},
+        "nlinks": {"type":"integer","minimum":0},
+        "attrs": {"type":"integer","minimum":0},
+        "lastWriteTime": {"type":"integer"},
+        "changeTime": {"type":"integer"},
+        "copyEligible": {"type":"boolean"},
+        "skipReason": {"$ref":"#/$defs/NullableString"},
+        "fullyShared": {"type":"boolean"},
+        "partialShared": {"type":"boolean"},
+        "mappingComplete": {"type":"boolean"},
+        "coverage": {"$ref":"#/$defs/DedupMappingCoverage"},
+        "mappings": {"type":"array","items":{"$ref":"#/$defs/DedupExtent"}},
+        "unknownBytes": {"type":"integer","minimum":0},
+        "tailBytes": {"type":"integer","minimum":0}
+      }
+    },
+    "HardlinkAlias": {
+      "type": "object",
+      "required": ["fileId","canonicalPath","aliases","nlinks","excludedReason"],
+      "additionalProperties": false,
+      "properties": {
+        "fileId": {"type":"string"},
+        "canonicalPath": {"type":"string"},
+        "aliases": {"type":"array","items":{"type":"string"}},
+        "nlinks": {"type":"integer","minimum":0},
+        "excludedReason": {"type":"string"}
+      }
+    },
+    "PlannedClone": {
+      "type": "object",
+      "required": ["source","target","sourceOffset","targetOffset","length","sourceVolume","targetVolume","sourceFileId","targetFileId","clusters","sourceLcn","targetLcn","alreadySharedClusters"],
+      "additionalProperties": false,
+      "properties": {
+        "source": {"type":"string"},
+        "target": {"type":"string"},
+        "sourceOffset": {"type":"integer","minimum":0},
+        "targetOffset": {"type":"integer","minimum":0},
+        "length": {"type":"integer","minimum":0},
+        "sourceVolume": {"type":"string"},
+        "targetVolume": {"type":"string"},
+        "sourceFileId": {"type":"string"},
+        "targetFileId": {"type":"string"},
+        "clusters": {"type":"integer","minimum":0},
+        "sourceLcn": {"type":"integer","minimum":0},
+        "targetLcn": {"type":"integer","minimum":0},
+        "alreadySharedClusters": {"type":"integer","minimum":0}
+      }
+    },
+    "DedupSkip": {
+      "type": "object",
+      "required": ["path","reason","detail"],
+      "additionalProperties": false,
+      "properties": {
+        "path": {"$ref":"#/$defs/NullableString"},
+        "reason": {"type":"string"},
+        "detail": {"$ref":"#/$defs/NullableString"}
+      }
+    },
+    "ContentGroupReport": {
+      "type": "object",
+      "required": ["volume","length","master","members","logicalDuplicateBytes","alreadySharedBytes","plannedCloneBytes","estimatedReclaimableBytes","plannedClones","skipReasons"],
+      "additionalProperties": false,
+      "properties": {
+        "volume": {"type":"string"},
+        "length": {"type":"integer","minimum":0},
+        "master": {"type":"string"},
+        "members": {"type":"array","items":{"type":"string"}},
+        "logicalDuplicateBytes": {"type":"integer","minimum":0},
+        "alreadySharedBytes": {"type":"integer","minimum":0},
+        "plannedCloneBytes": {"type":"integer","minimum":0},
+        "estimatedReclaimableBytes": {"type":"integer","minimum":0},
+        "plannedClones": {"type":"array","items":{"$ref":"#/$defs/PlannedClone"}},
+        "skipReasons": {"type":"array","items":{"$ref":"#/$defs/DedupSkip"}}
+      }
+    },
+    "VolumePhysicalEstimate": {
+      "type": "object",
+      "required": ["volume","clusterBytes","mappedUnionBytes","simulatedMappedUnionBytes","estimatedReclaimableBytes","unallocatedOrDelayedBytes","unknownMappingBytes","tailBytes","complete"],
+      "additionalProperties": false,
+      "properties": {
+        "volume": {"type":"string"},
+        "clusterBytes": {"type":"integer","minimum":0},
+        "mappedUnionBytes": {"type":"integer","minimum":0},
+        "simulatedMappedUnionBytes": {"type":"integer","minimum":0},
+        "estimatedReclaimableBytes": {"type":"integer","minimum":0},
+        "unallocatedOrDelayedBytes": {"type":"integer","minimum":0},
+        "unknownMappingBytes": {"type":"integer","minimum":0},
+        "tailBytes": {"type":"integer","minimum":0},
+        "complete": {"type":"boolean"}
+      }
+    },
+    "DedupSummary": {
+      "type": "object",
+      "required": ["logicalDuplicateBytes","alreadySharedBytes","plannedCloneBytes","estimatedReclaimableBytes","mappedPhysicalUnionBytes","simulatedMappedPhysicalUnionBytes","unallocatedOrDelayedBytes","unknownMappingBytes","tailBytes","scannedFiles","consideredFiles","skippedFiles","hardlinkAliasGroups","fileSystemGroups","contentGroups","hashReadBytes","quickFingerprintReadBytes","fullHashReadBytes","fingerprintBytes","fullHashBytes","quickFingerprintFiles","fullHashFiles","changedDuringScanFiles","reuseCapabilitiesQueries","complete"],
+      "additionalProperties": false,
+      "properties": {
+        "logicalDuplicateBytes": {"type":"integer","minimum":0},
+        "alreadySharedBytes": {"type":"integer","minimum":0},
+        "plannedCloneBytes": {"type":"integer","minimum":0},
+        "estimatedReclaimableBytes": {"type":"integer","minimum":0},
+        "mappedPhysicalUnionBytes": {"type":"integer","minimum":0},
+        "simulatedMappedPhysicalUnionBytes": {"type":"integer","minimum":0},
+        "unallocatedOrDelayedBytes": {"type":"integer","minimum":0},
+        "unknownMappingBytes": {"type":"integer","minimum":0},
+        "tailBytes": {"type":"integer","minimum":0},
+        "scannedFiles": {"type":"integer","minimum":0},
+        "consideredFiles": {"type":"integer","minimum":0},
+        "skippedFiles": {"type":"integer","minimum":0},
+        "hardlinkAliasGroups": {"type":"integer","minimum":0},
+        "fileSystemGroups": {"type":"integer","minimum":0},
+        "contentGroups": {"type":"integer","minimum":0},
+        "hashReadBytes": {"type":"integer","minimum":0},
+        "quickFingerprintReadBytes": {"type":"integer","minimum":0},
+        "fullHashReadBytes": {"type":"integer","minimum":0},
+        "fingerprintBytes": {"type":"integer","minimum":0},
+        "fullHashBytes": {"type":"integer","minimum":0},
+        "quickFingerprintFiles": {"type":"integer","minimum":0},
+        "fullHashFiles": {"type":"integer","minimum":0},
+        "changedDuringScanFiles": {"type":"integer","minimum":0},
+        "reuseCapabilitiesQueries": {"type":"integer","minimum":0},
+        "complete": {"type":"boolean"}
+      }
+    },
+    "DedupStrategyInfo": {
+      "type": "object",
+      "required": ["mode","wholeFileOnly","blockSize","keepTail","hashAlgorithm","quickFingerprint"],
+      "additionalProperties": false,
+      "properties": {
+        "mode": {"type":"string"},
+        "wholeFileOnly": {"type":"boolean"},
+        "blockSize": {"type":"integer","minimum":0},
+        "keepTail": {"type":"boolean"},
+        "hashAlgorithm": {"type":"string"},
+        "quickFingerprint": {"type":"string"}
+      }
+    },
+    "DedupTimings": {
+      "type": "object",
+      "required": ["totalMs","resolveMs","scanMs","fingerprintMs","hashMs","planMs","statsMs","stageTimings"],
+      "additionalProperties": false,
+      "properties": {
+        "totalMs": {"type":"integer","minimum":0},
+        "resolveMs": {"type":"integer","minimum":0},
+        "scanMs": {"type":"integer","minimum":0},
+        "fingerprintMs": {"type":"integer","minimum":0},
+        "hashMs": {"type":"integer","minimum":0},
+        "planMs": {"type":"integer","minimum":0},
+        "statsMs": {"type":"integer","minimum":0},
+        "stageTimings": {"$ref":"#/$defs/StageTimings"}
+      }
+    },
+    "DedupPlan": {
+      "type": "object",
+      "required": ["operationId","mode","dryRun","execute","readonly","scope","strategy","timings","summary","volumeEstimates","files","hardlinks","contentGroups","plannedClones","skipped","warnings","notes","unmanagedWrites","operationStats","persistenceStatus","persisted"],
+      "additionalProperties": false,
+      "properties": {
+        "operationId": {"type":"string"},
+        "mode": {"type":"string"},
+        "dryRun": {"type":"boolean"},
+        "execute": {"type":"boolean"},
+        "readonly": {"type":"boolean"},
+        "scope": {"$ref":"#/$defs/DedupScopeReport"},
+        "strategy": {"$ref":"#/$defs/DedupStrategyInfo"},
+        "timings": {"$ref":"#/$defs/DedupTimings"},
+        "summary": {"$ref":"#/$defs/DedupSummary"},
+        "volumeEstimates": {"type":"array","items":{"$ref":"#/$defs/VolumePhysicalEstimate"}},
+        "files": {"type":"array","items":{"$ref":"#/$defs/DedupFileInfo"}},
+        "hardlinks": {"type":"array","items":{"$ref":"#/$defs/HardlinkAlias"}},
+        "contentGroups": {"type":"array","items":{"$ref":"#/$defs/ContentGroupReport"}},
+        "plannedClones": {"type":"array","items":{"$ref":"#/$defs/PlannedClone"}},
+        "skipped": {"type":"array","items":{"$ref":"#/$defs/DedupSkip"}},
+        "warnings": {"type":"array","items":{"type":"string"}},
+        "notes": {"type":"array","items":{"type":"string"}},
+        "unmanagedWrites": {"type":"array","items":{"type":"string"}},
+        "operationStats": {"$ref":"#/$defs/OperationStats"},
+        "persistenceStatus": {"$ref":"#/$defs/PersistenceStatus"},
+        "persisted": {"type":"boolean"}
+      }
+    },
+    "DedupFailureData": {
+      "type": "object",
+      "required": ["operationId","dryRun","partial","warnings","error"],
+      "additionalProperties": false,
+      "properties": {
+        "operationId": {"type":"string"},
+        "dryRun": {"type":"boolean"},
+        "partial": {"type":"boolean"},
+        "warnings": {"type":"array","items":{"type":"string"}},
+        "error": {"$ref":"#/$defs/StructuredError"}
+      }
+    },
     "FailureData": {
       "description": "失败或取消时的 data 载荷：可为 null，或携带部分成功结果与结构化故障上下文。",
       "anyOf": [
         { "type": "null" },
+        { "$ref": "#/$defs/DedupFailureData" },
         { "$ref": "#/$defs/ClonePlan" },
         { "$ref": "#/$defs/CloneReport" },
         { "$ref": "#/$defs/CapacityReport" },

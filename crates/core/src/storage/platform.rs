@@ -609,6 +609,12 @@ pub(crate) fn describe(guid: &str) -> Result<Capabilities> {
 fn unsupported(msg: &str) -> Error {
     Error::new("UNSUPPORTED_FILE", "scan", msg)
 }
+pub(crate) fn verify_inherited_acl(f: &File) -> Result<()> {
+    inherited_acl(f)
+}
+pub(crate) fn verify_no_extra_streams(f: &File, dir: bool) -> Result<()> {
+    check_no_extra_streams(f, dir)
+}
 fn inherited_acl(f: &File) -> Result<()> {
     unsafe {
         let mut acl = std::ptr::null_mut();

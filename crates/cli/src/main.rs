@@ -16,7 +16,7 @@ fn invalid() -> Error {
     Error::new(
         "INVALID_ARGUMENT",
         "arguments",
-        "用法：yugfs --version | init [--repo 路径] [--root 目录] | workspace create|derive|apply|stats|list|info|remove|recover|prune-git|lease ... | snapshot create|list|info|restore|remove|prune|recover ... | baseline create|list|info|remove|prune|recover|apply ... | stats [--repo 路径] [--all] [--deep] | stats summary|history|versions|compare|capacity|sample|export|status|prune ... | doctor [源 目标] | clone 源 目标 [--mode clone|clone-only|copy|auto] [--threads N] [--dry-run] | volume list|info ID|mount ID [--home 路径]|create 路径 --size 52GB [--auto-mount]|recover [--dry-run] [--home 路径] [ID]|compact-preflight ID [--home 路径]|automount enable|disable|status ID。均支持 --json",
+        "用法：yugfs --version | init [--repo 路径] [--root 目录] | workspace create|derive|apply|stats|list|info|remove|recover|prune-git|lease ... | snapshot create|list|info|restore|remove|prune|recover ... | baseline create|list|info|remove|prune|recover|apply ... | stats [--repo 路径] [--all] [--deep] | stats summary|history|versions|compare|capacity|sample|export|status|prune ... | dedup [--project KEY | --workspace ID ...] [--dry-run] | doctor [源 目标] | clone 源 目标 [--mode clone|clone-only|copy|auto] [--threads N] [--dry-run] | volume list|info ID|mount ID [--home 路径]|create 路径 --size 52GB [--auto-mount]|recover [--dry-run] [--home 路径] [ID]|compact-preflight ID [--home 路径]|automount enable|disable|status ID。均支持 --json",
     )
 }
 fn cancellation() -> Result<CancelToken> {
@@ -199,6 +199,7 @@ fn execute(args: &[String]) -> Result<Value> {
         },
         [cmd] if cmd == "doctor" => Ok(doctor_summary(&engine)?),
         [cmd, a, b] if cmd == "doctor" => Ok(json!(engine.probe(a, b)?)),
+        [cmd, opts @ ..] if cmd == "dedup" => dedup_cli::run(&engine, opts),
         [cmd, src, dst, opts @ ..] if cmd == "clone" => {
             let mut mode = None;
             let mut threads = None;
@@ -484,6 +485,7 @@ fn show(cmd: &str, v: &Value) {
                 }
             }
         }
+        "dedup" => dedup_cli::show(v),
         "doctor" | "clone" => {
             let p = v.get("probe").unwrap_or(v);
             print!("源 {}  ", p["sourceType"]);
@@ -632,6 +634,7 @@ fn show(cmd: &str, v: &Value) {
     }
 }
 mod baseline_cli;
+mod dedup_cli;
 mod snapshot_cli;
 mod stats_cli;
 mod workspace_cli;

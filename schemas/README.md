@@ -35,9 +35,9 @@
 | `5` | `failed` | `PATH_UNSAFE` | 路径越界、名称非法、身份不匹配或安全边界拒绝 |
 | `130` | `cancelled` | `CANCELLED` | 用户取消（Ctrl+C / Ctrl+Break / `CancelToken`） |
 
-## 4. 覆盖子命令清单（45 项）
+## 4. 覆盖子命令清单（46 项）
 
-- 基础与诊断：`version`、`init`、`doctor`、`clone`、`stats`
+- 基础与诊断：`version`、`init`、`doctor`、`clone`、`dedup`、`stats`
 - 历史统计与可观测性：`stats summary`、`stats history`、`stats versions`、`stats compare`、`stats capacity`、`stats sample`、`stats status`、`stats prune`（注：`stats export` 为专用流式 JSONL/JSON 出口，与 `--json` 互斥）
 - 工作空间：`workspace create`、`workspace derive`、`workspace apply`、`workspace settle`、`workspace stats`、`workspace list`、`workspace info`、`workspace remove`、`workspace recover`、`workspace prune-git`、`workspace lease`
 - 不可变快照：`snapshot create`、`snapshot list`、`snapshot info`、`snapshot restore`、`snapshot remove`、`snapshot prune`、`snapshot recover`
@@ -53,3 +53,5 @@
 ## 6. 自动化回归验证
 
 `crates/cli/tests/contract.rs` 直接加载 `schemas/yugfs-cli-v1.schema.json`，通过纯 Rust Draft 2020-12 校验器对全部 CLI `--json` 真实输出及核心序列化载荷（成功、失败、部分成功、Dry-Run、取消、Recovery、模式字段）执行持续契约回归测试。
+
+> Phase 1A `dedup --dry-run` 载荷定义见 `$defs.DedupPlan`（`DedupScopeReport`、`DedupSummary`、`DedupFileInfo`、`ContentGroupReport`、`PlannedClone` 等子定义）；取消时失败载荷为 `$defs.DedupFailureData`。示例见 [CLI 参考的 dedup 章节](../../docs/guides/cli-reference.md#yugfs-dedup)。

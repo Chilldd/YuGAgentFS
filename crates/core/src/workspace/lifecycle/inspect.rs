@@ -6,8 +6,8 @@ use super::{
     lease::{LeaseInfo, inspect_leases},
     lock::{WorkspaceLock, has_active_build_lock_once, is_operation_temp_name},
     record::{
-        RecordError, RecordState, WorkspaceRecord, normalize_rel_path, path_eq, read_record,
-        record_file_name, resolve_scope,
+        RecordError, RecordState, WorkspaceRecord, dir_project_key, normalize_rel_path, path_eq,
+        read_record, record_file_name, resolve_scope,
     },
 };
 use std::collections::HashMap;
@@ -577,7 +577,7 @@ pub(super) fn inspect_record_detailed(
 
 /// 仅读取并校验 `<root>/records/*.json` 元数据记录，不触发任何兄弟工作空间的 Git 或构建锁扫描。
 /// 供 `remove` / `info` 等单目标定位场景使用，将多工作空间规模下的目标查找复杂度从 O(N) 昂贵子进程降至 O(1)。
-pub(super) fn load_raw_records_with_errors(
+pub(crate) fn load_raw_records_with_errors(
     root: &Path,
     volume: &str,
     cancel: &CancelToken,
@@ -803,4 +803,263 @@ pub(super) fn info_in_root(
     let rec = select_raw_target(&all_raw, &errors, project_filter, target)?;
     let mut cache = HashMap::new();
     Ok(inspect_record(rec, volume, false, &mut cache))
+}
+
+pub(crate) fn dedup_scope_resolution(volume: &str) -> Result<Option<Initialization>> {
+    super::record::management_for_volume(volume)
+}
+
+fn record_within_management(
+    rec: &WorkspaceRecord,
+    management_root: &Path,
+    volume: &str,
+    main_repo: Option<&Path>,
+) -> bool {
+    let (Some(project), Some(main)) = (
+        rec.project.as_deref(),
+        main_repo.or(rec.main_repo.as_deref()),
+    ) else {
+        return false;
+    };
+    if validate_removable_path(&rec.path, management_root, Some(main), Some(project)).is_err() {
+        return false;
+    }
+    let managed_project = management_root.join("workspaces").join(project);
+    let Some(parent) = rec.path.parent() else {
+        return false;
+    };
+    if !path_eq(parent, &managed_project) {
+        return false;
+    }
+    let Ok(rec_chain) = Chain::open(&rec.path) else {
+        return false;
+    };
+    let Ok(project_chain) = Chain::open(&managed_project) else {
+        return false;
+    };
+    // 工作空间必须紧邻其受管项目目录，且父目录链身份一致，拒绝伪造同名父目录。
+    if rec_chain.ids.len() < 2
+        || project_chain.ids.last() != rec_chain.ids.get(rec_chain.ids.len() - 2)
+    {
+        return false;
+    }
+    if same(main, volume).is_err() || same(management_root, volume).is_err() {
+        return false;
+    }
+    let Ok(main_chain) = Chain::open(main) else {
+        return false;
+    };
+    if let Ok(caps) = capabilities(rec_chain.last())
+        && caps.volume != volume
+    {
+        return false;
+    }
+    capabilities(main_chain.last())
+        .map(|c| c.volume == volume)
+        .unwrap_or(false)
+}
+
+/// 对单条受管记录做去重分析授权校验：仅受管根 `workspaces/<project>/<workspace>` 下的
+/// 普通工作空间可扫描；非 Git 目录、伪造路径、失效/被替换记录一律不授予扫描权限。
+/// 普通非 Git 目录工作空间的登记一致性校验（与目录派生规则对应）。
+/// 目录派生的记录不带 Git 主仓，来源目录为登记时的 `repo` 或 `source_path`，
+/// 项目键由来源目录的规范路径身份派生；工作空间必须位于受管管理根下。工作空间自身不是 Git
+/// 目录时拒绝，防止在受管目录内伪造仓库绕过登记。
+fn plain_directory_registration_valid(
+    rec: &WorkspaceRecord,
+    management_root: &Path,
+    volume: &str,
+) -> std::result::Result<(), (&'static str, String)> {
+    if rec.main_repo.is_some() || !rec.commit.is_empty() {
+        return Err((
+            "unmanaged-non-git",
+            "普通目录工作空间登记包含 Git 字段".into(),
+        ));
+    }
+    let Some(project) = rec.project.as_deref() else {
+        return Err(("unmanaged-path", "普通目录工作空间缺少项目键".into()));
+    };
+    let source = rec.source_path.as_deref().unwrap_or(&rec.repo);
+    let Ok(source_norm) = local(source) else {
+        return Err(("unmanaged-path", "普通目录来源路径无效".into()));
+    };
+    let Ok(source_chain) = Chain::open(&source_norm) else {
+        return Err(("unmanaged-path", "普通目录来源不存在或无法访问".into()));
+    };
+    if !source_chain
+        .last()
+        .metadata()
+        .map(|m| m.is_dir())
+        .unwrap_or(false)
+    {
+        return Err(("unmanaged-path", "普通目录来源不是目录".into()));
+    }
+    if capabilities(source_chain.last())
+        .map(|c| c.volume != volume)
+        .unwrap_or(true)
+    {
+        return Err(("unmanaged-path", "普通目录来源与登记卷不同".into()));
+    }
+    let Ok(expected_key) = dir_project_key(&source_norm) else {
+        return Err(("unmanaged-path", "无法按现有规则计算普通目录项目键".into()));
+    };
+    if expected_key != project {
+        return Err(("unmanaged-path", "项目键与来源目录派生结果不符".into()));
+    }
+    if validate_removable_path(
+        &rec.path,
+        management_root,
+        Some(&source_norm),
+        Some(project),
+    )
+    .is_err()
+    {
+        return Err(("unmanaged-path", "工作空间路径不在受管管理根目录内".into()));
+    }
+    let managed_project = management_root.join("workspaces").join(project);
+    let Some(parent) = rec.path.parent() else {
+        return Err(("unmanaged-path", "工作空间路径无效".into()));
+    };
+    if !path_eq(parent, &managed_project) {
+        return Err(("unmanaged-path", "工作空间路径不在受管管理根目录内".into()));
+    }
+    let (Ok(rec_chain), Ok(project_chain)) =
+        (Chain::open(&rec.path), Chain::open(&managed_project))
+    else {
+        return Err(("missing-root", "工作空间目录不存在".into()));
+    };
+    if rec_chain.ids.len() < 2
+        || project_chain.ids.last() != rec_chain.ids.get(rec_chain.ids.len() - 2)
+    {
+        return Err(("unmanaged-path", "工作空间路径不在受管管理根目录内".into()));
+    }
+    let Ok(caps) = capabilities(rec_chain.last()) else {
+        return Err(("unreadable-root", "无法确认工作空间目录卷能力".into()));
+    };
+    if caps.volume != volume {
+        return Err(("unmanaged-path", "工作空间路径不在受管管理根目录内".into()));
+    }
+    if rec.state != Some(RecordState::Ready) || !rec.source_ready {
+        return Err(("stale-record", "普通目录工作空间记录未处于就绪状态".into()));
+    }
+    if id(rec_chain.last()).map(|v| v != rec.id).unwrap_or(true)
+        || !rec_chain
+            .last()
+            .metadata()
+            .map(|m| m.is_dir())
+            .unwrap_or(false)
+    {
+        return Err((
+            "identity-mismatch",
+            "工作空间目录身份与登记不符或已被替换".into(),
+        ));
+    }
+    if RepoRef::load(&rec.path).is_ok() {
+        return Err((
+            "unmanaged-non-git",
+            "普通目录工作空间内出现 Git 仓库，登记与实际不符".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn dedup_authorize_record(
+    rec: &WorkspaceRecord,
+    management_root: &Path,
+    volume: &str,
+) -> DedupAuthorization {
+    let reject = |skip_reason: &'static str, detail: &str| DedupAuthorization {
+        authorized: false,
+        skip_reason: Some(skip_reason),
+        detail: Some(detail.to_owned()),
+    };
+    if matches!(
+        rec.state,
+        Some(RecordState::Creating | RecordState::Removing)
+    ) {
+        return reject("lifecycle-active", "工作空间处于创建或移除中，暂不可分析");
+    }
+    if matches!(
+        rec.state,
+        Some(RecordState::Failed | RecordState::Cancelled)
+    ) {
+        return reject("stale-record", "工作空间记录处于失败或取消状态，已失效");
+    }
+    if record_file_name(&rec.workspace_id).is_err() {
+        return reject("stale-record", "工作空间记录文件名无效");
+    }
+    if !rec.is_git_repo {
+        // 普通非 Git 目录工作空间按目录派生规则核对来源目录、项目键、卷与受管路径。
+        return match plain_directory_registration_valid(rec, management_root, volume) {
+            Ok(()) => DedupAuthorization {
+                authorized: true,
+                skip_reason: None,
+                detail: None,
+            },
+            Err((skip_reason, detail)) => reject(skip_reason, &detail),
+        };
+    }
+    if !record_within_management(rec, management_root, volume, rec.main_repo.as_deref()) {
+        return reject("unmanaged-path", "工作空间路径不在受管管理根目录内");
+    }
+    let probe = rec.main_repo.as_deref().unwrap_or(&rec.repo);
+    let expected_main = RepoRef::load(probe).map(|r| r.main).ok();
+    let mut cache = HashMap::new();
+    let info = inspect_record(rec, volume, false, &mut cache);
+    if info.status == WorkspaceStatus::IdentityMismatch
+        || (info.directory_exists && !info.identity_matched)
+    {
+        return reject("identity-mismatch", "工作空间目录身份与登记不符或已被替换");
+    }
+    if !info.directory_exists {
+        return reject("missing-root", "工作空间目录不存在");
+    }
+    if info.is_git_repo && info.status != WorkspaceStatus::Ready {
+        return reject(
+            "unregistered-worktree",
+            "工作空间未在来源仓库的 Git worktree 列表中有效登记",
+        );
+    }
+    let Some(main) = info.main_repo.as_deref() else {
+        return reject("missing-root", "无法定位来源仓库");
+    };
+    if expected_main
+        .as_deref()
+        .is_some_and(|expected| !path_eq(expected, main))
+    {
+        return reject("unmanaged-path", "工作空间来源仓库与登记不符");
+    }
+    let entries = match git::list_worktrees(main) {
+        Ok(entries) => entries,
+        Err(_) => {
+            return reject(
+                "unregistered-worktree",
+                "无法读取来源仓库的 Git worktree 列表",
+            );
+        }
+    };
+    if entries
+        .iter()
+        .any(|e| e.prunable && path_eq(&e.path, &info.path))
+    {
+        return reject("unregistered-worktree", "工作空间在 Git 中已被标记为可修剪");
+    }
+    let matched = entries.iter().any(|e| {
+        path_eq(&e.path, &info.path)
+            || Chain::open(&e.path)
+                .ok()
+                .and_then(|c| id(c.last()).ok())
+                .is_some_and(|actual| actual == rec.id)
+    });
+    if !matched {
+        return reject(
+            "unregistered-worktree",
+            "工作空间未在来源仓库的 Git worktree 列表中登记",
+        );
+    }
+    DedupAuthorization {
+        authorized: true,
+        skip_reason: None,
+        detail: None,
+    }
 }

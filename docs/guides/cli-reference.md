@@ -27,6 +27,43 @@ yugfs clone <源路径> <目标路径> [--mode clone|clone-only|copy|auto] [--th
 ```
 独立文件或目录树写时复制块克隆（目标必须尚不存在，父目录必须存在）。
 
+### `yugfs dedup`（Phase 1A 只读整文件规划）
+```powershell
+yugfs dedup --project KEY [--repo 路径] [--dry-run] [--json]
+yugfs dedup --workspace ID [--workspace ID ...] [--repo 路径] [--dry-run] [--json]
+yugfs dedup [--repo 路径] [--dry-run] [--json]   # 仅当当前目录位于唯一受管工作空间内时
+```
+- 只读分析，不克隆、不改写候选文件、不抢占写权限、不修改文件属性；`--dry-run` 可省略，当前不开放 `--execute`、`--offline` 或 `--mode hybrid`（传入会返回 `INVALID_ARGUMENT`，退出码 2）。
+- 只接受 `--project KEY` 或可重复的 `--workspace ID`（`workspaceId`、绝对路径、目录名或名称，须在当前卷受管记录中唯一匹配）；不接受任意位置路径，不跟随重解析点，不扩大同卷发现。
+- 裸命令和只带 `--dry-run` 仅在当前目录唯一对应受管工作空间时分析该空间，否则明确拒绝并提示指定 `--project` 或 `--workspace`；不隐式扫描整卷或整个项目的多个工作空间。
+- 只接受 `--project KEY`（仅匹配该项目登记的工作空间）或可重复的 `--workspace ID`（`workspaceId`、绝对路径、目录名或名称，须在当前卷受管记录中唯一匹配）；不接受任意位置路径，不跟随重解析点，不扩大同卷发现。扫描前还会校验管理根登记身份、工作空间目录身份、记录状态和来源（Git worktree 登记或普通目录派生记录），失效或被替换的记录只报告跳过，不参与扫描。
+- 统计口径：`summary.logicalDuplicateBytes`（同内容组扣除一份代表后的重复逻辑长度）、`summary.alreadySharedBytes`（分析时已共享的重复逻辑区间）、`summary.plannedCloneBytes`（拟克隆完整簇区间）、`summary.estimatedReclaimableBytes`（按卷模拟物理并集前后差，不重复计算组外引用；仅范围内估算，不代表磁盘实际立即回收）。`skipped`、`hardlinks`、`files` 保留逐项原因与映射覆盖（`coverage`、`mappings`、`tailBytes`、`unknownBytes`）。
+- 结果按卷独立：跨卷工作空间或非 ReFS 块克隆卷在工作空间范围中跳过并报告，不跨卷比较或估算。
+- 当前版本不写去重索引；单次操作统计沿用 `stats` 持久化（`persistenceStatus`、`persisted`、`operationStats`），`YUGFS_STATS=off` 时不写统计库。
+- 主要 JSON 字段：`mode`、`dryRun`、`execute`（恒为 `false`）、`readonly`（恒为 `true`）、`scope`、`strategy`、`timings`、`summary`、`volumeEstimates`、`files`、`hardlinks`、`contentGroups`、`plannedClones`、`skipped`、`warnings`、`notes`、`operationStats`。`--json` 载荷符合 `schemas/yugfs-cli-v1.schema.json` 的 `$defs.DedupPlan`；取消时退出码 130 且 `data` 为 `$defs.DedupFailureData`。
+- 示例（JSON 摘要片段，真实字段以 schema 为准）：
+```json
+{
+  "schemaVersion": 1,
+  "command": "dedup",
+  "success": true,
+  "status": "completed",
+  "data": {
+    "mode": "whole-file",
+    "dryRun": true,
+    "execute": false,
+    "readonly": true,
+    "summary": {
+      "logicalDuplicateBytes": 24699,
+      "alreadySharedBytes": 0,
+      "plannedCloneBytes": 24576,
+      "estimatedReclaimableBytes": 24576,
+      "complete": true
+    }
+  }
+}
+```
+
 ---
 
 ## 2. 工作空间管理（`yugfs init` / `yugfs workspace`）

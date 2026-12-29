@@ -274,7 +274,7 @@ pub(super) fn unsaved_commit_error(stage: &'static str, info: &WorkspaceInfo) ->
     Error::new("UNSAVED_COMMITS", stage, msg).at(&info.path)
 }
 
-pub(super) fn validate_removable_path(
+pub(crate) fn validate_removable_path(
     path: &Path,
     root: &Path,
     main: Option<&Path>,

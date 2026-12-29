@@ -32,6 +32,18 @@ pub use external::{
 use git::Repo;
 pub use git::git_version;
 pub use immutable::VerifyMode;
+pub(crate) use lifecycle::{
+    DedupAuthorization, DedupWorkspaceRecord, dedup_authorize_record, dedup_scope_resolution,
+    load_raw_records_with_errors, validate_removable_path,
+};
+
+pub(crate) fn load_dedup_records(
+    root: &Path,
+    volume: &str,
+    cancel: &CancelToken,
+) -> Result<(Vec<DedupWorkspaceRecord>, Vec<Error>)> {
+    load_raw_records_with_errors(root, volume, cancel)
+}
 pub use lifecycle::{
     HeadPreservation, InfoOptions, LeaseAcquireOptions, LeaseInfo, LeaseList, LeaseListOptions,
     LeaseReleaseOptions, LeaseReleaseResult, ListOptions, PrunableWorktree, PruneGitOptions,
