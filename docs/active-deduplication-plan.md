@@ -1,6 +1,6 @@
 # YuGFS 主动内容去重开发计划
 
-> 状态为待开发。下文的命令、字段和阈值均为设计方案，当前可用功能以 [CLI 参考](guides/cli-reference.md) 为准。
+> 整文件手动模式已完成[限定环境验收](experiments/whole-file-acceptance.md)。64 KiB 混合策略仅限实验构建，见[混合去重验收记录](experiments/hybrid-64k-acceptance.md)。默认构建继续只提供整文件模式，未启用自动化。当前可用功能以 [CLI 参考](guides/cli-reference.md) 为准。
 
 ## 1. 目标和交付顺序
 
@@ -145,9 +145,13 @@ yugfs dedup --project yug-git --mode hybrid-64k --execute --offline
 
 ### 1D · 首版验收
 
+[首版验收报告](experiments/whole-file-acceptance.md)记录了普通目录 100 轮和 Rust 大样本单轮结果。大项目长期稳定性、真实低空间和引用上限仍待验证。
+
 完成第 9 节整文件适用的兼容性、性能和故障测试。交付手动命令、结构化契约、索引恢复说明、安全限制和版本记录。未启用去重时，现有 Clone、Workspace 和普通开发路径不得新增内容扫描或哈希成本。以整文件执行后的剩余重复数据作为 Phase 2 的输入。
 
 ## 7. Phase 2 · 可选 64 KiB 混合去重
+
+已实现 2A 规划和 2B 受保护执行。2C 保持实验状态。普通目录已完成四组对照及 D 组 100 轮，工具链单轮结果、容量边界和未测项见[验收记录](experiments/hybrid-64k-acceptance.md)。正式构建不接受 `--mode hybrid-64k`。
 
 ### 2A · 评估增量收益
 
@@ -174,6 +178,8 @@ yugfs dedup --project yug-git --mode hybrid-64k --execute --offline
 ## 8. 统计与生命周期
 
 ### Phase 3 · 在已有统计系统上提供历史分析
+
+已实现 [stats dedup](guides/cli-reference.md#去重历史)。复用操作事件中的计数 JSON，无需数据库迁移。按操作 ID 查看明细，按 UTC 日汇总趋势，并对相同范围、策略、构建环境和工作量的不同构建分组。最近一次范围采样只反映当时的映射状态。需要延迟复测时，对同一范围再次执行只读分析。
 
 从 1A 起按操作 ID 采集基础数据，1B 起记录实际执行，Phase 3 完成历史查询、趋势和版本对照。以下为统计语义，落地字段遵循现有序列化命名。
 
@@ -231,7 +237,7 @@ yugfs dedup --project yug-git --mode hybrid-64k --execute --offline
 - [ ] **Phase 0**　统计复算、实验复现说明、能力矩阵、隔离故障注入和安全结论。
 - [ ] **Phase 1A–1D**　正式整文件模块、CLI、JSON Schema、可重建索引、单次统计、单元与集成测试、兼容性和性能报告。
 - [ ] **Phase 2A–2C**　混合规划、区间执行、碎片及引用上限控制、四组对照、长期数据和启用结论。
-- [ ] **Phase 3**　单次明细、历史趋势、累计操作量、当前共享状态及同条件版本对比。
+- [x] **Phase 3**　单次明细、历史趋势、累计操作量、最近实测共享状态及同条件版本对比。
 - [ ] **Phase 4**　生命周期集成评估、自动化限制和是否继续手动执行的结论。
 - [ ] **随版本交付**　架构设计、CLI 示例、安全与兼容性说明、恢复方法、版本更新记录。同步注明支持环境、默认行为、已知限制和未验证场景。
 

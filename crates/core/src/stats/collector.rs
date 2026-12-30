@@ -249,6 +249,16 @@ impl OperationCollector {
         self.counts_json = serde_json::to_string(counts).ok();
     }
 
+    pub(crate) fn set_dedup_metrics(&mut self, metrics: serde_json::Value) {
+        let mut counts = self
+            .counts_json
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+            .unwrap_or_else(|| serde_json::json!({}));
+        counts["dedup"] = metrics;
+        self.counts_json = Some(counts.to_string());
+    }
+
     pub fn set_bytes(&mut self, logical: Option<u64>, cloned: Option<u64>, written: Option<u64>) {
         if logical.is_some() {
             self.logical_bytes = logical;

@@ -9,17 +9,17 @@ use std::{collections::HashMap, fs::File, path::Path, time::Instant};
 
 const MAX_RANGE: u64 = 1024 * 1024 * 1024;
 
-fn changed(message: &str) -> Error {
+pub(super) fn changed(message: &str) -> Error {
     Error::new("SCANNED_FILE_CHANGED", "dedup", message)
 }
 
 /// 持有完整父目录链，防止在比较与克隆之间重命名祖先或替换挂载入口。
-struct Protected {
-    file: File,
+pub(super) struct Protected {
+    pub(super) file: File,
     _parents: Chain,
 }
 
-fn protect(info: &DedupFileInfo, root: &ScanRoot, writable: bool) -> Result<Protected> {
+pub(super) fn protect(info: &DedupFileInfo, root: &ScanRoot, writable: bool) -> Result<Protected> {
     let path = &info.path;
     if !path.starts_with(&root.path) || info.workspace_id != root.workspace_id {
         return Err(crate::unsafe_path("文件不在所选工作空间"));
@@ -58,7 +58,7 @@ fn protect(info: &DedupFileInfo, root: &ScanRoot, writable: bool) -> Result<Prot
     })
 }
 
-fn check_meta(file: &File, expected: &DedupFileInfo) -> Result<()> {
+pub(super) fn check_meta(file: &File, expected: &DedupFileInfo) -> Result<()> {
     let m = inspect_meta_fast(file, false)?;
     if m.dir
         || m.nlinks != 1
@@ -74,7 +74,7 @@ fn check_meta(file: &File, expected: &DedupFileInfo) -> Result<()> {
 }
 
 // 按 VCN 逐段核对，同一连续区间可能由多个检索记录表示。
-fn maps_to(map: &FileExtentSummary, start: u64, count: u64, lcn: u64) -> bool {
+pub(super) fn maps_to(map: &FileExtentSummary, start: u64, count: u64, lcn: u64) -> bool {
     let mut pos = start;
     for run in &map.mappings {
         let end = run.vcn_start + run.clusters;
@@ -124,7 +124,13 @@ fn execute_file(
     let source = protect(src, root(src)?, false)?;
     let target = protect(dst, root(dst)?, true)?;
     let (a, b) = (&source.file, &target.file);
-    if !files_content_equal(a, b, src.logical_bytes)? {
+    if !compare_file_contents(
+        a,
+        b,
+        src.logical_bytes,
+        cancel,
+        &mut report.verification_read_bytes,
+    )? {
         return Err(changed("完整内容不同"));
     }
     let unit = src.cluster_bytes;
@@ -172,7 +178,13 @@ fn execute_file(
     }
     check_meta(a, src)?;
     check_meta(b, dst)?;
-    if !files_content_equal(a, b, src.logical_bytes)? {
+    if !compare_file_contents(
+        a,
+        b,
+        src.logical_bytes,
+        cancel,
+        &mut report.verification_read_bytes,
+    )? {
         return Err(Error::new(
             "CLONE_FAILED",
             "dedup",
@@ -183,14 +195,25 @@ fn execute_file(
     Ok(())
 }
 
-pub(super) fn apply(plan: &mut DedupPlan, roots: &[ScanRoot], cancel: &CancelToken) -> Result<()> {
+pub(super) fn apply(
+    plan: &mut DedupPlan,
+    roots: &[ScanRoot],
+    cancel: &CancelToken,
+    budget: &mut super::resources::Budget,
+    cache: &super::index::Cache,
+) -> Result<()> {
     let start = Instant::now();
     let mut report = DedupExecution::default();
     let files: HashMap<&Path, _> = plan.files.iter().map(|f| (f.path.as_path(), f)).collect();
-    for spans in plan.planned_clones.chunk_by(|a, b| a.target == b.target) {
+    let mut remaining = plan.planned_clones.chunk_by(|a, b| a.target == b.target);
+    while let Some(spans) = remaining.next() {
         let first = &spans[0];
         let previous = report.cloned_bytes;
         let result = cancel.check().and_then(|_| {
+            let dst = files[&first.target.as_path()];
+            // 写前和写后分别完整读取两侧，整组预算不足时不能开始克隆。
+            budget.read(dst.logical_bytes.saturating_mul(4), &dst.path)?;
+            cache.mark(dst, false, &mut plan.warnings);
             execute_file(
                 files[&first.source.as_path()],
                 files[&first.target.as_path()],
@@ -198,7 +221,10 @@ pub(super) fn apply(plan: &mut DedupPlan, roots: &[ScanRoot], cancel: &CancelTok
                 spans,
                 cancel,
                 &mut report,
-            )
+            )?;
+            // execute_file 在保护句柄上复核了身份、时间、映射与内容，只有全部一致才恢复摘要。
+            cache.mark(dst, true, &mut plan.warnings);
+            Ok(())
         });
         if let Err(mut e) = result {
             let busy = matches!(
@@ -223,9 +249,14 @@ pub(super) fn apply(plan: &mut DedupPlan, roots: &[ScanRoot], cancel: &CancelTok
                 continue;
             }
             report.elapsed_ms = start.elapsed().as_millis() as u64;
-            e.data = Some(Box::new(
-                serde_json::json!({"operationId":plan.operation_id,"dryRun":false,"partial":true,"execution":report,"warnings":plan.warnings,"error":e}),
-            ));
+            let targets: Vec<_> = std::iter::once(&first.target)
+                .chain(remaining.map(|group| &group[0].target))
+                .collect();
+            e.data = Some(Box::new(serde_json::json!({
+                "operationId":plan.operation_id,"dryRun":false,"partial":true,
+                "execution":report,"warnings":plan.warnings,"error":e,
+                "remainingScope":{"targets":targets}
+            })));
             return Err(e.at(&first.target));
         }
     }

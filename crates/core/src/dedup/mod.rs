@@ -3,6 +3,12 @@
 mod analyze;
 mod crypto;
 mod execute;
+#[cfg(feature = "experimental-hybrid")]
+mod hybrid;
+mod index;
+mod metrics;
+mod resources;
+pub use resources::{DedupLimits, IndexMode};
 pub mod model;
 mod plan;
 mod scan;
@@ -38,15 +44,23 @@ pub enum DedupScope {
 /// 整文件去重选项。
 #[derive(Clone, Debug)]
 pub struct DedupOptions {
+    #[cfg(feature = "experimental-hybrid")]
+    pub hybrid: bool,
     pub scope: DedupScope,
     pub cancel: CancelToken,
+    pub limits: DedupLimits,
+    pub index: IndexMode,
 }
 
 impl DedupOptions {
     pub fn new(scope: DedupScope) -> Self {
         Self {
+            #[cfg(feature = "experimental-hybrid")]
+            hybrid: false,
             scope,
             cancel: CancelToken::default(),
+            limits: DedupLimits::default(),
+            index: IndexMode::default(),
         }
     }
     pub fn cancel(mut self, cancel: CancelToken) -> Self {

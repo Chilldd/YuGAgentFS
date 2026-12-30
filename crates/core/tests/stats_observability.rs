@@ -1093,3 +1093,73 @@ fn version_comparison_detects_workload_storage_and_runtime_env_mismatch() {
         cmp_partial.caveats
     );
 }
+
+#[test]
+fn dedup_history_compares_only_matching_workloads_and_keeps_partial_confirmations() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = StatsConfig::with_home(dir.path()).unwrap();
+    let mut store = StatsStore::open_write(&cfg).unwrap();
+    let old = sample_build("1", "old", "release");
+    let new = sample_build("2", "new", "release");
+    for (i, build) in [&old, &new, &new, &new, &new, &new].into_iter().enumerate() {
+        let kind = if i == 5 {
+            "workspace.create"
+        } else {
+            "dedup.execute"
+        };
+        let status = if i == 3 {
+            OperationStatus::Failed
+        } else {
+            OperationStatus::Succeeded
+        };
+        let mut ev = sample_event(
+            &format!("s{i}"),
+            build,
+            kind,
+            1 + i as u64 * 86400000,
+            20,
+            status,
+            Some(100),
+            None,
+        );
+        ev.actual_mode = Some("whole-file".into());
+        if i == 2 {
+            ev.logical_bytes = Some(2048);
+        }
+        if i < 4 {
+            ev.counts_json=Some(serde_json::json!({"dedup":{"workspaceIds":["ws-1","ws-2"],"volumes":["vol-1"],"mappedSharedBytes":50,"newlySharedBytes":if i==3{10}else{50},"estimatedReclaimableBytes":50,"hashReadBytes":512}}).to_string());
+        }
+        store.record_operation(build, &ev).unwrap();
+    }
+    let result = yugfs_core::stats::query_dedup(
+        &cfg,
+        &HistoryFilter {
+            limit: 1,
+            ..Default::default()
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(result["totalCount"], 5);
+    assert_eq!(result["items"].as_array().unwrap().len(), 1);
+    assert_eq!(result["totals"]["cowCreationClonedBytes"], 100);
+    assert_eq!(result["totals"]["cumulativeNewlySharedBytes"], 160);
+    assert_eq!(result["totals"]["missingConfirmations"], 1);
+    assert_eq!(result["daily"].as_array().unwrap().len(), 6);
+    assert_eq!(result["comparisons"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        result["comparisons"][0]["builds"][&new.build_id]["samples"],
+        1
+    );
+    let scoped = yugfs_core::stats::query_dedup(
+        &cfg,
+        &HistoryFilter {
+            workspace_id: Some("ws-2".into()),
+            ..Default::default()
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(scoped["totalCount"], 4);
+    assert_eq!(scoped["totals"]["cowCreationClonedBytes"], 0);
+}

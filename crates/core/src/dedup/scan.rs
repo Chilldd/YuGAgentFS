@@ -5,7 +5,7 @@ use super::model::*;
 use super::plan::PhysicalSnapshot;
 use crate::stats::ExtentRun;
 use crate::storage::platform::{
-    Chain, basic, capabilities, dir_entries_with_attrs, id, inspect_meta_fast, is_link,
+    Chain, basic, capabilities, dir_entries_checked, id, inspect_meta_fast, is_link,
     open_scan_entry, verify_inherited_acl, verify_no_extra_streams, volume_guid_of,
 };
 use crate::{CancelToken, Result};
@@ -56,6 +56,7 @@ pub struct ScannedFile {
     pub allocated_bytes: u64,
     pub nlinks: u32,
     pub attrs: u32,
+    pub created: i64,
     pub last_write_time: i64,
     pub change_time: i64,
     pub is_sparse: bool,
@@ -127,6 +128,7 @@ impl CapabilityCache {
 pub fn scan_roots(
     roots: &[ScanRoot],
     managed_root: Option<&Path>,
+    budget: &mut super::resources::Budget,
     cancel: &CancelToken,
 ) -> Result<ScanOutput> {
     let mut out = ScanOutput::default();
@@ -243,8 +245,17 @@ pub fn scan_roots(
         while let Some((dir_path, rel, dir_file)) = stack.pop() {
             cancel.check()?;
             let mut buf = vec![0u64; 8192];
-            let entries = match dir_entries_with_attrs(&dir_file, &mut buf, cancel) {
+            let entries = match dir_entries_checked(&dir_file, &mut buf, cancel, |name| {
+                // 在目录项进入列表前预留路径副本、分组、摘要和输出记录。
+                budget.memory(
+                    4096 + 16 * (dir_path.as_os_str().len() + name.len()) as u64,
+                    &dir_path,
+                )
+            }) {
                 Ok(v) => v,
+                Err(e) if matches!(e.code, "CANCELLED" | "TIMEOUT" | "MEMORY_BUDGET_EXCEEDED") => {
+                    return Err(e);
+                }
                 Err(e) => {
                     out.skipped.push(DedupSkip {
                         path: Some(dir_path.clone()),
@@ -307,8 +318,8 @@ pub fn scan_roots(
                     });
                     continue;
                 }
-                let file_attrs = match basic(&item) {
-                    Ok(b) => b.FileAttributes,
+                let info = match basic(&item) {
+                    Ok(b) => b,
                     Err(e) => {
                         out.skipped.push(DedupSkip {
                             path: Some(full.clone()),
@@ -319,7 +330,7 @@ pub fn scan_roots(
                         continue;
                     }
                 };
-                if file_attrs & ATTR_DIRECTORY != 0 {
+                if info.FileAttributes & ATTR_DIRECTORY != 0 {
                     let dir_key = match id(&item) {
                         Ok(v) => (v.0, v.1),
                         Err(e) => {
@@ -336,6 +347,7 @@ pub fn scan_roots(
                     }
                     continue;
                 }
+                let count = out.files.len();
                 process_file(
                     &full,
                     &item,
@@ -345,9 +357,13 @@ pub fn scan_roots(
                     &mut out,
                     &mut seen_files,
                     &mut file_index_by_id,
+                    info.CreationTime,
                     &mut capability_cache,
                     cancel,
                 )?;
+                if let Some(file) = out.files.get(count) {
+                    budget.memory(file.mappings.len() as u64 * 512, &full)?;
+                }
             }
         }
         // 该根范围内被扫描排除的普通文件数（排除管理区、缓存目录与重解析点目录项）。
@@ -445,6 +461,7 @@ fn process_file(
     out: &mut ScanOutput,
     seen_files: &mut BTreeMap<String, Vec<PathBuf>>,
     file_index_by_id: &mut BTreeMap<String, usize>,
+    created: i64,
     capability_cache: &mut CapabilityCache,
     cancel: &CancelToken,
 ) -> Result<()> {
@@ -636,6 +653,7 @@ fn process_file(
         allocated_bytes,
         nlinks: meta.nlinks,
         attrs: meta.attrs,
+        created,
         last_write_time: meta.mtime,
         change_time: meta.change,
         is_sparse,
@@ -745,6 +763,7 @@ pub fn reopen_unchanged(file: &ScannedFile) -> Result<Option<File>> {
     let fid = id(&f)?;
     let same_id = format!("{:016x}:{}", fid.0, hex_bytes(&fid.1)) == file.file_id;
     if !same_id
+        || basic(&f)?.CreationTime != file.created
         || meta.len != file.logical_bytes
         || meta.attrs != file.attrs
         || meta.mtime != file.last_write_time
@@ -763,6 +782,7 @@ pub fn still_matches(file: &ScannedFile, f: &File) -> Result<bool> {
     let fid = id(f)?;
     Ok(
         format!("{:016x}:{}", fid.0, hex_bytes(&fid.1)) == file.file_id
+            && basic(f)?.CreationTime == file.created
             && meta.len == file.logical_bytes
             && meta.attrs == file.attrs
             && meta.mtime == file.last_write_time

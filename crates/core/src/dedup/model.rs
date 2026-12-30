@@ -114,7 +114,7 @@ pub struct HardlinkAlias {
 }
 
 /// 一对计划中的整文件克隆区间。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlannedClone {
     pub source: PathBuf,
@@ -191,6 +191,10 @@ pub struct DedupSummary {
     pub hardlink_alias_groups: u64,
     pub file_system_groups: u64,
     pub content_groups: u64,
+    #[serde(default)]
+    pub fingerprint_hits: u64,
+    #[serde(default)]
+    pub full_hash_hits: u64,
     pub hash_read_bytes: u64,
     pub quick_fingerprint_read_bytes: u64,
     pub full_hash_read_bytes: u64,
@@ -207,6 +211,9 @@ pub struct DedupSummary {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DedupPlan {
+    #[cfg(feature = "experimental-hybrid")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hybrid: Option<super::hybrid::HybridReport>,
     pub operation_id: String,
     pub mode: String,
     pub dry_run: bool,
@@ -290,6 +297,7 @@ pub struct DedupExecution {
     pub cloned_bytes: u64,
     pub newly_shared_bytes: u64,
     pub verified_files: u64,
+    pub verification_read_bytes: u64,
     pub ranges: Vec<ExecutedRange>,
     pub skipped: Vec<DedupSkip>,
     pub elapsed_ms: u64,

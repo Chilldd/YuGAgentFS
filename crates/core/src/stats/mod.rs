@@ -38,8 +38,8 @@ pub use query::{
     ErrorCodeCount, ExportFormat, HistoryFilter, HistoryPage, MAX_HISTORY_LIMIT,
     OperationKindStats, PruneOptions, PruneReport, SummaryFilter, SummaryGroupBy, SummaryGroupRow,
     SummaryReport, TimeRange, VersionRow, VersionsReport, VolumeGenerationDelta,
-    export_events_stream, parse_timestamp_utc_ms, prune_stats, query_capacity, query_history,
-    query_summary, query_versions,
+    export_events_stream, parse_timestamp_utc_ms, prune_stats, query_capacity, query_dedup,
+    query_history, query_summary, query_versions,
 };
 pub use sample::{
     SampleOptions, SampleReport, collect_and_record_sample, collect_and_record_sample_with_config,

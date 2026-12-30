@@ -185,6 +185,15 @@ pub(crate) fn sha256_file_handle(f: &File) -> Result<String> {
 }
 /// 按固定缓冲逐块比较两个已打开文件句柄的字节内容是否完全一致（仅供异常恢复/回滚核验使用）。
 pub(crate) fn files_content_equal(a: &File, b: &File, expected_len: u64) -> Result<bool> {
+    compare_file_contents(a, b, expected_len, &crate::CancelToken::default(), &mut 0)
+}
+pub(crate) fn compare_file_contents(
+    a: &File,
+    b: &File,
+    expected_len: u64,
+    cancel: &crate::CancelToken,
+    read: &mut u64,
+) -> Result<bool> {
     use std::io::{Read, Seek, SeekFrom};
     let st_a = standard_info(a)?;
     let st_b = standard_info(b)?;
@@ -208,8 +217,11 @@ pub(crate) fn files_content_equal(a: &File, b: &File, expected_len: u64) -> Resu
     let mut remaining = expected_len;
     while remaining > 0 {
         let chunk = remaining.min(buf_a.len() as u64) as usize;
+        cancel.check()?;
         ra.read_exact(&mut buf_a[..chunk])?;
+        *read += chunk as u64;
         rb.read_exact(&mut buf_b[..chunk])?;
+        *read += chunk as u64;
         if buf_a[..chunk] != buf_b[..chunk] {
             return Ok(false);
         }
@@ -797,6 +809,15 @@ pub(crate) fn dir_entries_with_attrs(
     buf: &mut [u64],
     cancel: &super::CancelToken,
 ) -> Result<Vec<(String, u32)>> {
+    dir_entries_checked(f, buf, cancel, |_| Ok(()))
+}
+
+pub(crate) fn dir_entries_checked(
+    f: &File,
+    buf: &mut [u64],
+    cancel: &super::CancelToken,
+    mut reserve: impl FnMut(&str) -> Result<()>,
+) -> Result<Vec<(String, u32)>> {
     let mut entries = vec![];
     let mut first = true;
     loop {
@@ -837,6 +858,7 @@ pub(crate) fn dir_entries_with_attrs(
             let n = String::from_utf16(raw).map_err(|_| unsafe_path("名称编码无效"))?;
             if n != "." && n != ".." {
                 name(&n)?;
+                reserve(&n)?;
                 entries.push((n, entry.FileAttributes));
             }
             if entry.NextEntryOffset == 0 {

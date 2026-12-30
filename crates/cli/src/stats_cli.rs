@@ -33,6 +33,7 @@ pub fn is_subcommand(s: &str) -> bool {
         s,
         "summary"
             | "history"
+            | "dedup"
             | "versions"
             | "compare"
             | "capacity"
@@ -160,7 +161,13 @@ pub fn summary(args: &[String]) -> Result<Value> {
     Ok(json!(report))
 }
 
-pub fn history(args: &[String]) -> Result<Value> {
+pub fn history(args: &[String], dedup: bool) -> Result<Value> {
+    let usage = if dedup {
+        "用法：yugfs stats dedup [--id 操作ID] [--repo 路径] [--workspace ID] [--volume 卷ID] [--days N | --today] [--from 时间] [--to 时间] [--operation 类型] [--app-version 版本] [--limit N] [--offset N]"
+    } else {
+        USAGE_HISTORY
+    };
+    let mut id = None;
     let mut days: Option<u64> = None;
     let mut today = false;
     let mut from: Option<u64> = None;
@@ -176,38 +183,29 @@ pub fn history(args: &[String]) -> Result<Value> {
     let mut it = args.iter();
     while let Some(flag) = it.next() {
         if !seen.insert(flag.as_str()) {
-            return Err(invalid_usage(USAGE_HISTORY));
+            return Err(invalid_usage(usage));
         }
         match flag.as_str() {
             "--days" => {
                 days = Some(
-                    next_value(&mut it, USAGE_HISTORY)?
+                    next_value(&mut it, usage)?
                         .parse::<u64>()
-                        .map_err(|_| invalid_usage(USAGE_HISTORY))?,
+                        .map_err(|_| invalid_usage(usage))?,
                 );
             }
             "--today" => today = true,
-            "--from" => {
-                from = Some(stats::parse_timestamp_utc_ms(next_value(
-                    &mut it,
-                    USAGE_HISTORY,
-                )?)?)
-            }
-            "--to" => {
-                to = Some(stats::parse_timestamp_utc_ms(next_value(
-                    &mut it,
-                    USAGE_HISTORY,
-                )?)?)
-            }
-            "--repo" => repo = Some(PathBuf::from(next_value(&mut it, USAGE_HISTORY)?)),
-            "--workspace" => workspace_id = Some(next_value(&mut it, USAGE_HISTORY)?.to_owned()),
-            "--volume" => volume_id = Some(next_value(&mut it, USAGE_HISTORY)?.to_owned()),
-            "--app-version" => app_version = Some(next_value(&mut it, USAGE_HISTORY)?.to_owned()),
-            "--operation" => operation_kind = Some(next_value(&mut it, USAGE_HISTORY)?.to_owned()),
+            "--from" => from = Some(stats::parse_timestamp_utc_ms(next_value(&mut it, usage)?)?),
+            "--to" => to = Some(stats::parse_timestamp_utc_ms(next_value(&mut it, usage)?)?),
+            "--repo" => repo = Some(PathBuf::from(next_value(&mut it, usage)?)),
+            "--workspace" => workspace_id = Some(next_value(&mut it, usage)?.to_owned()),
+            "--volume" => volume_id = Some(next_value(&mut it, usage)?.to_owned()),
+            "--app-version" => app_version = Some(next_value(&mut it, usage)?.to_owned()),
+            "--operation" => operation_kind = Some(next_value(&mut it, usage)?.to_owned()),
+            "--id" if dedup => id = Some(next_value(&mut it, usage)?),
             "--limit" => {
-                let n = next_value(&mut it, USAGE_HISTORY)?
+                let n = next_value(&mut it, usage)?
                     .parse::<u64>()
-                    .map_err(|_| invalid_usage(USAGE_HISTORY))?;
+                    .map_err(|_| invalid_usage(usage))?;
                 if n == 0 || n > MAX_HISTORY_LIMIT {
                     return Err(Error::new(
                         "INVALID_ARGUMENT",
@@ -218,30 +216,30 @@ pub fn history(args: &[String]) -> Result<Value> {
                 limit = n;
             }
             "--offset" => {
-                offset = next_value(&mut it, USAGE_HISTORY)?
+                offset = next_value(&mut it, usage)?
                     .parse::<u64>()
-                    .map_err(|_| invalid_usage(USAGE_HISTORY))?;
+                    .map_err(|_| invalid_usage(usage))?;
             }
-            _ => return Err(invalid_usage(USAGE_HISTORY)),
+            _ => return Err(invalid_usage(usage)),
         }
     }
-    let range = finalize_time_range(days, today, from, to, USAGE_HISTORY)?;
+    let range = finalize_time_range(days, today, from, to, usage)?;
     let cfg = StatsConfig::from_env()?;
-    let page = stats::query_history(
-        &cfg,
-        &HistoryFilter {
-            range,
-            repo,
-            project_id: None,
-            workspace_id,
-            volume_id,
-            app_version,
-            operation_kind,
-            limit,
-            offset,
-        },
-    )?;
-    Ok(json!(page))
+    let filter = HistoryFilter {
+        range,
+        repo,
+        project_id: None,
+        workspace_id,
+        volume_id,
+        app_version,
+        operation_kind,
+        limit,
+        offset,
+    };
+    if dedup {
+        return stats::query_dedup(&cfg, &filter, id);
+    }
+    Ok(json!(stats::query_history(&cfg, &filter)?))
 }
 
 pub fn versions(args: &[String]) -> Result<Value> {
@@ -679,6 +677,70 @@ pub fn show(cmd: &str, v: &Value) {
                 if let Some(s) = n.as_str() {
                     println!("提示：{s}");
                 }
+            }
+        }
+        "stats dedup" => {
+            let t = &v["totals"];
+            println!(
+                "COW 创建克隆 {} B  去重累计确认共享 {} B  缺少确认值 {} 次",
+                t["cowCreationClonedBytes"],
+                t["cumulativeNewlySharedBytes"],
+                t["missingConfirmations"]
+            );
+            let bytes = |n: &Value| {
+                n.as_u64()
+                    .map_or_else(|| "未知".into(), |n| format!("{n} B"))
+            };
+            for row in v["latestByScope"].as_array().into_iter().flatten() {
+                println!(
+                    "最近采样 {}  工作空间 {}  映射共享 {}",
+                    row["sampledAtUtcMs"],
+                    row["scope"]["workspaceIds"],
+                    bytes(&row["mappedSharedBytes"])
+                );
+            }
+            for row in v["daily"].as_array().into_iter().flatten() {
+                println!(
+                    "UTC 日起点 {}  确认新增 {}",
+                    row["dayUtcMs"],
+                    bytes(&row["totals"]["cumulativeNewlySharedBytes"])
+                );
+            }
+            for row in v["comparisons"].as_array().into_iter().flatten() {
+                let condition = &row["condition"];
+                println!(
+                    "同条件对照 {} {}  工作空间 {}",
+                    condition["kind"], condition["mode"], condition["scope"]["workspaceIds"]
+                );
+                if let Some(builds) = row["builds"].as_object() {
+                    for (id, b) in builds {
+                        println!(
+                            "  {}  {} 次  P50 {} ms  P95 {} ms  {}",
+                            id,
+                            b["samples"],
+                            b["latency"]["p50Ms"],
+                            b["latency"]["p95Ms"],
+                            if b["lowSampleCount"] == true {
+                                "样本较少"
+                            } else {
+                                ""
+                            }
+                        );
+                    }
+                }
+            }
+            for row in v["items"].as_array().into_iter().flatten() {
+                let e = &row["event"];
+                let m = &row["metrics"];
+                println!(
+                    "{} {} {} {} ms  预计减少 {}  确认新增 {}",
+                    e["operationId"].as_str().unwrap_or(""),
+                    e["kind"],
+                    e["status"],
+                    e["durationMs"],
+                    bytes(&m["estimatedReclaimableBytes"]),
+                    bytes(&m["newlySharedBytes"])
+                );
             }
         }
         "stats history" => {

@@ -1,0 +1,5 @@
+{"mode":"B","round":"B0","create":62.096,"build":2.985,"seqRead":0.432,"randomRead":0.2742,"firstWrite":0.0079,"seqWrite":0.6209,"randomWrite":0.3588,"capacity":[139593560064,343634010112,66167177216]}
+{"mode":"B","round":"B1","create":73.631,"build":1.808,"seqRead":0.4565,"randomRead":0.3055,"firstWrite":0.0099,"seqWrite":0.5154,"randomWrite":0.4649,"capacity":[139590336512,343633879040,66167308288]}
+{"mode":"B","round":"B2","create":65.305,"build":1.869,"seqRead":0.3715,"randomRead":0.254,"firstWrite":0.0065,"seqWrite":0.4541,"randomWrite":0.3459,"capacity":[139604811776,343633551360,66167635968]}
+{"mode":"B","round":"B3","create":62.783,"build":2.881,"seqRead":0.4499,"randomRead":0.3022,"firstWrite":0.0092,"seqWrite":0.5532,"randomWrite":0.4059,"capacity":[139601739776,343633485824,66167701504]}
+{"mode":"B","round":"B4","create":76.777,"build":1.303,"seqRead":0.5602,"randomRead":0.2687,"firstWrite":0.0071,"seqWrite":0.4654,"randomWrite":0.5457,"capacity":[139598667776,343633416192,66167767040]}

@@ -1035,3 +1035,468 @@ fn interrupted_clone_resumes_at_unshared_ranges() {
     assert_eq!(report.ranges[0].offset, 16384);
     assert_eq!(hash(&dst), digest);
 }
+
+#[test]
+#[ignore = "仅在隔离的 ReFS 工作空间与临时 HOME 运行"]
+fn incremental_index_and_resource_limits() {
+    use yugfs_core::dedup::IndexMode;
+    let _guard = env_lock();
+    let home = prepare_isolated_home();
+    let temp = sandbox();
+    let engine = Engine::new();
+    let repo = init_repo(temp.path(), "repo");
+    workspace::init(&repo, Some(&temp.path().join("mgmt")), false).unwrap();
+    let ws = create_ws(&engine, &repo, "cache");
+    let a = ws.join("a.bin");
+    let b = ws.join("b.bin");
+    let c = ws.join("c.bin");
+    for p in [&a, &b, &c] {
+        write_pattern(p, 16384, 11);
+    }
+    let mut opts = DedupOptions::new(DedupScope::Workspaces {
+        repo: repo.clone(),
+        project: None,
+        targets: vec![ws.display().to_string()],
+    });
+    opts.limits.threads = 2;
+    let plan = |o: &DedupOptions| engine.plan_dedup(o).unwrap();
+    let cold = plan(&opts);
+    assert_eq!(cold.summary.hash_read_bytes, 3 * (8192 + 16384));
+    let warm = plan(&opts);
+    assert_eq!(warm.summary.hash_read_bytes, 0, "{:?}", warm.warnings);
+    assert_eq!(warm.summary.full_hash_hits, 3);
+    let mut uncached = opts.clone();
+    uncached.index = IndexMode::Disabled;
+    assert_eq!(warm.planned_clones, plan(&uncached).planned_clones);
+    let db = fs::read_dir(home.path().join("dedup"))
+        .unwrap()
+        .flatten()
+        .map(|f| f.path())
+        .find(|p| p.extension().is_some_and(|e| e == "sqlite"))
+        .unwrap();
+    let open = || rusqlite::Connection::open(&db).unwrap();
+    let count = || {
+        open()
+            .query_row("SELECT count(*) FROM files WHERE size=16384", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap()
+    };
+    assert_eq!(count(), 3);
+    // 子进程在事务中退出，下一次分析必须读到上次提交的记录。
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "interrupt_index_write", "--ignored"])
+        .env("YUGFS_TEST_INDEX", &db)
+        .status()
+        .unwrap();
+    assert_eq!(child.code(), Some(71));
+    assert_eq!(plan(&opts).summary.hash_read_bytes, 0);
+    // 模拟 FileId 再用、算法变更与上次执行中断。
+    for change in ["created=created-1", "version=0", "status='pending'"] {
+        open()
+            .execute(
+                &format!("UPDATE files SET {change} WHERE path LIKE '%a.bin'"),
+                [],
+            )
+            .unwrap();
+        assert_eq!(plan(&opts).summary.hash_read_bytes, 8192 + 16384);
+    }
+    let renamed = ws.join("renamed.bin");
+    fs::rename(&a, &renamed).unwrap();
+    let after = plan(&opts);
+    assert_eq!(after.planned_clones, plan(&uncached).planned_clones);
+    assert_eq!(
+        open()
+            .query_row(
+                "SELECT count(*) FROM files WHERE path LIKE '%renamed.bin'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        1
+    );
+    write_pattern(&c, 16384, 22);
+    let changed = plan(&opts);
+    assert_eq!(changed.summary.hash_read_bytes, 8192);
+    assert_eq!(changed.planned_clones, plan(&uncached).planned_clones);
+    // 模拟格式正确但内容错误的缓存，写前比较仍须拦住不同内容。
+    let original = hash(&c);
+    open()
+        .execute_batch(
+            "UPDATE files SET
+        quick=(SELECT quick FROM files WHERE path LIKE '%b.bin'),
+        full_hash=(SELECT full_hash FROM files WHERE path LIKE '%b.bin')
+        WHERE path LIKE '%c.bin'",
+        )
+        .unwrap();
+    let guarded = engine
+        .execute_dedup_offline(&opts)
+        .unwrap()
+        .execution
+        .unwrap();
+    assert!(
+        guarded
+            .skipped
+            .iter()
+            .any(|s| s.reason == "SCANNED_FILE_CHANGED")
+    );
+    assert_eq!(hash(&c), original);
+    assert_eq!(hash(&renamed), hash(&b));
+    // 恢复两份独立的相同文件，让后面的预算测试仍有待克隆区间。
+    write_pattern(&b, 16384, 11);
+    plan(&opts);
+    fs::remove_file(&c).unwrap();
+    // 遍历期间的共享冲突不能让缺失项被误清理。
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let _busy = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&b)
+            .unwrap();
+        assert!(!plan(&opts).summary.complete);
+        assert_eq!(count(), 3);
+        let mut partial = opts.clone();
+        partial.index = IndexMode::Rebuild;
+        assert!(!plan(&partial).summary.complete);
+        assert_eq!(count(), 3);
+    }
+    let mut interrupted = opts.clone();
+    interrupted.index = IndexMode::Rebuild;
+    interrupted.limits.read_bytes = 1;
+    assert_eq!(
+        engine.plan_dedup(&interrupted).unwrap_err().code,
+        "READ_BUDGET_EXCEEDED"
+    );
+    assert_eq!(count(), 3);
+    let mut limited = opts.clone();
+    limited.limits.read_bytes = 0;
+    assert_eq!(
+        engine.execute_dedup_offline(&limited).unwrap_err().code,
+        "READ_BUDGET_EXCEEDED"
+    );
+    assert_eq!(plan(&opts).summary.planned_clone_bytes, 16384);
+    assert_eq!(count(), 2);
+    let lock = open();
+    lock.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let fallback = plan(&opts);
+    assert!(fallback.warnings.iter().any(|w| w.contains("索引不可用")));
+    assert_eq!(fallback.summary.hash_read_bytes, 2 * (8192 + 16384));
+    drop(lock);
+    fs::write(&db, b"broken sqlite").unwrap();
+    assert!(
+        plan(&opts)
+            .warnings
+            .iter()
+            .any(|w| w.contains("索引不可用"))
+    );
+    let mut rebuild = opts.clone();
+    rebuild.index = IndexMode::Rebuild;
+    assert_eq!(plan(&rebuild).summary.hash_read_bytes, 2 * (8192 + 16384));
+    assert_eq!(plan(&opts).summary.hash_read_bytes, 0);
+    for (arg, err) in [
+        ("--timeout-ms", "TIMEOUT"),
+        ("--memory-limit-bytes", "MEMORY_BUDGET_EXCEEDED"),
+        ("--read-budget-bytes", "READ_BUDGET_EXCEEDED"),
+    ] {
+        let (code, json, _, _) = run_cli(
+            &ws,
+            home.path(),
+            &["dedup", "--no-index", arg, "0", "--json"],
+        );
+        assert_eq!(code, 1);
+        let data = json.unwrap();
+        assert_eq!(data["error"]["code"], err, "{data}");
+        assert_eq!(data["data"]["partial"], true);
+        assert_eq!(data["data"]["remainingScope"]["repo"], ".");
+    }
+    limited.limits.read_bytes = 4 * 16384;
+    let run = engine
+        .execute_dedup_offline(&limited)
+        .unwrap()
+        .execution
+        .unwrap();
+    assert_eq!(run.verification_read_bytes, 4 * 16384);
+    assert_eq!(run.cloned_bytes, 16384);
+    let again = plan(&opts);
+    assert_eq!(again.summary.hash_read_bytes, 0);
+    assert_eq!(again.summary.planned_clone_bytes, 0);
+    assert_eq!(hash(&renamed), hash(&b));
+}
+
+#[test]
+#[ignore = "增量索引测试专用子进程"]
+fn interrupt_index_write() {
+    let Some(path) = std::env::var_os("YUGFS_TEST_INDEX") else {
+        return;
+    };
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.execute_batch("PRAGMA cache_size=1; BEGIN IMMEDIATE; UPDATE files SET version=-1;")
+        .unwrap();
+    std::process::exit(71);
+}
+
+#[cfg(feature = "experimental-hybrid")]
+#[test]
+#[ignore = "需要隔离 ReFS 卷"]
+fn hybrid_excludes_whole_duplicates_and_preserves_shifted_blocks_and_tail() {
+    let _guard = env_lock();
+    let _home = prepare_isolated_home();
+    let temp = sandbox();
+    let base = temp.path();
+    let engine = Engine::new();
+    let repo = init_repo(base, "repo");
+    workspace::init(&repo, Some(&base.join("mgmt")), false).unwrap();
+    let dir = create_ws(&engine, &repo, "blocks");
+    let mut opts = DedupOptions::new(DedupScope::Project {
+        repo,
+        project: Some(ws_project(&dir)),
+    });
+    opts.hybrid = true;
+    const BLOCK: usize = 65536;
+    let paths = ["a", "b", "c", "d"].map(|name| dir.join(name));
+    for (path, blocks) in paths.iter().zip([
+        &[1, 2, 3, 4, 5][..],
+        &[1, 2, 3, 4, 5],
+        &[1, 2, 9, 4, 5],
+        &[8, 1, 2, 3, 4, 5],
+    ]) {
+        let mut f = File::create(path).unwrap();
+        for byte in blocks {
+            f.write_all(&vec![*byte; BLOCK]).unwrap();
+        }
+        f.write_all(&[42; 123]).unwrap();
+        f.sync_all().unwrap();
+    }
+    let digests = paths.each_ref().map(|p| hash(p));
+    let before = engine.plan_dedup(&opts).unwrap();
+    let h = before.hybrid.unwrap();
+    assert_eq!(h.whole_file_bytes, 5 * BLOCK as u64);
+    assert_eq!(h.additional_bytes, 9 * BLOCK as u64, "{h:#?}");
+    assert_eq!(h.planned_calls, 3, "{h:#?}");
+    let mut limited = opts.clone();
+    limited.limits.read_bytes = BLOCK as u64;
+    let failure = engine.plan_dedup(&limited).unwrap_err();
+    assert_eq!(failure.code, "READ_BUDGET_EXCEEDED");
+    let data = failure.data.unwrap();
+    assert_eq!(data["hybrid"]["hashReadBytes"], BLOCK);
+    assert!(data.get("execution").is_none());
+    assert!(h.ranges.iter().any(|r| r.source_offset != r.target_offset));
+    assert_eq!(paths.each_ref().map(|p| hash(p)), digests);
+    let after = engine.execute_dedup_offline(&opts).unwrap();
+    let e = after.execution.unwrap();
+    let actual = after.hybrid.as_ref().unwrap();
+    assert_eq!(actual.actual_calls, 3);
+    assert_eq!(actual.remaining_calls, 0);
+    assert_eq!(actual.confirmed_bytes, h.additional_bytes);
+    assert_eq!(e.newly_shared_bytes, h.total_bytes, "{e:#?}");
+    assert!(e.skipped.is_empty());
+    assert!(
+        after
+            .hybrid
+            .unwrap()
+            .ranges
+            .iter()
+            .all(|r| r.actual_extents.is_some())
+    );
+    assert_eq!(paths.each_ref().map(|p| hash(p)), digests);
+    let again = engine.execute_dedup_offline(&opts).unwrap();
+    assert!(
+        !again.warnings.iter().any(|w| w.contains("索引不可用")),
+        "{:?}",
+        again.warnings
+    );
+    assert_eq!(again.hybrid.unwrap().planned_calls, 0);
+    assert_eq!(again.execution.unwrap().cloned_bytes, 0);
+}
+
+#[cfg(all(feature = "experimental-hybrid", feature = "fault-injection"))]
+#[test]
+#[ignore = "需要隔离 ReFS 卷"]
+fn hybrid_retries_only_independent_sources_and_resumes_after_partial_write() {
+    use yugfs_core::fault::{self, FaultKind};
+    let _guard = env_lock();
+    let _home = prepare_isolated_home();
+    let temp = sandbox();
+    let base = temp.path();
+    let engine = Engine::new();
+    let repo = init_repo(base, "repo");
+    workspace::init(&repo, Some(&base.join("mgmt")), false).unwrap();
+    let dir = create_ws(&engine, &repo, "blocks");
+    let mut opts = DedupOptions::new(DedupScope::Project {
+        repo,
+        project: Some(ws_project(&dir)),
+    });
+    opts.hybrid = true;
+    let paths = ["a", "b", "c"].map(|p| dir.join(p));
+    for (p, blocks) in paths
+        .iter()
+        .zip([[1, 1, 2, 3, 4], [5, 6, 7, 8, 9], [1, 5, 2, 6, 0]])
+    {
+        let mut f = File::create(p).unwrap();
+        for byte in blocks {
+            f.write_all(&vec![byte; 65536]).unwrap();
+        }
+        f.sync_all().unwrap();
+    }
+    let digests = paths.each_ref().map(|p| hash(p));
+    let expected = engine.plan_dedup(&opts).unwrap().hybrid.unwrap();
+    assert_eq!(expected.planned_calls, 4);
+    let guard = fault::once("storage.duplicate_range", FaultKind::IoError(347));
+    let limit = engine.execute_dedup_offline(&opts).unwrap();
+    drop(guard);
+    assert_eq!(limit.hybrid.unwrap().ranges[0].source_offset, 65536);
+    assert_eq!(limit.execution.unwrap().newly_shared_bytes, 4 * 65536);
+    assert_eq!(paths.each_ref().map(|p| hash(p)), digests);
+    // 重写目标后只给一次提交机会。主本中没有第二个值为 5 的独立块。
+    let data = fs::read(&paths[2]).unwrap();
+    let mut f = File::create(&paths[2]).unwrap();
+    f.write_all(&data).unwrap();
+    f.sync_all().unwrap();
+    drop(f);
+    let guard = fault::after("storage.duplicate_range", 1, FaultKind::IoError(347));
+    let partial = engine
+        .execute_dedup_offline(&opts)
+        .unwrap()
+        .execution
+        .unwrap();
+    drop(guard);
+    assert_eq!(partial.newly_shared_bytes, 65536);
+    assert_eq!(partial.skipped[0].reason, "reference-limit");
+    let guard = fault::after("storage.duplicate_range", 1, FaultKind::DiskFull);
+    let failure = engine.execute_dedup_offline(&opts).unwrap_err();
+    drop(guard);
+    assert_eq!(
+        failure.data.unwrap()["execution"]["newlySharedBytes"],
+        65536
+    );
+    let resumed = engine.execute_dedup_offline(&opts).unwrap();
+    assert_eq!(resumed.execution.unwrap().newly_shared_bytes, 2 * 65536);
+    assert_eq!(paths.each_ref().map(|p| hash(p)), digests);
+}
+
+#[cfg(all(feature = "experimental-hybrid", feature = "fault-injection"))]
+#[test]
+#[ignore = "需要隔离 ReFS 卷"]
+fn hybrid_saturated_source_is_not_retried_for_the_next_target() {
+    use yugfs_core::fault::{self, FaultKind};
+    let _guard = env_lock();
+    let _home = prepare_isolated_home();
+    let temp = sandbox();
+    let base = temp.path();
+    let engine = Engine::new();
+    let repo = init_repo(base, "repo");
+    workspace::init(&repo, Some(&base.join("mgmt")), false).unwrap();
+    let dir = create_ws(&engine, &repo, "blocks");
+    let mut opts = DedupOptions::new(DedupScope::Project {
+        repo,
+        project: Some(ws_project(&dir)),
+    });
+    opts.hybrid = true;
+    for (name, byte) in [("a", 1), ("b", 2), ("c", 3)] {
+        let mut f = File::create(dir.join(name)).unwrap();
+        f.write_all(&vec![42; 65536]).unwrap();
+        f.write_all(&vec![byte; 3 * 65536]).unwrap();
+        f.sync_all().unwrap();
+    }
+    let guard = fault::once("storage.duplicate_range", FaultKind::IoError(347));
+    let result = engine.execute_dedup_offline(&opts).unwrap();
+    drop(guard);
+    let h = result.hybrid.unwrap();
+    assert_eq!(h.planned_calls, 2);
+    assert_eq!(h.actual_calls, 2);
+    assert_eq!(h.remaining_calls, 1);
+    assert_eq!(h.confirmed_bytes, 65536);
+    assert_eq!(h.ranges[1].source, h.ranges[0].target);
+    assert_eq!(
+        result.execution.unwrap().skipped[0].reason,
+        "reference-limit"
+    );
+}
+
+#[test]
+#[ignore = "需要隔离 ReFS 卷和临时统计目录"]
+fn dedup_history_keeps_confirmations_separate_from_latest_mapping() {
+    let _guard = env_lock();
+    let home = prepare_isolated_home();
+    let temp = sandbox();
+    let base = temp.path();
+    let engine = Engine::new();
+    let repo = init_repo(base, "repo");
+    workspace::init(&repo, Some(&base.join("mgmt")), false).unwrap();
+    let a = create_ws(&engine, &repo, "left");
+    let b = create_ws(&engine, &repo, "right");
+    let cli = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_yugfs"))
+            .current_dir(&repo)
+            .env("YUGFS_HOME", home.path())
+            .env("YUGFS_STATS", "on")
+            .args(args)
+            .arg("--json")
+            .output()
+            .unwrap();
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(out.status.success() && v["success"] == true, "{v}");
+        v["data"].clone()
+    };
+    let run = || {
+        cli(&[
+            "dedup",
+            "--workspace",
+            a.to_str().unwrap(),
+            "--workspace",
+            b.to_str().unwrap(),
+            "--execute",
+            "--offline",
+        ])
+    };
+    let src = a.join("artifact");
+    let dst = b.join("artifact");
+    write_pattern(&src, 65536, 21);
+    write_pattern(&dst, 65536, 21);
+    let first = run();
+    assert_eq!(first["execution"]["newlySharedBytes"], 65536);
+    assert_eq!(first["persisted"], true, "{}", first["warnings"]);
+    let id = first["operationId"].as_str().unwrap();
+    let detail = cli(&["stats", "dedup", "--id", id]);
+    assert_eq!(detail["totalCount"], 1, "{detail}");
+    let m = &detail["items"][0]["metrics"];
+    assert_eq!(m["newlySharedBytes"], 65536, "{m}");
+    assert_eq!(
+        m["volumeSamples"][0]["mappedPhysicalDeltaBytes"], -65536,
+        "{m}"
+    );
+    assert!(
+        m["volumeSamples"][0]["volumeFreeDeltaBytes"].is_number(),
+        "{m}"
+    );
+    assert!(m["resources"]["processPeakWorkingSetBytes"].is_number());
+    assert_eq!(m["fullHashCandidates"], 2);
+    assert_eq!(m["volumeSamples"][0]["unallocatedOrDelayedDeltaBytes"], 0);
+    assert_eq!(
+        cli(&["stats", "dedup", "--repo", repo.to_str().unwrap()])["totalCount"],
+        1
+    );
+    let ws = m["workspaceIds"][0].as_str().unwrap();
+    write_pattern(&dst, 65536, 21);
+    assert_eq!(run()["execution"]["newlySharedBytes"], 65536);
+    let page = cli(&["stats", "dedup", "--workspace", ws, "--limit", "1"]);
+    assert_eq!(page["totalCount"], 2);
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
+    assert_eq!(page["totals"]["cumulativeNewlySharedBytes"], 131072);
+    assert_eq!(
+        page["latestByScope"][0]["mappedSharedBytes"],
+        m["mappedSharedBytes"]
+    );
+    write_pattern(&dst, 65536, 22);
+    let _ = run();
+    let latest = cli(&["stats", "dedup"]);
+    assert_eq!(latest["totals"]["cumulativeNewlySharedBytes"], 131072);
+    assert_eq!(
+        latest["latestByScope"][0]["mappedSharedBytes"]
+            .as_u64()
+            .unwrap()
+            + 65536,
+        m["mappedSharedBytes"].as_u64().unwrap()
+    );
+}

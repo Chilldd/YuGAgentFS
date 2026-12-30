@@ -83,8 +83,14 @@ pub enum HardlinkPolicy {
     PreserveInternal,
 }
 #[derive(Default, Clone, Debug)]
-pub struct CancelToken(Arc<AtomicBool>);
+pub struct CancelToken(Arc<AtomicBool>, Option<std::time::Instant>);
 impl CancelToken {
+    pub(crate) fn with_timeout(&self, timeout: Option<std::time::Duration>) -> Self {
+        Self(
+            self.0.clone(),
+            timeout.and_then(|t| std::time::Instant::now().checked_add(t)),
+        )
+    }
     pub fn cancel(&self) {
         self.0.store(true, Ordering::Release)
     }
@@ -94,6 +100,11 @@ impl CancelToken {
     pub(crate) fn check(&self) -> Result<()> {
         if self.is_cancelled() {
             Err(Error::new("CANCELLED", "scan", "操作已取消"))
+        } else if self
+            .1
+            .is_some_and(|deadline| std::time::Instant::now() >= deadline)
+        {
+            Err(Error::new("TIMEOUT", "dedup", "去重超时，剩余范围未处理"))
         } else {
             Ok(())
         }

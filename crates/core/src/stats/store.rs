@@ -259,7 +259,7 @@ impl StatsConfig {
     }
 }
 
-fn resolve_home_dir() -> Result<PathBuf> {
+pub(crate) fn resolve_home_dir() -> Result<PathBuf> {
     let raw = if let Some(v) = std::env::var_os("YUGFS_HOME") {
         PathBuf::from(v)
     } else {

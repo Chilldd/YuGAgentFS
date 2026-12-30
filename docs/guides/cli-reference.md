@@ -46,8 +46,10 @@ yugfs dedup --project KEY --mode whole-file --execute --offline
 - 只接受 `--project KEY`（仅匹配该项目登记的工作空间）或可重复的 `--workspace ID`（`workspaceId`、绝对路径、目录名或名称，须在当前卷受管记录中唯一匹配）；不接受任意位置路径，不跟随重解析点，不扩大同卷发现。扫描前还会校验管理根登记身份、工作空间目录身份、记录状态和来源（Git worktree 登记或普通目录派生记录），失效或被替换的记录只报告跳过，不参与扫描。
 - 统计口径：`summary.logicalDuplicateBytes`（同内容组扣除一份代表后的重复逻辑长度）、`summary.alreadySharedBytes`（分析时已共享的重复逻辑区间）、`summary.plannedCloneBytes`（拟克隆完整簇区间）、`summary.estimatedReclaimableBytes`（按卷模拟物理并集前后差，不重复计算组外引用；仅范围内估算，不代表磁盘实际立即回收）。`skipped`、`hardlinks`、`files` 保留逐项原因与映射覆盖（`coverage`、`mappings`、`tailBytes`、`unknownBytes`）。
 - 结果按卷独立：跨卷工作空间或非 ReFS 块克隆卷在工作空间范围中跳过并报告，不跨卷比较或估算。
-- 当前版本不写去重索引；单次操作统计沿用 `stats` 持久化（`persistenceStatus`、`persisted`、`operationStats`），`YUGFS_STATS=off` 时不写统计库。
-- 主要 JSON 字段：`mode`、`dryRun`、`execute`（恒为 `false`）、`readonly`（恒为 `true`）、`scope`、`strategy`、`timings`、`summary`、`volumeEstimates`、`files`、`hardlinks`、`contentGroups`、`plannedClones`、`skipped`、`warnings`、`notes`、`operationStats`。`--json` 载荷符合 `schemas/yugfs-cli-v1.schema.json` 的 `$defs.DedupPlan`；取消时退出码 130 且 `data` 为 `$defs.DedupFailureData`。
+- 即使只分析，也会在 `YUGFS_HOME/dedup` 按工作空间更新 SQLite 索引，保存路径、文件身份、元数据和摘要。可用 `--no-index` 禁用，或用 `--rebuild-index` 隔离所选根的旧库并重新扫描（旧库保留为 `.bak`）。索引锁冲突或损坏时告警并退回无缓存扫描。单次操作统计沿用 `stats` 持久化（`persistenceStatus`、`persisted`、`operationStats`），`YUGFS_STATS=off` 时不写统计库。
+- 例如 `yugfs dedup --project KEY --threads 2 --timeout-ms 60000 --read-budget-bytes 1073741824 --memory-limit-bytes 268435456 --json`。哈希默认单线程，可设 1–32。默认不限时间和内容读取量，默认按 512 MiB 估算扫描记录、映射和缓冲区预算，不限制整个进程的驻留内存。超时、读取或内存预算不足分别返回 `TIMEOUT`、`READ_BUDGET_EXCEEDED`、`MEMORY_BUDGET_EXCEEDED`，退出码 1，停止安排后续工作。`data.remainingScope` 在规划阶段列出需要重扫的请求范围，执行阶段列出中断目标及后续目标。
+- `summary.fingerprintHits` 和 `fullHashHits` 统计复用次数。`summary.hashReadBytes` 只统计新读取的摘要数据。执行前为每个目标预留文件长度四倍的读取量，`execution.verificationReadBytes` 单列前后两次比较双方的实际读取量。
+- 主要 JSON 字段：`mode`、`dryRun`、`execute`、`readonly`、`scope`、`strategy`、`timings`、`summary`、`volumeEstimates`、`files`、`hardlinks`、`contentGroups`、`plannedClones`、`skipped`、`warnings`、`notes`、`operationStats`。`--json` 载荷符合 `schemas/yugfs-cli-v1.schema.json` 的 `$defs.DedupPlan`；取消时退出码 130 且 `data` 为 `$defs.DedupFailureData`。
 - 示例（JSON 摘要片段，真实字段以 schema 为准）：
 ```json
 {
@@ -175,6 +177,7 @@ yugfs stats --deep [--repo 路径] [--all] [--json]
 # 本地 SQLite 历史统计查询、采样、版本对比、导出、状态诊断与裁剪
 yugfs stats summary [--days N | --today] [--from 时间] [--to 时间] [--repo 路径] [--workspace ID] [--volume 卷ID] [--app-version 版本] [--operation 类型] [--group-by project|version] [--json]
 yugfs stats history [--limit N] [--offset N] [--days N | --today] [--from 时间] [--to 时间] [--repo 路径] [--workspace ID] [--volume 卷ID] [--app-version 版本] [--operation 类型] [--json]
+yugfs stats dedup [--id 操作ID] [--limit N] [--offset N] [--days N | --today] [--from 时间] [--to 时间] [--repo 路径] [--workspace ID] [--volume 卷ID] [--app-version 版本] [--operation 类型] [--json]
 yugfs stats versions [--days N | --today] [--from 时间] [--to 时间] [--json]
 yugfs stats compare <旧版本> <新版本> [--operation 类型] [--repo 路径] [--mode 模式] [--profile 构建模式] [--from-commit SHA] [--to-commit SHA] [--days N | --today] [--from 时间] [--to 时间] [--json]
 yugfs stats capacity [--days N | --today] [--from 时间] [--to 时间] [--volume 卷ID] [--json]
@@ -189,6 +192,16 @@ yugfs stats prune --before <YYYY-MM-DD|UTC毫秒> (--dry-run | --yes) [--json]
 > - 统计写入失败诊断独立持久化于 `<YUGFS_HOME>/stats/diagnostics.jsonl`，CLI 退出后仍可通过 `yugfs stats status --json` 追踪。
 
 ---
+
+### 去重历史
+
+`yugfs stats dedup --days 30 --json` 查询已有事件，不打开业务文件。用 `--id` 定位一次操作，或用 `--workspace` 查看包含该工作空间的整次操作。多工作空间的共享量不能全部归给其中一个工作空间。分页仅限制 `items`，其余汇总覆盖所选时间段和筛选条件。
+
+- `totals.cowCreationClonedBytes` 统计成功的 clone、workspace.create 和 workspace.derive 克隆量。`cumulativeNewlySharedBytes` 累计去重执行中已复核的新增共享，包含中断前确认的区间。历史记录缺少确认值时只增加 `missingConfirmations`，不从提交量猜测收益。`daily` 按操作开始时间归入 UTC 日。
+- `latestByScope` 按项目、工作空间集合与卷分别展示最近采样时间和映射共享量。计算方法是范围内去除硬链接别名后，已映射区间长度总和减去卷内物理并集。只覆盖有映射的文件，包含原有 COW 共享。两次各共享 64 KiB，期间重写了第一次的目标，累计可为 128 KiB，实际仍只共享 64 KiB。需要刷新时，对同一范围运行 `yugfs dedup --workspace ID1 --workspace ID2 --dry-run --json`。
+- `items[].metrics.volumeSamples` 包含覆盖数、映射段分布与容量变化。执行后重新读取已提交目标的映射，其他文件沿用停写期间的扫描值。变化量均为结束减开始，物理并集减少为负。活跃、映射不完整或复测失败时不推算物理收益。卷剩余空间和宿主分配量包含其他进程及异步回收影响，无法采集时返回 null。
+- `metrics.summary` 保留整文件统计，快速指纹和完整哈希的命中分母分别见 `fingerprintCandidates` 和 `fullHashCandidates`。`metrics.hashReadBytes` 包含实验模式的块读取量，`verificationReadBytes` 单独计量。CPU 和 I/O 为进程计数差，工作集峰值是进程启动以来的峰值。
+- `comparisons` 只列出至少两个构建都有完整成功样本的分组。匹配范围、操作、策略、构建配置、运行环境、扫描规模、预计收益和索引命中数，按构建列出样本量和耗时分位数。少于 20 次标记样本较少。相同的聚合条件无法证明文件内容、系统负载和缓存状态相同。
 
 ## 5. 受管工作卷管理（`yugfs volume`）
 

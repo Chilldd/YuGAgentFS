@@ -742,17 +742,9 @@ pub fn query_history(cfg: &StatsConfig, filter: &HistoryFilter) -> Result<Histor
     } else {
         "NULL"
     };
+    let projection = event_select(runtime_col);
     let select_sql = format!(
-        "SELECT e.operation_id, e.build_id, b.version, b.git_commit, b.build_profile,
-                e.project_id, p.display_name, e.workspace_id, e.volume_id, e.kind,
-                e.started_at_utc_ms, e.finished_at_utc_ms, e.status, e.duration_ms,
-                e.requested_mode, e.actual_mode, e.clone_supported, e.clone_verified,
-                e.scanned_files, e.logical_bytes, e.cloned_bytes, e.written_bytes, e.partial_bytes,
-                e.recovered_items, e.counts_json, e.timings_json, e.error_code, e.error_stage,
-                {runtime_col}, e.data_complete, e.event_schema_version
-         FROM operation_events e
-         JOIN builds b ON b.build_id = e.build_id
-         LEFT JOIN projects p ON p.project_id = e.project_id
+        "{projection}
          {where_sql}
          ORDER BY e.started_at_utc_ms DESC, e.operation_id DESC
          LIMIT ? OFFSET ?"
@@ -1048,17 +1040,9 @@ pub fn export_events_stream(
     } else {
         "NULL"
     };
+    let projection = event_select(runtime_col);
     let mut sql = format!(
-        "SELECT e.operation_id, e.build_id, b.version, b.git_commit, b.build_profile,
-                e.project_id, p.display_name, e.workspace_id, e.volume_id, e.kind,
-                e.started_at_utc_ms, e.finished_at_utc_ms, e.status, e.duration_ms,
-                e.requested_mode, e.actual_mode, e.clone_supported, e.clone_verified,
-                e.scanned_files, e.logical_bytes, e.cloned_bytes, e.written_bytes, e.partial_bytes,
-                e.recovered_items, e.counts_json, e.timings_json, e.error_code, e.error_stage,
-                {runtime_col}, e.data_complete, e.event_schema_version
-         FROM operation_events e
-         JOIN builds b ON b.build_id = e.build_id
-         LEFT JOIN projects p ON p.project_id = e.project_id
+        "{projection}
          WHERE 1=1"
     );
     let mut params_vec: Vec<SqlValue> = Vec::new();
@@ -1250,6 +1234,24 @@ fn append_event_filters(
         sql.push_str(" AND e.kind = ?");
         params_vec.push(SqlValue::from(kind.to_owned()));
     }
+}
+
+mod dedup_history;
+pub use dedup_history::query_dedup;
+
+fn event_select(runtime_col: &str) -> String {
+    format!(
+        "SELECT e.operation_id, e.build_id, b.version, b.git_commit, b.build_profile,
+                e.project_id, p.display_name, e.workspace_id, e.volume_id, e.kind,
+                e.started_at_utc_ms, e.finished_at_utc_ms, e.status, e.duration_ms,
+                e.requested_mode, e.actual_mode, e.clone_supported, e.clone_verified,
+                e.scanned_files, e.logical_bytes, e.cloned_bytes, e.written_bytes, e.partial_bytes,
+                e.recovered_items, e.counts_json, e.timings_json, e.error_code, e.error_stage,
+                {runtime_col}, e.data_complete, e.event_schema_version
+         FROM operation_events e
+         JOIN builds b ON b.build_id = e.build_id
+         LEFT JOIN projects p ON p.project_id = e.project_id"
+    )
 }
 
 fn map_operation_event_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OperationEvent> {

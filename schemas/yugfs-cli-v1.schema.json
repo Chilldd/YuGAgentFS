@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://yugfs.local/schemas/yugfs-cli-v1.schema.json",
   "title": "YuGAgentFS CLI JSON Output Contract (v1)",
-  "description": "YuGAgentFS CLI `--json` 正式机器消费契约（Schema Version 1）。覆盖全部 46 个现行子命令，以及成功、失败、部分成功、Dry-Run、用户取消（status=cancelled, exit=130）、Recovery、统一请求/实际模式与块克隆验证状态、受管卷三指标空间统计与结构化错误语义。消费端应严格基于结构化字段与稳定退出码判断结果，禁止解析中文 `message`/`warnings`/`reason`/`suggestion` 展示文案。",
+  "description": "YuGAgentFS CLI `--json` 正式机器消费契约（Schema Version 1）。覆盖全部 47 个现行子命令，以及成功、失败、部分成功、Dry-Run、用户取消（status=cancelled, exit=130）、Recovery、统一请求/实际模式与块克隆验证状态、受管卷三指标空间统计与结构化错误语义。消费端应严格基于结构化字段与稳定退出码判断结果，禁止解析中文 `message`/`warnings`/`reason`/`suggestion` 展示文案。",
   "x-exit-codes": {
     "0": {
       "status": "completed",
@@ -373,6 +373,10 @@
       "then": { "properties": { "data": { "$ref": "#/$defs/StatsHistoryPage" } } }
     },
     {
+      "if":{"properties":{"success":{"const":true},"command":{"const":"stats dedup"}},"required":["success","command"]},
+      "then":{"properties":{"data":{"$ref":"#/$defs/DedupHistory"}}}
+    },
+    {
       "if": {
         "properties": { "success": { "const": true }, "command": { "const": "stats versions" } },
         "required": ["success", "command"]
@@ -445,6 +449,7 @@
         "stats",
         "stats summary",
         "stats history",
+        "stats dedup",
         "stats versions",
         "stats compare",
         "stats capacity",
@@ -2147,6 +2152,15 @@
         "notes": { "type": "array", "items": { "type": "string" } }
       }
     },
+    "DedupHistory": {
+      "type": "object",
+      "required": ["statsSchemaVersion","range","totalCount","limit","offset","items","totals","daily","latestByScope","comparisons"],
+      "properties": {
+        "items": {"type":"array","items":{"type":"object","required":["event","metrics"]}},
+        "totals": {"type":"object","required":["cowCreationClonedBytes","cumulativeNewlySharedBytes","missingConfirmations"]},
+        "daily":{"type":"array"}, "latestByScope":{"type":"array"}, "comparisons":{"type":"array"}
+      }
+    },
     "StatsHistoryPage": {
       "type": "object",
       "required": ["statsSchemaVersion", "totalCount", "limit", "offset", "items"],
@@ -2506,6 +2520,8 @@
         "hardlinkAliasGroups": {"type":"integer","minimum":0},
         "fileSystemGroups": {"type":"integer","minimum":0},
         "contentGroups": {"type":"integer","minimum":0},
+        "fingerprintHits": {"type":"integer","minimum":0},
+        "fullHashHits": {"type":"integer","minimum":0},
         "hashReadBytes": {"type":"integer","minimum":0},
         "quickFingerprintReadBytes": {"type":"integer","minimum":0},
         "fullHashReadBytes": {"type":"integer","minimum":0},
@@ -2553,6 +2569,7 @@
       "properties":{
         "clonedBytes":{"type":"integer","minimum":0},
         "newlySharedBytes":{"type":"integer","minimum":0},
+        "verificationReadBytes":{"type":"integer","minimum":0},
         "verifiedFiles":{"type":"integer","minimum":0},
         "elapsedMs":{"type":"integer","minimum":0},
         "skipped":{"type":"array","items":{"$ref":"#/$defs/DedupSkip"}},
@@ -2568,6 +2585,45 @@
         }}
       }
     },
+    "HybridBlockRange": {
+      "type": "object",
+      "required": ["source","target","sourceOffset","targetOffset","length","extentsBefore","predictedExtents","attempts","actualExtents"],
+      "additionalProperties": false,
+      "properties": {
+        "source": {"type":"integer","minimum":0},
+        "target": {"type":"integer","minimum":0},
+        "sourceOffset": {"type":"integer","minimum":0},
+        "targetOffset": {"type":"integer","minimum":0},
+        "length": {"type":"integer","minimum":0},
+        "extentsBefore": {"type":"integer","minimum":0},
+        "predictedExtents": {"type":"integer","minimum":0},
+        "attempts": {"type":"integer","minimum":0},
+        "actualExtents": {"type":["integer","null"]},
+        "continuousExtents": {"type":["integer","null"]}
+      }
+    },
+    "HybridReport": {
+      "type": "object",
+      "required": ["wholeFileBytes","additionalBytes","totalBytes","hashReadBytes","matchedBlocks","plannedCalls","actualCalls","confirmedBytes","remainingCalls","extentLimitSkips","fragmentedBlocks","elapsedMs","mergeRatio","callsPerGib","ranges"],
+      "additionalProperties": false,
+      "properties": {
+        "wholeFileBytes": {"type":"integer","minimum":0},
+        "additionalBytes": {"type":"integer","minimum":0},
+        "totalBytes": {"type":"integer","minimum":0},
+        "hashReadBytes": {"type":"integer","minimum":0},
+        "matchedBlocks": {"type":"integer","minimum":0},
+        "plannedCalls": {"type":"integer","minimum":0},
+        "actualCalls": {"type":"integer","minimum":0},
+        "confirmedBytes": {"type":"integer","minimum":0},
+        "remainingCalls": {"type":"integer","minimum":0},
+        "extentLimitSkips": {"type":"integer","minimum":0},
+        "fragmentedBlocks": {"type":"integer","minimum":0},
+        "elapsedMs": {"type":"integer","minimum":0},
+        "mergeRatio": {"type":"number"},
+        "callsPerGib": {"type":"number"},
+        "ranges": {"type":"array","items":{"$ref":"#/$defs/HybridBlockRange"}}
+      }
+    },
     "DedupPlan": {
       "type": "object",
       "required": ["operationId","mode","dryRun","execute","readonly","scope","strategy","timings","summary","volumeEstimates","files","hardlinks","contentGroups","plannedClones","skipped","warnings","notes","unmanagedWrites","operationStats","persistenceStatus","persisted"],
@@ -2577,6 +2633,7 @@
         "mode": {"type":"string"},
         "dryRun": {"type":"boolean"},
         "execution": {"$ref":"#/$defs/DedupExecution"},
+        "hybrid": {"$ref":"#/$defs/HybridReport"},
         "execute": {"type":"boolean"},
         "readonly": {"type":"boolean"},
         "scope": {"$ref":"#/$defs/DedupScopeReport"},
@@ -2605,6 +2662,15 @@
         "operationId": {"type":"string"},
         "dryRun": {"type":"boolean"},
         "execution": {"$ref":"#/$defs/DedupExecution"},
+        "hybrid": {"$ref":"#/$defs/HybridReport"},
+        "remainingScope": {
+          "type":"object", "additionalProperties":false,
+          "properties":{
+            "repo":{"type":"string"}, "project":{"type":["string","null"]},
+            "workspaces":{"type":"array","items":{"type":"string"}},
+            "targets":{"type":"array","items":{"type":"string"}}
+          }
+        },
         "partial": {"type":"boolean"},
         "warnings": {"type":"array","items":{"type":"string"}},
         "error": {"$ref":"#/$defs/StructuredError"}

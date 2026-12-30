@@ -5,6 +5,7 @@ edition.workspace = true
 publish = false
 
 [features]
+experimental-hybrid = ["yugfs-core/experimental-hybrid"]
 fault-injection = ["yugfs-core/fault-injection"]
 
 [dependencies]
@@ -15,3 +16,4 @@ windows = { workspace = true, features = ["Win32_System_Console"] }
 [dev-dependencies]
 sha2 = "0.10"
 tempfile.workspace = true
+rusqlite.workspace = true

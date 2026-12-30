@@ -37,7 +37,7 @@
 | [功能清单](features.md) | 按模块梳理已实现能力、外部工具透明兼容性实测矩阵与安全边界 |
 | [产品需求文档](requirements.md) | 通用轻量化工作空间定位、核心架构原则、功能需求与非目标 |
 | [待开发与路线图](roadmap.md) | 里程碑完成度、P0 稀疏 VHDX 在线回收规划与剩余风险清单 |
-| [主动内容去重开发计划](active-deduplication-plan.md) | 整文件与 64 KiB 混合去重的安全边界、收益口径、实施阶段和验收条件（规划中） |
+| [主动内容去重开发计划](active-deduplication-plan.md) | 整文件与 64 KiB 混合去重的安全边界、收益口径、实施阶段和验收条件，见[首版验收报告](experiments/whole-file-acceptance.md) |
 
 ### 3. 架构与详细设计（`docs/design/`）
 

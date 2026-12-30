@@ -371,6 +371,7 @@ fn schema_document_declares_all_commands_and_exit_codes() {
         "stats",
         "stats summary",
         "stats history",
+        "stats dedup",
         "stats versions",
         "stats compare",
         "stats capacity",
@@ -577,6 +578,16 @@ fn workspace_and_baseline_cli_contracts() {
 
     // dedup 只读规划：参数错误、互斥、禁用选项与任意路径拒绝均为退出码 2。
     let dedup_cases: &[(&[&str], &str)] = &[
+        (&["dedup", "--threads", "0"], "去重线程数"),
+        #[cfg(not(feature = "experimental-hybrid"))]
+        (&["dedup", "--mode", "hybrid-64k"], "未开放混合模式"),
+        (
+            &["dedup", "--mode", "whole-file", "--mode", "whole-file"],
+            "--mode 只能指定一次",
+        ),
+        (&["dedup", "--threads", "33"], "去重线程数"),
+        (&["dedup", "--no-index", "--rebuild-index"], "索引选项互斥"),
+        (&["dedup", "--read-budget-bytes", "-1"], "用法"),
         (
             &["dedup", "--project", "demo", "--workspace", "ws-1"],
             "参数冲突",
@@ -1643,6 +1654,7 @@ fn all_core_serializable_payloads_match_formal_schema() {
         cloned_bytes: 8192,
         newly_shared_bytes: 8192,
         verified_files: 1,
+        verification_read_bytes: 32768,
         ranges: vec![yugfs_core::dedup::ExecutedRange {
             target: "sample.bin".into(),
             offset: 0,
@@ -1654,6 +1666,15 @@ fn all_core_serializable_payloads_match_formal_schema() {
         ..Default::default()
     });
     assert_matches_schema(&envelope_ok("dedup", json!(executed)), "dedup execution");
+    #[cfg(feature = "experimental-hybrid")]
+    {
+        executed.mode = "hybrid-64k".into();
+        executed.strategy.mode = executed.mode.clone();
+        executed.strategy.whole_file_only = false;
+        executed.strategy.block_size = 65536;
+        executed.hybrid = Some(Default::default());
+        assert_matches_schema(&envelope_ok("dedup", json!(executed)), "hybrid execution");
+    }
     let dedup_failure = DedupFailureData {
         operation_id: "op-dedup-cancel-1".into(),
         dry_run: true,
@@ -1742,6 +1763,8 @@ fn sample_dedup_plan() -> DedupPlan {
         already_shared_clusters: 0,
     };
     DedupPlan {
+        #[cfg(feature = "experimental-hybrid")]
+        hybrid: None,
         execution: None,
         operation_id: "op-dedup-1".into(),
         mode: "whole-file".into(),
@@ -1802,6 +1825,8 @@ fn sample_dedup_plan() -> DedupPlan {
             file_system_groups: 1,
             content_groups: 1,
             hash_read_bytes: 24576,
+            fingerprint_hits: 0,
+            full_hash_hits: 1,
             quick_fingerprint_read_bytes: 16384,
             full_hash_read_bytes: 8192,
             fingerprint_bytes: 8192,
@@ -2081,6 +2106,7 @@ fn cli_stats_observability_end_to_end_and_fault_isolation() {
             "stats history",
             vec!["stats", "history", "--limit", "10", "--json"],
         ),
+        ("stats dedup", vec!["stats", "dedup", "--json"]),
         ("stats versions", vec!["stats", "versions", "--json"]),
         (
             "stats compare",

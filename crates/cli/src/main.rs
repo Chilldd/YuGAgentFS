@@ -16,7 +16,7 @@ fn invalid() -> Error {
     Error::new(
         "INVALID_ARGUMENT",
         "arguments",
-        "用法：yugfs --version | init [--repo 路径] [--root 目录] | workspace create|derive|apply|stats|list|info|remove|recover|prune-git|lease ... | snapshot create|list|info|restore|remove|prune|recover ... | baseline create|list|info|remove|prune|recover|apply ... | stats [--repo 路径] [--all] [--deep] | stats summary|history|versions|compare|capacity|sample|export|status|prune ... | dedup [--project KEY | --workspace ID ...] [--dry-run | --execute --offline] | doctor [源 目标] | clone 源 目标 [--mode clone|clone-only|copy|auto] [--threads N] [--dry-run] | volume list|info ID|mount ID [--home 路径]|create 路径 --size 52GB [--auto-mount]|recover [--dry-run] [--home 路径] [ID]|compact-preflight ID [--home 路径]|automount enable|disable|status ID。均支持 --json",
+        "用法：yugfs --version | init [--repo 路径] [--root 目录] | workspace create|derive|apply|stats|list|info|remove|recover|prune-git|lease ... | snapshot create|list|info|restore|remove|prune|recover ... | baseline create|list|info|remove|prune|recover|apply ... | stats [--repo 路径] [--all] [--deep] | stats summary|history|dedup|versions|compare|capacity|sample|export|status|prune ... | dedup [--project KEY | --workspace ID ...] [--dry-run | --execute --offline] | doctor [源 目标] | clone 源 目标 [--mode clone|clone-only|copy|auto] [--threads N] [--dry-run] | volume list|info ID|mount ID [--home 路径]|create 路径 --size 52GB [--auto-mount]|recover [--dry-run] [--home 路径] [ID]|compact-preflight ID [--home 路径]|automount enable|disable|status ID。均支持 --json",
     )
 }
 fn cancellation() -> Result<CancelToken> {
@@ -110,7 +110,8 @@ fn execute(args: &[String]) -> Result<Value> {
         [cmd, sub, opts @ ..] if cmd == "stats" && stats_cli::is_subcommand(sub) => {
             match sub.as_str() {
                 "summary" => stats_cli::summary(opts),
-                "history" => stats_cli::history(opts),
+                "history" => stats_cli::history(opts, false),
+                "dedup" => stats_cli::history(opts, true),
                 "versions" => stats_cli::versions(opts),
                 "compare" => stats_cli::compare(opts),
                 "capacity" => stats_cli::capacity(opts),

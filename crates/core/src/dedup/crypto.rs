@@ -4,7 +4,7 @@
 //! 完整哈希：从偏移 0 流式 SHA-256，读取字节数计入 `full_hash_read_bytes`。
 //! 本模块只使用只读句柄，不修改文件内容或时间。
 
-use crate::storage::platform::{sha256_file_handle, standard_info};
+use crate::storage::platform::standard_info;
 use crate::{Error, Result, storage::CancelToken};
 use sha2::{Digest, Sha256};
 use std::fs::File;
@@ -63,7 +63,19 @@ pub fn full_hash(file: &File, expected_len: u64, cancel: &CancelToken) -> Result
             "扫描期间文件长度发生变化",
         ));
     }
-    let hex = sha256_file_handle(file)?;
+    let mut reader = file;
+    reader.seek(SeekFrom::Start(0))?;
+    let mut hash = Sha256::new();
+    let mut buf = vec![0; 256 * 1024];
+    let mut remaining = expected_len;
+    while remaining > 0 {
+        cancel.check()?;
+        let n = remaining.min(buf.len() as u64) as usize;
+        reader.read_exact(&mut buf[..n])?;
+        hash.update(&buf[..n]);
+        remaining -= n as u64;
+    }
+    let hex = format!("{:x}", hash.finalize());
     Ok((hex, expected_len))
 }
 

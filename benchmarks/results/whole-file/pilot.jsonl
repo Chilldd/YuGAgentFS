@@ -1,0 +1,2 @@
+{"mode":"A","round":"A0","create":0.986,"build":1.618,"seqRead":0.4898,"randomRead":0.3193,"firstWrite":0.0075,"seqWrite":0.5165,"randomWrite":0.4044,"capacity":[139595730944,343633424384,66167767040]}
+{"mode":"B","round":"B0","create":61.921,"build":2.098,"seqRead":0.42,"randomRead":0.2975,"firstWrite":0.0077,"seqWrite":0.519,"randomWrite":0.4171,"capacity":[139605057536,343632306176,66168881152]}

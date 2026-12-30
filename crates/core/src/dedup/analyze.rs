@@ -26,7 +26,8 @@ impl Engine {
             "dedup.analyze"
         });
         let operation_id = collector.operation_id().to_owned();
-        let res = plan_dedup_with(&operation_id, opts, started, execute);
+        let mut samples = super::metrics::Samples::new();
+        let res = plan_dedup_with(&operation_id, opts, started, execute, &mut samples);
         match &res {
             Ok(plan) => {
                 collector.set_modes(Some(&plan.strategy.mode), Some(&plan.strategy.mode));
@@ -44,15 +45,16 @@ impl Engine {
                 if let Some(first) = plan.scope.volumes.first() {
                     collector.set_volume_id(first.volume.clone());
                 }
-                if let Some(project) = &plan.scope.project {
-                    collector.set_project_key(project);
-                }
+
                 if let [first] = plan.scope.roots.as_slice() {
                     collector.set_workspace_id(first.workspace_id.clone());
                 }
             }
             Err(e) => {
-                collector.set_modes(Some("whole-file"), Some("whole-file"));
+                let mode = "whole-file";
+                #[cfg(feature = "experimental-hybrid")]
+                let mode = if opts.hybrid { "hybrid-64k" } else { mode };
+                collector.set_modes(Some(mode), Some(mode));
                 collector.set_clone_flags(Some(true), None);
                 collector.set_data_complete(false);
                 if let Some(bytes) = e
@@ -63,6 +65,17 @@ impl Engine {
                     collector.set_bytes(None, Some(bytes), None);
                 }
             }
+        }
+        if let Some(project) = res
+            .as_ref()
+            .ok()
+            .and_then(|p| p.scope.project.as_ref())
+            .or(samples.project.as_ref())
+        {
+            collector.set_project_key(project);
+        }
+        if samples.enabled {
+            collector.set_dedup_metrics(samples.finish(&res));
         }
         let outcome = collector.finish_with_outcome(&res, |_, _| {});
         match res {
@@ -80,7 +93,11 @@ impl Engine {
                 Ok(plan)
             }
             Err(mut e) => {
-                if e.code == "CANCELLED" && e.data.is_none() {
+                if matches!(
+                    e.code,
+                    "CANCELLED" | "TIMEOUT" | "READ_BUDGET_EXCEEDED" | "MEMORY_BUDGET_EXCEEDED"
+                ) && e.data.is_none()
+                {
                     let data = DedupFailureData {
                         operation_id,
                         dry_run: !execute,
@@ -95,7 +112,17 @@ impl Engine {
                             data: None,
                         },
                     };
-                    e.data = Some(Box::new(serde_json::json!(data)));
+                    let mut data = serde_json::json!(data);
+                    // 规划未完成时没有可执行的子计划，需重扫整个请求范围。
+                    data["remainingScope"] = match &opts.scope {
+                        DedupScope::Workspaces { targets, .. } => {
+                            serde_json::json!({"workspaces":targets})
+                        }
+                        DedupScope::Project { repo, project } => {
+                            serde_json::json!({"repo":repo,"project":project})
+                        }
+                    };
+                    e.data = Some(Box::new(data));
                 }
                 Err(e)
             }
@@ -109,8 +136,10 @@ fn plan_dedup_with(
     opts: &DedupOptions,
     started: Instant,
     execute: bool,
+    samples: &mut super::metrics::Samples,
 ) -> Result<DedupPlan> {
-    let cancel: CancelToken = opts.cancel.clone();
+    let cancel = opts.cancel.with_timeout(opts.limits.timeout);
+    let mut budget = super::resources::Budget::new(&opts.limits)?;
     cancel.check()?;
     let mut timings = DedupTimings::default();
     let (repo_arg, project_arg, targets, kind): (PathBuf, Option<String>, Vec<String>, &str) =
@@ -439,8 +468,14 @@ fn plan_dedup_with(
         ));
     }
     timings.resolve_ms = elapsed(started);
+    samples.start(&roots);
     let scan_start = Instant::now();
-    let mut scan = scan_roots(&roots, Some(&management.root), &cancel)?;
+    if opts.index != super::IndexMode::Disabled {
+        for root in &roots {
+            budget.memory(512 * 1024, &root.path)?;
+        }
+    }
+    let mut scan = scan_roots(&roots, Some(&management.root), &mut budget, &cancel)?;
     scan.skipped.extend(skipped_pre);
     let mut skip_total: u64 = unique_skip_count(&scan.skipped);
     let mut warning_set: Vec<String> = Vec::new();
@@ -494,95 +529,75 @@ fn plan_dedup_with(
     considered.sort_unstable();
     summary.file_system_groups = paired_groups as u64;
     summary.considered_files = considered.len() as u64;
-    // 快速指纹（头尾 4 KiB 或整文件不大于 8 KiB）；读取字节与状态按单评价文件累计。
+    // 快速指纹（头尾 4 KiB 或整文件不大于 8 KiB）；读取字节与状态按文件累计。
     let fp_start = Instant::now();
-    let mut quick: HashMap<usize, String> = HashMap::new();
-    let mut quick_read = 0u64;
-    let mut changed_files: BTreeSet<usize> = BTreeSet::new();
-    for &idx in &considered {
-        cancel.check()?;
-        match fingerprint_file(&scan.files[idx], &cancel, &mut quick_read)? {
-            Ok(hex) => {
-                quick.insert(idx, hex);
-            }
-            Err(Some(reason)) => {
-                scan.skipped.push(DedupSkip {
-                    path: Some(scan.files[idx].path.clone()),
-                    reason: reason.into(),
-                    detail: Some("读取快速指纹时文件状态或权限发生变化".into()),
-                });
-            }
-            Err(None) => {
-                changed_files.insert(idx);
-            }
-        }
-    }
-    for idx in &changed_files {
-        scan.skipped.push(DedupSkip {
-            path: Some(scan.files[*idx].path.clone()),
-            reason: "changed-during-scan".into(),
-            detail: Some("快速指纹期间文件身份、长度、时间、属性或链接数发生变化".into()),
-        });
-    }
+    let mut cache = super::index::Cache::load(
+        &roots,
+        &scan.files,
+        opts.index,
+        operation_id,
+        &cancel,
+        &mut scan.warnings,
+    )?;
+    let mut changed_files = BTreeSet::new();
+    let mut stage = DigestStage {
+        files: &scan.files,
+        cancel: &cancel,
+        threads: opts.limits.threads,
+        budget: &mut budget,
+        skipped: &mut scan.skipped,
+        changed: &mut changed_files,
+        cache: &mut cache,
+    };
+    let (quick_read, quick_hits) = stage.run(&considered, false)?;
     timings.fingerprint_ms = elapsed(fp_start);
     summary.quick_fingerprint_read_bytes = quick_read;
     summary.fingerprint_bytes = quick_read;
-    summary.quick_fingerprint_files = quick.len() as u64;
-    // 快速指纹分组后，只对匹配组计算完整 SHA-256，并记录读取字节数。
+    summary.fingerprint_hits = quick_hits;
     let hash_start = Instant::now();
-    let mut fingerprint_groups: BTreeMap<(u64, String), Vec<usize>> = BTreeMap::new();
-    for (&idx, hex) in &quick {
-        fingerprint_groups
-            .entry((scan.files[idx].logical_bytes, hex.clone()))
-            .or_default()
-            .push(idx);
-    }
-    let mut full_hex: HashMap<usize, String> = HashMap::new();
-    let mut full_read = 0u64;
-    for (_, mut members) in fingerprint_groups {
-        if members.len() < 2 {
-            continue;
-        }
-        members.sort_unstable();
-        for idx in members {
-            cancel.check()?;
-            match hash_file(&scan.files[idx], &cancel, &mut full_read)? {
-                Ok(hex) => {
-                    full_hex.insert(idx, hex);
-                }
-                Err(Some(reason)) => {
-                    scan.skipped.push(DedupSkip {
-                        path: Some(scan.files[idx].path.clone()),
-                        reason: reason.into(),
-                        detail: Some("计算完整哈希时文件状态或权限发生变化".into()),
-                    });
-                }
-                Err(None) => {
-                    changed_files.insert(idx);
-                }
-            }
+    let mut fingerprint_groups: BTreeMap<(&str, u64, String), Vec<usize>> = BTreeMap::new();
+    for &idx in &considered {
+        let file = &scan.files[idx];
+        if let Some(hex) = stage.cache.quick.get(&idx) {
+            summary.quick_fingerprint_files += 1;
+            fingerprint_groups
+                .entry((&file.volume, file.logical_bytes, hex.clone()))
+                .or_default()
+                .push(idx);
         }
     }
+    let matched: Vec<_> = fingerprint_groups
+        .into_values()
+        .filter(|v| v.len() > 1)
+        .flatten()
+        .collect();
+    samples.full_candidates = matched.len();
+    let (full_read, full_hits) = stage.run(&matched, true)?;
     timings.hash_ms = elapsed(hash_start);
+    summary.full_hash_hits = full_hits;
     summary.full_hash_read_bytes = full_read;
     summary.full_hash_bytes = full_read;
-    summary.full_hash_files = full_hex.len() as u64;
     summary.hash_read_bytes = quick_read.saturating_add(full_read);
     summary.changed_during_scan_files = changed_files.len() as u64;
-    for idx in &changed_files {
-        scan.skipped.push(DedupSkip {
-            path: Some(scan.files[*idx].path.clone()),
-            reason: "changed-during-scan".into(),
-            detail: Some("完整哈希期间文件身份、长度、时间、属性或链接数发生变化".into()),
-        });
-    }
     skip_total = unique_skip_count(&scan.skipped);
     summary.skipped_files = skip_total;
-    summary.complete = roots_not_scanned == 0 && scan.roots.iter().all(|r| r.scan_ok);
+    summary.complete = roots_not_scanned == 0
+        && scan.roots.len() == roots.len()
+        && scan.roots.iter().all(|r| r.scan_ok)
+        && changed_files.is_empty()
+        && !scan.skipped.iter().any(|s| {
+            s.reason.starts_with("unreadable")
+                || s.reason.starts_with("unknown-")
+                || s.reason == "gone"
+        });
     // 完整内容相同（同卷、同长度、同 SHA-256）才构成内容组。
     let plan_start = Instant::now();
     let mut content_groups_map: BTreeMap<(String, u64, String), Vec<usize>> = BTreeMap::new();
-    for (&idx, hex) in &full_hex {
+    for idx in matched {
+        let Some(hex) = cache.full.get(&idx) else {
+            continue;
+        };
+        summary.full_hash_files += 1;
         if changed_files.contains(&idx) {
             continue;
         }
@@ -941,6 +956,8 @@ fn plan_dedup_with(
         "物理并集按卷和实际簇大小计算；同卷同 FileId 的硬链接别名只统计一次并单独列出".into(),
     ];
     let mut plan = DedupPlan {
+        #[cfg(feature = "experimental-hybrid")]
+        hybrid: None,
         operation_id: operation_id.to_owned(),
         mode: "whole-file".into(),
         dry_run: !execute,
@@ -971,10 +988,37 @@ fn plan_dedup_with(
         persistence_status: "disabled".into(),
         persisted: false,
     };
+    cancel.check()?;
+    if opts.index != super::IndexMode::Disabled {
+        plan.notes
+            .push("管理区可能更新可重建的 SQLite 去重索引和操作统计，索引不保存物理映射。".into());
+    }
+    if opts.index == super::IndexMode::Rebuild {
+        if plan.summary.complete {
+            cache.rebuild(&roots, operation_id, &cancel, &mut plan.warnings)?;
+        } else {
+            plan.warnings
+                .push("扫描不完整，保留已有索引并跳过重建".into());
+        }
+    }
+    cache.save(
+        &scan.files,
+        operation_id,
+        plan.summary.complete,
+        &cancel,
+        &mut plan.warnings,
+    )?;
     if execute {
         plan.notes[0] =
             "已声明停写。概要和空间预计值来自执行前扫描，实际克隆和复核结果见 execution。".into();
-        super::execute::apply(&mut plan, &roots, &cancel)?;
+        super::execute::apply(&mut plan, &roots, &cancel, &mut budget, &cache)?;
+    }
+    #[cfg(feature = "experimental-hybrid")]
+    if opts.hybrid {
+        super::hybrid::run(&mut plan, &roots, &cancel, &mut budget, &cache)?;
+    }
+    if samples.enabled {
+        samples.measure(&plan, &roots, &cancel);
     }
     Ok(plan)
 }
@@ -1150,5 +1194,103 @@ fn select_target<'a>(
             "locate",
             "匹配到多个同名工作空间，请改用 workspaceId",
         )),
+    }
+}
+
+struct DigestStage<'a> {
+    files: &'a [ScannedFile],
+    cancel: &'a CancelToken,
+    threads: usize,
+    budget: &'a mut super::resources::Budget,
+    skipped: &'a mut Vec<DedupSkip>,
+    changed: &'a mut BTreeSet<usize>,
+    cache: &'a mut super::index::Cache,
+}
+
+impl DigestStage<'_> {
+    fn run(&mut self, ids: &[usize], full: bool) -> Result<(u64, u64)> {
+        let mut hits = 0;
+        let mut bytes = 0;
+        let files = self.files;
+        let cancel = self.cancel;
+        let digest = if full { hash_file } else { fingerprint_file };
+        for batch in ids.chunks(256) {
+            cancel.check()?;
+            let mut pending = Vec::new();
+            for &i in batch {
+                let f = &files[i];
+                let cached = if full {
+                    &self.cache.full
+                } else {
+                    &self.cache.quick
+                };
+                if cached.contains_key(&i) {
+                    hits += 1;
+                    continue;
+                }
+                self.budget.read(
+                    if full {
+                        f.logical_bytes
+                    } else {
+                        f.logical_bytes.min(super::crypto::QUICK_TOTAL_THRESHOLD)
+                    },
+                    &f.path,
+                )?;
+                pending.push(i);
+            }
+            if pending.is_empty() {
+                continue;
+            }
+            let work = |part: &[usize]| -> Result<Vec<_>> {
+                let mut results = Vec::new();
+                for &i in part {
+                    cancel.check()?;
+                    let mut read = 0;
+                    let result = digest(&files[i], cancel, &mut read)?;
+                    results.push((i, result, read));
+                }
+                Ok(results)
+            };
+            let workers = self.threads.min(pending.len());
+            let results = if workers == 1 {
+                work(&pending)?
+            } else {
+                std::thread::scope(|scope| -> Result<Vec<_>> {
+                    let mut jobs = Vec::new();
+                    for part in pending.chunks(pending.len().div_ceil(workers)) {
+                        jobs.push(
+                            std::thread::Builder::new().spawn_scoped(scope, move || work(part))?,
+                        );
+                    }
+                    let mut all = Vec::new();
+                    for job in jobs {
+                        all.extend(job.join().expect("摘要线程异常退出")?);
+                    }
+                    Ok(all)
+                })?
+            };
+            for (i, result, read) in results {
+                bytes += read;
+                match result {
+                    Ok(hex) => {
+                        if full {
+                            self.cache.full.insert(i, hex);
+                        } else {
+                            self.cache.quick.insert(i, hex);
+                        }
+                    }
+                    Err(reason) => {
+                        self.cache.invalidate(i);
+                        self.changed.insert(i);
+                        self.skipped.push(DedupSkip {
+                            path: Some(files[i].path.clone()),
+                            reason: reason.unwrap_or("changed-during-scan").into(),
+                            detail: Some("读取内容时文件状态或权限变化".into()),
+                        });
+                    }
+                }
+            }
+        }
+        Ok((bytes, hits))
     }
 }
