@@ -18,7 +18,8 @@ use super::{
         RecordError, RecordState, WorkspaceLock, WorkspaceRecord, dir_project_key,
         normalize_rel_path, now_ms, save_record,
     },
-    mkdir, outside_worktree, overlaps, parent, relative, same, snapshot, volume_of,
+    mkdir, outside_worktree, outside_worktree_until, overlaps, parent, relative, same, snapshot,
+    volume_of,
 };
 use crate::{
     stats::{OperationStats, ReasonCount, StageTimings},
@@ -288,6 +289,15 @@ fn collect_plain_dir_entries(
 
 /// 预检仅访问最近的已有父目录。执行时从同一边界逐级创建，并重新验证最终父目录。
 fn destination_parent(path: &Path, volume: &str, create: bool) -> Result<Chain> {
+    destination_parent_until(path, volume, create, None)
+}
+
+fn destination_parent_until(
+    path: &Path,
+    volume: &str,
+    create: bool,
+    stop_at: Option<&Id>,
+) -> Result<Chain> {
     let mut current = parent(path)?;
     let mut missing = vec![];
     let mut pin = loop {
@@ -309,11 +319,11 @@ fn destination_parent(path: &Path, volume: &str, create: bool) -> Result<Chain> 
     if !pin.last().metadata()?.is_dir() {
         return Err(unsafe_path("目标祖先不是目录").at(current));
     }
-    outside_worktree(&pin, path)?;
+    outside_worktree_until(&pin, path, stop_at)?;
     if create {
         for next in missing.iter().rev() {
             pin = mkdir(next, true)?;
-            outside_worktree(&pin, path)?;
+            outside_worktree_until(&pin, path, stop_at)?;
         }
     }
     if create || missing.is_empty() {
@@ -1629,14 +1639,26 @@ mod tests {
         let source = t.path().join("src");
         std::fs::create_dir(&source).unwrap();
         let dst = t.path().join("a/b/new");
-        let volume = capabilities(Chain::open(t.path()).unwrap().last())
-            .unwrap()
-            .volume;
-        destination_parent(&dst, &volume, false).unwrap();
+        let root_chain = Chain::open(t.path()).unwrap();
+        let sandbox_id = id(root_chain.last()).unwrap();
+        let volume = capabilities(root_chain.last()).unwrap().volume;
+        destination_parent_until(&dst, &volume, false, Some(&sandbox_id)).unwrap();
         assert!(!t.path().join("a").exists());
-        destination_parent(&dst, &volume, true).unwrap();
+        destination_parent_until(&dst, &volume, true, Some(&sandbox_id)).unwrap();
         assert!(dst.parent().unwrap().exists());
         assert!(!dst.exists());
+
+        // 沙箱内祖先目录出现 `.git` 时仍必须按工作树嵌入拦截。
+        std::fs::create_dir(t.path().join("a/.git")).unwrap();
+        let nested_err = destination_parent_until(
+            &t.path().join("a/b/other"),
+            &volume,
+            false,
+            Some(&sandbox_id),
+        )
+        .err()
+        .expect("沙箱内 .git 祖先应被拦截");
+        assert_eq!(nested_err.code, "PATH_UNSAFE");
     }
     #[test]
     fn concurrent_target_creation_survives_publication_and_transfer_failures() {

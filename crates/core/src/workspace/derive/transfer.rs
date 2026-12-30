@@ -544,11 +544,8 @@ pub(super) fn transfer_rel_entries_with_tracking(
             leaf: None,
             known_dir: None,
             src_parent: None,
-            dst_parent: if skip_existing && dst_chain_opt.is_some() {
-                DstParentState::NotChecking // 顶层条目可能含多级路径，单独使用 inspect_target_rel_with_handle
-            } else {
-                DstParentState::NotChecking
-            },
+            // 顶层条目可能含多级路径，统一由 inspect_target_rel_with_handle 检查
+            dst_parent: DstParentState::NotChecking,
         })
         .collect();
     let mut seen = HashSet::new();

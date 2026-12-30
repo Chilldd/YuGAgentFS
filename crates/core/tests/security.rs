@@ -11,6 +11,7 @@ use windows::Win32::{
 use yugfs_core::{CloneMode, Engine, volume};
 
 fn run_as_restricted<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+    yugfs_core::stats::suppress_unisolated_env_stats();
     std::thread::scope(|scope| {
         scope
             .spawn(|| unsafe {

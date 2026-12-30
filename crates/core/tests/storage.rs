@@ -1,5 +1,10 @@
 use std::fs;
 use yugfs_core::*;
+
+fn test_engine() -> Engine {
+    stats::suppress_unisolated_env_stats();
+    Engine::new()
+}
 #[test]
 fn preview_is_read_only() {
     let t = tempfile::tempdir().unwrap();
@@ -7,7 +12,7 @@ fn preview_is_read_only() {
     let d = t.path().join("目标");
     fs::create_dir(&s).unwrap();
     fs::write(s.join("1"), [0; 1000]).unwrap();
-    let e = Engine::new();
+    let e = test_engine();
     let plan = e.clone_path(&s, &d).mode(CloneMode::Auto).plan().unwrap();
     assert_eq!(plan.actual_mode, Some(CloneMode::Copy));
     assert_eq!(plan.planned.written_bytes, 1000);
@@ -47,7 +52,7 @@ fn special_files() {
     let t = tempfile::tempdir().unwrap();
     let s = t.path().join("source");
     let d = t.path().join("dest");
-    let e = Engine::new();
+    let e = test_engine();
     fs::write(&s, "source").unwrap();
     fs::hard_link(&s, t.path().join("alias")).unwrap();
     assert_eq!(
@@ -79,6 +84,7 @@ fn cancellation_and_race() {
     for i in 0..16 {
         fs::write(s.join(i.to_string()), [42; 4097]).unwrap()
     }
+    stats::suppress_unisolated_env_stats();
     let e = Engine::builder().threads(2).build().unwrap();
     for phase in ["transfer", "validate", "publish", "completed"] {
         let token = CancelToken::default();
@@ -144,7 +150,7 @@ fn parent_lock_and_foreign_object() {
     fs::create_dir(&s).unwrap();
     fs::create_dir(&parent).unwrap();
     fs::write(s.join("a"), "value").unwrap();
-    let e = Engine::new();
+    let e = test_engine();
     let token = CancelToken::default();
     let err = e
         .clone_path(&s, &dst)
@@ -176,7 +182,7 @@ fn long_path_and_links() {
     let long = std::path::PathBuf::from("目录".repeat(80)).join("目录".repeat(80));
     fs::create_dir_all(src.join(&long)).unwrap();
     fs::write(src.join(&long).join("a"), "raw").unwrap();
-    let e = Engine::new();
+    let e = test_engine();
     e.clone_path(&src, &dst)
         .mode(CloneMode::Copy)
         .run()
@@ -207,7 +213,7 @@ fn kill_boundary() {
         time::{Duration, Instant},
     };
     if let Ok(phase) = std::env::var("YUGFS_KILL_FIXTURE") {
-        let e = Engine::new();
+        let e = test_engine();
         e.clone_path("src", "out")
             .mode(CloneMode::Copy)
             .on_progress(|p| {
@@ -251,7 +257,7 @@ fn kill_boundary() {
             child.kill().unwrap();
             child.wait().unwrap();
             assert!(root.join("hit").exists());
-            let run = Engine::new().clone_path(&s, &d).mode(CloneMode::Copy).run();
+            let run = test_engine().clone_path(&s, &d).mode(CloneMode::Copy).run();
             if phase == "publish" {
                 run.unwrap();
                 assert_eq!(
@@ -283,7 +289,7 @@ fn foreign_item_blocks_publish_and_source_changes_abort() {
     let d = t.path().join("dst");
     fs::create_dir(&s).unwrap();
     fs::write(s.join("a"), "value").unwrap();
-    let e = Engine::new();
+    let e = test_engine();
     let err = e
         .clone_path(&s, &d)
         .mode(CloneMode::Copy)
@@ -330,7 +336,7 @@ fn readonly_empty_and_worker_failure() {
     let s = t.path().join("src");
     let d = t.path().join("dst");
     fs::create_dir(&s).unwrap();
-    let e = Engine::new();
+    let e = test_engine();
     let r = e.clone_path(&s, &d).run().unwrap();
     assert_eq!(r.workers, 0);
     assert_eq!(r.plan.actual_mode, None);
@@ -519,7 +525,7 @@ fn sparse_files_end_to_end() {
         })
         .collect();
 
-    let e = Engine::new();
+    let e = test_engine();
     let report = e.clone_path(&s, &d).mode(CloneMode::Auto).run().unwrap();
     assert!(report.plan.published);
     assert_eq!(
@@ -558,7 +564,7 @@ fn junction_and_sparse() {
     let t = tempfile::tempdir().unwrap();
     let s = t.path().join("s");
     let d = t.path().join("d");
-    let e = Engine::new();
+    let e = test_engine();
     fs::create_dir(&s).unwrap();
     // 压缩属性（0x0800）仍应被拒绝
     let file = s.join("compressed");
@@ -707,7 +713,7 @@ fn junction_and_sparse() {
 #[test]
 fn stale_preview_and_writers() {
     let t = tempfile::tempdir().unwrap();
-    let e = Engine::new();
+    let e = test_engine();
     let s = t.path().join("source");
     let d = t.path().join("dest");
     fs::write(&s, "first").unwrap();
@@ -756,7 +762,7 @@ fn preserve_internal_hardlinks_keeps_alias_semantics_and_isolates_source() {
     fs::hard_link(&a, &b).unwrap();
     fs::hard_link(&a, &c).unwrap();
 
-    let e = Engine::new();
+    let e = test_engine();
     let rep = e
         .clone_path(&src, &dst)
         .mode(CloneMode::Copy)
@@ -842,7 +848,7 @@ fn batch_plan_and_execute_files_dirs_readonly_and_security() {
         cancel: CancelToken::default(),
     };
 
-    let e = Engine::new();
+    let e = test_engine();
     let plan = e.plan_batch(&src, &dst, &entries, &opts).unwrap();
     assert_eq!(plan.entries, 3);
     assert_eq!(plan.planned.logical_bytes, 5 + 10 + 12288);
@@ -897,7 +903,7 @@ fn preserve_internal_hardlinks_readonly_success_and_cancel_cleanup() {
     perms.set_readonly(true);
     fs::set_permissions(&a, perms).unwrap();
 
-    let e = Engine::new();
+    let e = test_engine();
 
     // 1. publish 阶段取消：只读闭合硬链接组在 Stage::cleanup 下应无残留、无权限报错
     let token = CancelToken::default();
@@ -994,7 +1000,7 @@ fn batch_file_hardlinks_rejects_external_and_preserves_internal() {
         collect_readonly_paths: false,
         cancel: CancelToken::default(),
     };
-    let e = Engine::new();
+    let e = test_engine();
 
     // 1. 仅传硬链接组中的一个成员（相当于存在外部硬链接）-> plan_batch 和 execute_batch 必须拒绝
     let partial = vec![BatchEntry {

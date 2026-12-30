@@ -18,6 +18,7 @@ mod default_build_boundary {
 
     #[test]
     fn default_build_disables_fault_injection_and_ignores_env_vars() {
+        yugfs_core::stats::suppress_unisolated_env_stats();
         // 确认在未启用 `fault-injection` feature 的构建中，环境变量绝不会影响正常存储与卷查询链路。
         let t = tempfile::tempdir().unwrap();
         let src = t.path().join("input.bin");
@@ -46,6 +47,7 @@ mod default_build_boundary {
 
     #[test]
     fn default_build_security_regressions_hold() {
+        yugfs_core::stats::suppress_unisolated_env_stats();
         let t = tempfile::tempdir().unwrap();
         let src_dir = t.path().join("src_dir");
         fs::create_dir_all(&src_dir).unwrap();
@@ -780,6 +782,7 @@ mod fault_suite {
 
     #[test]
     fn storage_transfer_fault_hook_cancels_cleanly_and_leaves_no_partial_publish() {
+        yugfs_core::stats::suppress_unisolated_env_stats();
         let tmp = tempfile::tempdir().unwrap();
         let src = tmp.path().join("src_tree");
         let dst = tmp.path().join("dst_tree");
@@ -821,6 +824,7 @@ mod fault_suite {
 
     #[test]
     fn workspace_git_failure_and_ntfs_safety_regressions() {
+        yugfs_core::stats::suppress_unisolated_env_stats();
         // 1. GitFailure 与 LockContention 故障点联动验证
         {
             let git_guard = fault::once(points::WORKSPACE_GIT, FaultKind::GitFailure);

@@ -64,7 +64,7 @@ fn prepare_isolated_home() -> tempfile::TempDir {
         .prefix("phase1a-home-")
         .tempdir_in(&home_parent)
         .expect("无法在独立 NTFS 临时目录创建隔离 HOME");
-    let dest = home.path().join(&file_name);
+    let dest = home.path().join(file_name);
     fs::copy(&desc, &dest).expect("只读复制卷描述文件失败");
     assert!(
         fs::read_dir(home.path())

@@ -7,6 +7,7 @@ use std::{
 };
 use yugfs_core::*;
 fn root() -> PathBuf {
+    stats::suppress_unisolated_env_stats();
     let key = std::env::var("YUGFS_TEST_ID").expect("需指定已获授权的隔离镜像");
     let volume = volume::info(&key).unwrap();
     assert!(volume.managed && volume.mounted);

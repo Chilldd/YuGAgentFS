@@ -46,6 +46,7 @@ pub use sample::{
 };
 pub use store::{
     StatsConfig, StatsStore, process_diagnostics, read_persisted_diagnostics, stats_status,
+    suppress_unisolated_env_stats,
 };
 
 /// 各阶段耗时统计（毫秒）。

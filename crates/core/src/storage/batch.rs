@@ -1193,7 +1193,8 @@ impl Engine {
                     .map_err(|e| e.stage("scan"))?;
                 let next = AtomicUsize::new(0);
                 let stop = AtomicBool::new(false);
-                let results: Vec<Mutex<Option<(PlannedFile, Option<String>)>>> =
+                type ScanSlot = Mutex<Option<(PlannedFile, Option<String>)>>;
+                let results: Vec<ScanSlot> =
                     (0..file_inputs.len()).map(|_| Mutex::new(None)).collect();
                 let err_lock: Mutex<Option<Error>> = Mutex::new(None);
                 let src_root_ref = src_chain.last();
@@ -1775,21 +1776,25 @@ impl Engine {
                         }
                         drop(src_check);
 
-                        if !primary_handles.contains_key(&primary_idx) {
-                            let primary = &planned_files[primary_idx];
-                            let p_dir = parent_key_of(&primary.dst_segs)
-                                .and_then(|k| dst_dir_cache.get(&k))
-                                .map(|f| f.as_ref())
-                                .unwrap_or(dst_chain.last());
-                            let p_file =
-                                open_for_attributes(p_dir, primary.dst_segs.last().unwrap())
+                        let primary_dst_id = match primary_handles.entry(primary_idx) {
+                            std::collections::hash_map::Entry::Occupied(entry) => {
+                                &entry.into_mut().1
+                            }
+                            std::collections::hash_map::Entry::Vacant(entry) => {
+                                let primary = &planned_files[primary_idx];
+                                let p_dir = parent_key_of(&primary.dst_segs)
+                                    .and_then(|k| dst_dir_cache.get(&k))
+                                    .map(|f| f.as_ref())
+                                    .unwrap_or(dst_chain.last());
+                                let p_file =
+                                    open_for_attributes(p_dir, primary.dst_segs.last().unwrap())
+                                        .map_err(|e| e.stage("transfer").at(&pf.dst_rel))?;
+                                reject_link(&p_file)
                                     .map_err(|e| e.stage("transfer").at(&pf.dst_rel))?;
-                            reject_link(&p_file)
-                                .map_err(|e| e.stage("transfer").at(&pf.dst_rel))?;
-                            let p_id = id(&p_file)?;
-                            primary_handles.insert(primary_idx, (p_file, p_id));
-                        }
-                        let (_, primary_dst_id) = primary_handles.get(&primary_idx).unwrap();
+                                let p_id = id(&p_file)?;
+                                &entry.insert((p_file, p_id)).1
+                            }
+                        };
                         if *primary_dst_id == pf.meta.id {
                             return Err(unsafe_path("目标主文件与源文件共享身份，拒绝重建硬链接")
                                 .stage("transfer")

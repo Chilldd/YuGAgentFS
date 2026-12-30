@@ -144,7 +144,7 @@ fn snapshot_handle(f: &File) -> MetaSnapshot {
         )
         .unwrap();
     }
-    let dacl = dacl_sha256(&f);
+    let dacl = dacl_sha256(f);
     MetaSnapshot {
         volume_serial: id.VolumeSerialNumber,
         file_id: id.FileId.Identifier,
@@ -234,7 +234,7 @@ fn mapping_contains_same(
 }
 
 #[repr(C)]
-#[allow(non_snake_case)]
+#[allow(non_snake_case, clippy::upper_case_acronyms)]
 struct FILETIME {
     dwLowDateTime: u32,
     dwHighDateTime: u32,
@@ -316,7 +316,7 @@ fn phase0_sandbox_preserves_sentinel_and_uses_unique_child() {
     let marker = format!("sentinel-{}", std::process::id());
     let existed = sentinel.exists();
     if !existed {
-        let _ = fs::write(&sentinel, marker.as_bytes()).unwrap();
+        fs::write(&sentinel, marker.as_bytes()).unwrap();
     }
     let child_a = sandbox();
     let child_b = sandbox();

@@ -74,12 +74,11 @@ fn collect_tree_entries(
 
     std::thread::scope(|scope| {
         let mut joins = Vec::with_capacity(workers);
-        for tid in 0..workers {
+        for out_slot in &per_thread_results {
             let q = &queue;
             let act = &active;
             let stp = &stop;
             let el = &err_lock;
-            let out_slot = &per_thread_results[tid];
             let cv = &cond;
             match std::thread::Builder::new().spawn_scoped(scope, move || {
                 let mut local_entries = Vec::with_capacity(256);

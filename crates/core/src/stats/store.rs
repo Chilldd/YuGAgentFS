@@ -20,7 +20,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -41,6 +41,13 @@ const RECENT_DIAGNOSTICS_LIMIT: usize = 20;
 
 static PROCESS_WRITE_FAILURES: AtomicU64 = AtomicU64::new(0);
 static LAST_DIAGNOSTIC: Mutex<Option<String>> = Mutex::new(None);
+static SUPPRESS_UNISOLATED_ENV_STATS: AtomicBool = AtomicBool::new(false);
+
+/// 抑制未显式设置 `YUGFS_STATS` 或 `YUGFS_HOME` 时的默认统计落盘。
+/// 供集成测试进程调用，避免测试事件写入本机用户的真实统计数据库。
+pub fn suppress_unisolated_env_stats() {
+    SUPPRESS_UNISOLATED_ENV_STATS.store(true, Ordering::Relaxed);
+}
 
 /// 记录本进程统计写入失败诊断，并在具备本地统计目录时持久化到独立诊断日志（CLI 退出不丢失）。
 pub(crate) fn record_diagnostic_for(
@@ -212,16 +219,33 @@ pub struct StatsConfig {
     pub db_path: PathBuf,
 }
 
+fn resolve_stats_enabled(
+    env_stats: Option<&str>,
+    has_isolated_home: bool,
+    suppressed: bool,
+) -> bool {
+    match env_stats {
+        Some(v) => !matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "off" | "0" | "false" | "no"
+        ),
+        None => {
+            if suppressed {
+                has_isolated_home
+            } else {
+                true
+            }
+        }
+    }
+}
+
 impl StatsConfig {
     /// 从当前环境（`YUGFS_STATS`、`YUGFS_STATS_HIDE_PROJECT_NAME`、`YUGFS_HOME` / `LOCALAPPDATA`）解析配置。
     pub fn from_env() -> Result<Self> {
-        let enabled = match std::env::var("YUGFS_STATS") {
-            Ok(v) => !matches!(
-                v.trim().to_ascii_lowercase().as_str(),
-                "off" | "0" | "false" | "no"
-            ),
-            Err(_) => true,
-        };
+        let env_stats = std::env::var("YUGFS_STATS").ok();
+        let has_isolated_home = std::env::var_os("YUGFS_HOME").is_some();
+        let suppressed = cfg!(test) || SUPPRESS_UNISOLATED_ENV_STATS.load(Ordering::Relaxed);
+        let enabled = resolve_stats_enabled(env_stats.as_deref(), has_isolated_home, suppressed);
         let hide_project_name = match std::env::var("YUGFS_STATS_HIDE_PROJECT_NAME") {
             Ok(v) => matches!(
                 v.trim().to_ascii_lowercase().as_str(),
@@ -1095,3 +1119,18 @@ CREATE INDEX IF NOT EXISTS idx_deep_samples_project_time
 CREATE INDEX IF NOT EXISTS idx_deep_samples_volume_time
     ON deep_samples(volume_id, sampled_at_utc_ms);
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn suppressed_stats_requires_explicit_env_or_isolated_home() {
+        assert!(resolve_stats_enabled(None, false, false));
+        assert!(!resolve_stats_enabled(None, false, true));
+        assert!(resolve_stats_enabled(None, true, true));
+        assert!(resolve_stats_enabled(Some("on"), false, true));
+        assert!(!resolve_stats_enabled(Some("off"), true, false));
+        assert!(!resolve_stats_enabled(Some("0"), true, true));
+    }
+}

@@ -32,6 +32,7 @@ fn git(p: &Path, args: &[&str]) -> String {
 fn cli(p: &Path, args: &[&str], success: bool) -> Value {
     let r = Command::new(env!("CARGO_BIN_EXE_yugfs"))
         .current_dir(p)
+        .env("YUGFS_STATS", "off")
         .args(args)
         .arg("--json")
         .output()
@@ -217,6 +218,7 @@ fn workspace_prune_git_cli_preview_and_explicit_execution() {
     // 人类可读输出模式也可正常运行
     let human = Command::new(env!("CARGO_BIN_EXE_yugfs"))
         .current_dir(&repo)
+        .env("YUGFS_STATS", "off")
         .args(["workspace", "prune-git", "--dry-run"])
         .output()
         .unwrap();
@@ -1455,6 +1457,7 @@ fn real_ops_stability_suite() {
     // 验证退出码 130、完整 JSON 输出，并用 workspace recover 彻底回收中断残留。
     let mut child = Command::new(env!("CARGO_BIN_EXE_yugfs"))
         .current_dir(&scale_repo)
+        .env("YUGFS_STATS", "off")
         .args([
             "workspace",
             "create",

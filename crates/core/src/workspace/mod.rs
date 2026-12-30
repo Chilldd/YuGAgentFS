@@ -492,6 +492,9 @@ fn check_destination(path: &Path, repo: &Repo, info: &Initialization) -> Result<
     Ok(pin)
 }
 fn outside_worktree(pin: &Chain, path: &Path) -> Result<()> {
+    outside_worktree_until(pin, path, None)
+}
+fn outside_worktree_until(pin: &Chain, path: &Path, stop_at: Option<&Id>) -> Result<()> {
     let serial = id(pin.last())?.0;
     for (dir, identity) in pin.nodes.iter().zip(&pin.ids).rev() {
         if identity.0 != serial {
@@ -501,6 +504,9 @@ fn outside_worktree(pin: &Chain, path: &Path) -> Result<()> {
             Ok(_) => return Err(unsafe_path("禁止嵌入其他 Git 工作树").at(path)),
             Err(e) if is_not_found(&e) => (),
             Err(e) => return Err(e),
+        }
+        if stop_at == Some(identity) {
+            break;
         }
     }
     Ok(())
