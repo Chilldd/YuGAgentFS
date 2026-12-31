@@ -3,9 +3,9 @@
 use super::crypto::hex_bytes;
 use super::model::*;
 use super::plan::PhysicalSnapshot;
-use crate::stats::ExtentRun;
+use crate::stats::{ExtentRun, query_file_extents_known};
 use crate::storage::platform::{
-    Chain, basic, capabilities, dir_entries_checked, id, inspect_meta_fast, is_link,
+    Chain, ScanMeta, capabilities, dir_entries_checked, id, inspect_scan_meta, is_link,
     open_scan_entry, verify_inherited_acl, verify_no_extra_streams, volume_guid_of,
 };
 use crate::{CancelToken, Result};
@@ -15,7 +15,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 const ATTR_REPARSE_POINT: u32 = 0x400;
-const ATTR_DIRECTORY: u32 = 0x10;
 const ATTR_SPARSE: u32 = 0x200;
 /// 普通文件可参与克隆的属性白名单：只读、隐藏、系统、目录、归档、正常、离线、盘存。
 const ALLOWED_ATTRS: u32 = 0x01 | 0x02 | 0x04 | 0x10 | 0x20 | 0x80 | 0x2000;
@@ -91,9 +90,9 @@ pub struct ScanOutput {
     pub capability_system_queries: u64,
 }
 
-/// 单卷能力查询去重：同一轮扫描内同一卷只执行一次系统能力查询，其余文件复用缓存。
+/// 单卷能力查询去重：按内核 `VolumeSerialNumber` 缓存卷能力，同一轮扫描内同一卷只查询一次系统卷信息。
 struct CapabilityCache {
-    entries: Vec<(String, crate::Capabilities)>,
+    entries: Vec<(u64, crate::Capabilities)>,
     calls: u64,
     system_queries: u64,
 }
@@ -106,21 +105,21 @@ impl CapabilityCache {
             system_queries: 0,
         }
     }
-    fn get(&mut self, file: &File) -> Result<crate::Capabilities> {
+    fn seed(&mut self, serial: u64, caps: crate::Capabilities) {
+        if !self.entries.iter().any(|(s, _)| *s == serial) {
+            self.system_queries += 1;
+            self.entries.push((serial, caps));
+        }
+    }
+    fn get_by_serial(&mut self, serial: u64, file: &File) -> Result<&crate::Capabilities> {
         self.calls += 1;
-        if let Ok(guid) = volume_guid_of(file)
-            && let Some((_, found)) = self
-                .entries
-                .iter()
-                .find(|(g, _)| g.eq_ignore_ascii_case(&guid))
-        {
-            return Ok(found.clone());
+        if let Some(pos) = self.entries.iter().position(|(s, _)| *s == serial) {
+            return Ok(&self.entries[pos].1);
         }
         let caps = capabilities(file)?;
         self.system_queries += 1;
-        let guid = volume_guid_of(file)?;
-        self.entries.push((guid, caps.clone()));
-        Ok(caps)
+        self.entries.push((serial, caps));
+        Ok(&self.entries.last().unwrap().1)
     }
 }
 
@@ -136,7 +135,11 @@ pub fn scan_roots(
     let mut file_index_by_id: BTreeMap<String, usize> = BTreeMap::new();
     let mut seen_dirs: HashSet<(u64, [u8; 16])> = HashSet::new();
     let mut managed_exclusions: Vec<PathBuf> = Vec::new();
+    let mut managed_exclusion_ids: Vec<crate::storage::path_identity::PathIdentity> = Vec::new();
     let mut capability_cache = CapabilityCache::new();
+    // 跨目录和文件复用 64 KiB 枚举与物理映射查询缓冲，避免每个条目重复堆分配。
+    let mut dir_buf = vec![0u64; 8192];
+    let mut ext_buf = vec![0u64; 8192];
     // 实际扫描根句柄保留到哈希阶段：按已授权的目录句柄和相对路径读取，防止扫描前替换根目录。
     let mut root_handles: Vec<Arc<RootHandle>> = Vec::new();
     if let Some(root) = managed_root {
@@ -152,7 +155,9 @@ pub fn scan_roots(
             "leases",
             "stats",
         ] {
-            managed_exclusions.push(root.join(name));
+            let p = root.join(name);
+            managed_exclusion_ids.push(crate::storage::path_identity::resolve_path_identity(&p));
+            managed_exclusions.push(p);
         }
     }
     for root in roots {
@@ -168,12 +173,12 @@ pub fn scan_roots(
                 continue;
             }
         };
-        let (dir_id, volume, is_dir) = match (
+        let (dir_id, root_caps, is_dir) = match (
             id(chain.last()),
             capabilities(chain.last()),
             chain.last().metadata(),
         ) {
-            (Ok(dir_id), Ok(caps), Ok(meta)) => (dir_id, caps.volume, meta.is_dir()),
+            (Ok(dir_id), Ok(caps), Ok(meta)) => (dir_id, caps, meta.is_dir()),
             _ => {
                 out.skipped.push(DedupSkip {
                     path: Some(root.path.clone()),
@@ -183,6 +188,7 @@ pub fn scan_roots(
                 continue;
             }
         };
+        let volume = &root_caps.volume;
         if !is_dir
             || dir_id != root.expected_id
             || !volume.eq_ignore_ascii_case(&root.expected_volume)
@@ -208,6 +214,7 @@ pub fn scan_roots(
             });
             continue;
         }
+        capability_cache.seed(dir_id.0, root_caps);
         let root_handle = match chain.last().try_clone() {
             Ok(f) => Arc::new(RootHandle {
                 root: root.clone(),
@@ -231,6 +238,30 @@ pub fn scan_roots(
         }
         let mut excluded_any = false;
         let mut root_ok = true;
+        let skipped_before_root = out.skipped.len();
+        let root_identity = crate::storage::path_identity::resolve_path_identity(&root.path);
+        // 仅保留位于当前扫描根内部（而非当前扫描根自身所在父目录）的管理区排除目录，
+        // 避免对每个扫描条目重复调用 path_is_within 触发海量 Win32 路径解析。
+        let active_exclusions: Vec<&PathBuf> = managed_exclusions
+            .iter()
+            .zip(&managed_exclusion_ids)
+            .filter(|(_, excl)| {
+                !identity_within(&root_identity, excl) && identity_within(excl, &root_identity)
+            })
+            .map(|(p, _)| p)
+            .collect();
+        let excluded_dir_ids: HashSet<(u64, [u8; 16])> = managed_exclusion_ids
+            .iter()
+            .filter(|excl| !identity_within(&root_identity, excl))
+            .flat_map(|excl| excl.leaf_id.iter().chain(excl.resolved_id.iter()))
+            .map(|id| (id.0, id.1))
+            .collect();
+        let normalized_cache_paths: Vec<String> = root
+            .managed_cache_paths
+            .iter()
+            .map(|m| m.replace('/', "\\").trim_matches('\\').to_ascii_lowercase())
+            .filter(|m| !m.is_empty())
+            .collect();
         let mut stack: Vec<(PathBuf, String, File)> = Vec::new();
         match root_handle.handle.try_clone() {
             Ok(f) => stack.push((root.path.clone(), String::new(), f)),
@@ -245,8 +276,7 @@ pub fn scan_roots(
         }
         while let Some((dir_path, rel, dir_file)) = stack.pop() {
             cancel.check()?;
-            let mut buf = vec![0u64; 8192];
-            let entries = match dir_entries_checked(&dir_file, &mut buf, cancel, |name| {
+            let entries = match dir_entries_checked(&dir_file, &mut dir_buf, cancel, |name| {
                 // 在目录项进入列表前预留路径副本、分组、摘要和输出记录。
                 budget.memory(
                     4096 + 16 * (dir_path.as_os_str().len() + name.len()) as u64,
@@ -279,10 +309,11 @@ pub fn scan_roots(
                 }
 
                 let full = dir_path.join(&name);
-                if managed_exclusions.iter().any(|p| {
-                    crate::storage::path_identity::path_is_within(&full, p)
-                        && !crate::storage::path_identity::path_is_within(&root.path, p)
-                }) {
+                if !active_exclusions.is_empty()
+                    && active_exclusions
+                        .iter()
+                        .any(|p| crate::storage::path_identity::path_is_within(&full, p))
+                {
                     excluded_any = true;
                     continue;
                 }
@@ -291,7 +322,7 @@ pub fn scan_roots(
                 } else {
                     format!("{rel}\\{name}")
                 };
-                if is_cache_excluded(&rel_path, &root.managed_cache_paths) {
+                if is_cache_excluded(&rel_path, &normalized_cache_paths) {
                     excluded_any = true;
                     continue;
                 }
@@ -311,16 +342,8 @@ pub fn scan_roots(
                         continue;
                     }
                 };
-                if is_link(&item).unwrap_or(true) {
-                    out.skipped.push(DedupSkip {
-                        path: Some(full.clone()),
-                        reason: "reparse-point".into(),
-                        detail: Some("拒绝跟随重解析点或符号链接".into()),
-                    });
-                    continue;
-                }
-                let info = match basic(&item) {
-                    Ok(b) => b,
+                let meta = match inspect_scan_meta(&item) {
+                    Ok(m) => m,
                     Err(e) => {
                         out.skipped.push(DedupSkip {
                             path: Some(full.clone()),
@@ -331,19 +354,20 @@ pub fn scan_roots(
                         continue;
                     }
                 };
-                if info.FileAttributes & ATTR_DIRECTORY != 0 {
-                    let dir_key = match id(&item) {
-                        Ok(v) => (v.0, v.1),
-                        Err(e) => {
-                            out.skipped.push(DedupSkip {
-                                path: Some(full.clone()),
-                                reason: "unknown-identity".into(),
-                                detail: Some(e.message.clone()),
-                            });
-                            continue;
-                        }
-                    };
-                    if seen_dirs.insert(dir_key) {
+                if meta.is_reparse_point() {
+                    out.skipped.push(DedupSkip {
+                        path: Some(full.clone()),
+                        reason: "reparse-point".into(),
+                        detail: Some("拒绝跟随重解析点或符号链接".into()),
+                    });
+                    continue;
+                }
+                if meta.dir {
+                    if excluded_dir_ids.contains(&(meta.id.0, meta.id.1)) {
+                        excluded_any = true;
+                        continue;
+                    }
+                    if seen_dirs.insert((meta.id.0, meta.id.1)) {
                         stack.push((full, rel_path, item));
                     }
                     continue;
@@ -352,14 +376,15 @@ pub fn scan_roots(
                 process_file(
                     &full,
                     &item,
+                    &meta,
                     &rel_path,
                     root,
                     &root_handle,
                     &mut out,
                     &mut seen_files,
                     &mut file_index_by_id,
-                    info.CreationTime,
                     &mut capability_cache,
+                    &mut ext_buf,
                     cancel,
                 )?;
                 if let Some(file) = out.files.get(count) {
@@ -367,19 +392,8 @@ pub fn scan_roots(
                 }
             }
         }
-        // 该根范围内被扫描排除的普通文件数（排除管理区、缓存目录与重解析点目录项）。
-        let root_skipped_files = out
-            .skipped
-            .iter()
-            .filter(|s| {
-                s.path.as_ref().is_some_and(|p| {
-                    crate::storage::path_identity::path_is_within(p, &root.path)
-                        && !managed_exclusions
-                            .iter()
-                            .any(|m| crate::storage::path_identity::path_is_within(p, m))
-                })
-            })
-            .count() as u64;
+        // 该根范围内被扫描排除的普通文件数（管理区和缓存目录已提前 continue，不进入 out.skipped）。
+        let root_skipped_files = (out.skipped.len() - skipped_before_root) as u64;
         out.roots.push(DedupRootInfo {
             workspace_id: root.workspace_id.clone(),
             name: root.name.clone(),
@@ -444,11 +458,49 @@ pub fn scan_roots(
     Ok(out)
 }
 
-fn is_cache_excluded(rel: &str, managed_cache_paths: &[String]) -> bool {
+fn identity_within(
+    path: &crate::storage::path_identity::PathIdentity,
+    root: &crate::storage::path_identity::PathIdentity,
+) -> bool {
+    use crate::storage::path_identity::key_starts_with;
+    if key_starts_with(&path.lexical_key, &root.lexical_key)
+        || key_starts_with(&path.canonical_key, &root.canonical_key)
+    {
+        return true;
+    }
+    if let (Some(rp), Some(rr)) = (path.resolved_key.as_deref(), root.resolved_key.as_deref())
+        && key_starts_with(rp, rr)
+    {
+        return true;
+    }
+    if let Some(rr) = root.resolved_key.as_deref()
+        && key_starts_with(&path.canonical_key, rr)
+    {
+        return true;
+    }
+    if let Some(rp) = path.resolved_key.as_deref()
+        && key_starts_with(rp, &root.canonical_key)
+    {
+        return true;
+    }
+    if let Some(ref rid) = root.resolved_id
+        && (path.leaf_id.as_ref() == Some(rid) || path.resolved_id.as_ref() == Some(rid))
+    {
+        return true;
+    }
+    false
+}
+
+fn is_cache_excluded(rel: &str, normalized_cache_paths: &[String]) -> bool {
+    if normalized_cache_paths.is_empty() {
+        return false;
+    }
     let lower = rel.replace('/', "\\").to_ascii_lowercase();
-    managed_cache_paths.iter().any(|m| {
-        let m = m.replace('/', "\\").trim_matches('\\').to_ascii_lowercase();
-        !m.is_empty() && (lower == m || lower.starts_with(&format!("{m}\\")))
+    normalized_cache_paths.iter().any(|m| {
+        lower == *m
+            || (lower.len() > m.len()
+                && lower.starts_with(m.as_str())
+                && lower.as_bytes()[m.len()] == b'\\')
     })
 }
 
@@ -456,18 +508,19 @@ fn is_cache_excluded(rel: &str, managed_cache_paths: &[String]) -> bool {
 fn process_file(
     full: &Path,
     item: &File,
+    meta: &ScanMeta,
     rel_path: &str,
     root: &ScanRoot,
     root_handle: &Arc<RootHandle>,
     out: &mut ScanOutput,
     seen_files: &mut BTreeMap<String, Vec<PathBuf>>,
     file_index_by_id: &mut BTreeMap<String, usize>,
-    created: i64,
     capability_cache: &mut CapabilityCache,
+    ext_buf: &mut [u64],
     cancel: &CancelToken,
 ) -> Result<()> {
     cancel.check()?;
-    let caps = match capability_cache.get(item) {
+    let caps = match capability_cache.get_by_serial(meta.id.0, item) {
         Ok(c) => c,
         Err(e) => {
             out.scanned_files += 1;
@@ -480,50 +533,44 @@ fn process_file(
             return Ok(());
         }
     };
-    out.volumes
+    if !out
+        .volumes
         .iter()
-        .position(|v| v.volume.eq_ignore_ascii_case(&caps.volume))
-        .or_else(|| {
-            out.volumes.push(DedupVolumeInfo {
-                volume: caps.volume.clone(),
-                file_system: caps.file_system.clone(),
-                cluster_bytes: caps.cluster_bytes,
-                block_refcounting: caps.block_refcounting,
-                free_bytes: caps.free_bytes,
-                cluster_state: caps.clone(),
-            });
-            Some(out.volumes.len() - 1)
+        .any(|v| v.volume.eq_ignore_ascii_case(&caps.volume))
+    {
+        out.volumes.push(DedupVolumeInfo {
+            volume: caps.volume.clone(),
+            file_system: caps.file_system.clone(),
+            cluster_bytes: caps.cluster_bytes,
+            block_refcounting: caps.block_refcounting,
+            free_bytes: caps.free_bytes,
+            cluster_state: caps.clone(),
         });
-    let meta = match inspect_meta_fast(item, true) {
-        Ok(m) => m,
-        Err(e) => {
-            out.scanned_files += 1;
-            out.skipped_files += 1;
-            out.skipped.push(DedupSkip {
-                path: Some(full.to_path_buf()),
-                reason: if e.code == "UNSUPPORTED_FILE" {
-                    "unsupported-file".into()
-                } else {
-                    "unreadable-file".into()
-                },
-                detail: Some(e.message.clone()),
-            });
-            return Ok(());
-        }
-    };
-    let fid = match id(item) {
-        Ok(v) => format!("{:016x}:{}", v.0, hex_bytes(&v.1)),
-        Err(e) => {
-            out.scanned_files += 1;
-            out.skipped_files += 1;
-            out.skipped.push(DedupSkip {
-                path: Some(full.to_path_buf()),
-                reason: "unknown-identity".into(),
-                detail: Some(e.message.clone()),
-            });
-            return Ok(());
-        }
-    };
+    }
+    if meta.nlinks == 0 {
+        out.scanned_files += 1;
+        out.skipped_files += 1;
+        out.skipped.push(DedupSkip {
+            path: Some(full.to_path_buf()),
+            reason: "unsupported-file".into(),
+            detail: Some("文件链接数异常".into()),
+        });
+        return Ok(());
+    }
+    if meta.attrs & !(ALLOWED_ATTRS | ATTR_SPARSE) != 0 {
+        out.scanned_files += 1;
+        out.skipped_files += 1;
+        out.skipped.push(DedupSkip {
+            path: Some(full.to_path_buf()),
+            reason: "unsupported-file".into(),
+            detail: Some(format!(
+                "不支持的属性 0x{:x}，包括压缩、加密或完整性设置",
+                meta.attrs
+            )),
+        });
+        return Ok(());
+    }
+    let fid = format!("{:016x}:{}", meta.id.0, hex_bytes(&meta.id.1));
     // 同一文件身份的多个目录项只算一个文件，别名单独登记，不重复计入可参与文件。
     if let Some(paths) = seen_files.get_mut(&fid) {
         paths.push(full.to_path_buf());
@@ -567,7 +614,14 @@ fn process_file(
     let mut mapping_error = None;
     let mut allocated_bytes = 0u64;
     if skip.is_none() && meta.len > 0 {
-        match crate::stats::query_file_extents(item) {
+        match query_file_extents_known(
+            item,
+            meta.len,
+            meta.allocated,
+            false,
+            caps.cluster_bytes,
+            ext_buf,
+        ) {
             Ok(ext) => {
                 mappings = ext.mappings;
                 mapping_complete = ext.mapping_complete;
@@ -654,7 +708,7 @@ fn process_file(
         allocated_bytes,
         nlinks: meta.nlinks,
         attrs: meta.attrs,
-        created,
+        created: meta.created,
         last_write_time: meta.mtime,
         change_time: meta.change,
         is_sparse,
@@ -702,11 +756,6 @@ pub fn to_physical(file: &ScannedFile) -> PhysicalSnapshot {
     }
 }
 
-/// 根目录句柄代表的文件系统卷标识（与 `Capabilities::volume` 的比较形式一致）。
-fn root_volume_guid(handle: &File) -> Result<String> {
-    volume_guid_of(handle)
-}
-
 /// 从实际扫描根目录句柄按相对路径逐级打开（不跟随重解析点、不经由盘符或可替换的绝对路径）。
 fn open_under_root(
     root: &File,
@@ -744,34 +793,14 @@ pub fn reopen_unchanged(file: &ScannedFile) -> Result<Option<File>> {
     let Ok(actual_id) = id(&root.handle) else {
         return Ok(None);
     };
-    if actual_id != root.root.expected_id
-        || !root
-            .root
-            .expected_volume
-            .eq_ignore_ascii_case(&root_volume_guid(&root.handle)?)
-        || !root.handle.metadata().map(|m| m.is_dir()).unwrap_or(false)
-    {
+    if actual_id != root.root.expected_id {
         return Ok(None);
     }
     let f = match open_under_root(&root.handle, &file.relative_path)? {
         Ok(f) => f,
         Err(_) => return Ok(None),
     };
-    if is_link(&f)? {
-        return Ok(None);
-    }
-    let meta = inspect_meta_fast(&f, true)?;
-    let fid = id(&f)?;
-    let same_id = format!("{:016x}:{}", fid.0, hex_bytes(&fid.1)) == file.file_id;
-    if !same_id
-        || basic(&f)?.CreationTime != file.created
-        || meta.len != file.logical_bytes
-        || meta.attrs != file.attrs
-        || meta.mtime != file.last_write_time
-        || meta.change != file.change_time
-        || meta.nlinks != file.nlinks
-        || !capabilities(&f)?.volume.eq_ignore_ascii_case(&file.volume)
-    {
+    if !matches_scanned(file, &f)? {
         return Ok(None);
     }
     Ok(Some(f))
@@ -779,16 +808,33 @@ pub fn reopen_unchanged(file: &ScannedFile) -> Result<Option<File>> {
 
 /// 校验重新打开的句柄在读取前后仍与扫描记录一致；返回 Ok(true) 表示一致。
 pub fn still_matches(file: &ScannedFile, f: &File) -> Result<bool> {
-    let meta = inspect_meta_fast(f, true)?;
-    let fid = id(f)?;
-    Ok(
-        format!("{:016x}:{}", fid.0, hex_bytes(&fid.1)) == file.file_id
-            && basic(f)?.CreationTime == file.created
-            && meta.len == file.logical_bytes
-            && meta.attrs == file.attrs
-            && meta.mtime == file.last_write_time
-            && meta.change == file.change_time
-            && meta.nlinks == file.nlinks
-            && capabilities(f)?.volume.eq_ignore_ascii_case(&file.volume),
-    )
+    matches_scanned(file, f)
+}
+
+fn matches_scanned(file: &ScannedFile, f: &File) -> Result<bool> {
+    let meta = inspect_scan_meta(f)?;
+    if meta.is_reparse_point()
+        || meta.dir
+        || meta.nlinks == 0
+        || meta.attrs & !(ALLOWED_ATTRS | ATTR_SPARSE) != 0
+    {
+        return Ok(false);
+    }
+    let same_id = format!("{:016x}:{}", meta.id.0, hex_bytes(&meta.id.1)) == file.file_id;
+    if !same_id
+        || meta.created != file.created
+        || meta.len != file.logical_bytes
+        || meta.attrs != file.attrs
+        || meta.mtime != file.last_write_time
+        || meta.change != file.change_time
+        || meta.nlinks != file.nlinks
+    {
+        return Ok(false);
+    }
+    if meta.id.0 != file.root.root.expected_id.0
+        && !volume_guid_of(f)?.eq_ignore_ascii_case(&file.volume)
+    {
+        return Ok(false);
+    }
+    Ok(true)
 }

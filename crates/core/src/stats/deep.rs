@@ -217,6 +217,17 @@ fn merge_ranges(ranges: &mut Vec<(u64, u64)>) {
 
 /// 通过 `FSCTL_GET_RETRIEVAL_POINTERS` 分页查询单个只读文件句柄的物理簇映射。
 pub fn query_file_extents(f: &File) -> Result<FileExtentSummary> {
+    let cluster_bytes = capabilities(f)?.cluster_bytes.max(1);
+    let mut buf = vec![0u64; 8192];
+    query_file_extents_with_cluster(f, cluster_bytes, &mut buf)
+}
+
+/// 复用已知簇大小和调用方 64 KiB 缓冲区查询物理簇映射，避免每个文件重复探测卷能力与分配缓冲。
+pub(crate) fn query_file_extents_with_cluster(
+    f: &File,
+    cluster_bytes: u64,
+    buf: &mut [u64],
+) -> Result<FileExtentSummary> {
     let mut st = FILE_STANDARD_INFO::default();
     unsafe {
         GetFileInformationByHandleEx(
@@ -228,8 +239,27 @@ pub fn query_file_extents(f: &File) -> Result<FileExtentSummary> {
     }
     let logical_bytes = u64::try_from(st.EndOfFile).unwrap_or(0);
     let allocated_bytes = u64::try_from(st.AllocationSize).unwrap_or(0);
-    let cluster_bytes = capabilities(f)?.cluster_bytes.max(1);
-    if logical_bytes == 0 || st.Directory {
+    query_file_extents_known(
+        f,
+        logical_bytes,
+        allocated_bytes,
+        st.Directory,
+        cluster_bytes,
+        buf,
+    )
+}
+
+/// 在调用方已获取 `FileStandardInfo` 和卷簇大小时直接分页查询物理簇映射。
+pub(crate) fn query_file_extents_known(
+    f: &File,
+    logical_bytes: u64,
+    allocated_bytes: u64,
+    is_dir: bool,
+    cluster_bytes: u64,
+    buf: &mut [u64],
+) -> Result<FileExtentSummary> {
+    let cluster_bytes = cluster_bytes.max(1);
+    if logical_bytes == 0 || is_dir {
         return Ok(FileExtentSummary {
             logical_bytes,
             allocated_bytes,
@@ -240,9 +270,7 @@ pub fn query_file_extents(f: &File) -> Result<FileExtentSummary> {
         });
     }
 
-    // 64 KiB 缓冲区足够容纳 ~4095 个 extent，避免频繁系统调用，且支持 ERROR_MORE_DATA 分页。
-    let mut buf = vec![0u64; 8192];
-    let buf_bytes = (buf.len() * size_of::<u64>()) as u32;
+    let buf_bytes = std::mem::size_of_val(buf) as u32;
     let mut start_vcn: i64 = 0;
     let mut physical_ranges: Vec<(u64, u64)> = Vec::new();
     let mut unallocated_or_delayed_clusters = 0u64;

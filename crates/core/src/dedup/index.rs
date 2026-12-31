@@ -8,22 +8,32 @@ use crate::{
     CancelToken, Result,
     storage::platform::{Chain, open_lock_file, standard_info, try_lock_file},
 };
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::{self, File},
     time::Duration,
 };
 
 type DbResult<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const VERSION: i64 = 1;
-const BATCH: usize = 256;
 
 #[derive(Default)]
 pub(super) struct Cache {
     pub quick: HashMap<usize, String>,
     pub full: HashMap<usize, String>,
     stores: HashMap<String, Store>,
+    /// 本轮从索引加载时已与磁盘一致的行快照，用于保存阶段只写脏记录。
+    loaded: HashMap<usize, LoadedRow>,
+    /// 索引库中已不在本轮扫描结果内的旧主键，仅在扫描完整时删除。
+    stale: HashMap<String, Vec<(String, String)>>,
+}
+
+struct LoadedRow {
+    path_matches: bool,
+    has_quick: bool,
+    has_full: bool,
+    status_valid: bool,
 }
 
 struct Store {
@@ -74,12 +84,17 @@ impl Store {
         }
         let conn = Connection::open(path)?;
         conn.busy_timeout(Duration::ZERO)?;
+        // WAL 模式下只读查询可绕过外部写锁；显式探测一次写锁，确保外部独占数据库时立即回退。
         conn.execute_batch(
-            "PRAGMA trusted_schema=OFF; PRAGMA cache_size=-512;
+            "PRAGMA trusted_schema=OFF;
+            PRAGMA journal_mode=WAL;
+            PRAGMA synchronous=NORMAL;
+            PRAGMA cache_size=-2048;
             CREATE TABLE IF NOT EXISTS files(
             volume TEXT, id TEXT, created INTEGER, size INTEGER, mtime INTEGER, changed INTEGER,
             attrs INTEGER, path TEXT, quick TEXT, full_hash TEXT, version INTEGER,
-            status TEXT, batch TEXT, PRIMARY KEY(volume,id)) WITHOUT ROWID;",
+            status TEXT, batch TEXT, PRIMARY KEY(volume,id)) WITHOUT ROWID;
+            BEGIN IMMEDIATE; ROLLBACK;",
         )?;
         Ok(Self {
             conn,
@@ -88,80 +103,151 @@ impl Store {
         })
     }
 
-    fn lookup(&self, files: &[ScannedFile], ids: &[usize], cache: &mut Cache) -> DbResult<()> {
-        let tx = self.conn.unchecked_transaction()?;
-        let mut query=tx.prepare_cached("SELECT quick,full_hash FROM files WHERE volume=? AND id=?
-            AND created=? AND size=? AND mtime=? AND changed=? AND attrs=? AND version=? AND status='valid'
-            AND quick IS NOT NULL")?;
-        for &i in ids {
-            let f = &files[i];
-            if !f.eligible_for_copy {
-                continue;
-            }
-            let row = query
-                .query_row(
-                    params![
-                        f.volume,
-                        f.file_id,
-                        f.created,
-                        f.logical_bytes,
-                        f.last_write_time,
-                        f.change_time,
-                        f.attrs,
-                        VERSION
-                    ],
-                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
-                )
-                .optional()?;
-            if let Some((quick, full)) = row {
-                let valid = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
-                if !valid(&quick) || full.as_deref().is_some_and(|s| !valid(s)) {
-                    return Err("摘要格式损坏".into());
-                }
-                cache.quick.insert(i, quick);
-                if let Some(full) = full {
-                    cache.full.insert(i, full);
-                }
-            }
-        }
-        drop(query);
-        tx.commit()?;
-        Ok(())
-    }
-
-    fn save(
+    /// 一次顺序扫表完成本根全部文件的缓存命中、脏状态判断与过期主键采集。
+    fn load_root(
         &self,
         files: &[ScannedFile],
         ids: &[usize],
-        cache: &Cache,
-        batch: &str,
+        cache: &mut Cache,
+        root_id: &str,
+        cancel: &CancelToken,
     ) -> DbResult<()> {
-        let tx = self.conn.unchecked_transaction()?;
-        let mut write = tx.prepare_cached(
-            "INSERT OR REPLACE INTO files
-            (volume,id,created,size,mtime,changed,attrs,path,quick,full_hash,version,status,batch)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        )?;
+        let mut by_key: HashMap<(&str, &str), usize> = HashMap::with_capacity(ids.len());
         for &i in ids {
             let f = &files[i];
-            let quick = cache.quick.get(&i);
-            write.execute(params![
-                f.volume,
-                f.file_id,
-                f.created,
-                f.logical_bytes,
-                f.last_write_time,
-                f.change_time,
-                f.attrs,
-                f.path.to_string_lossy(),
-                quick,
-                cache.full.get(&i),
-                VERSION,
-                if quick.is_some() { "valid" } else { "unhashed" },
-                batch
-            ])?;
+            by_key.insert((f.volume.as_str(), f.file_id.as_str()), i);
         }
-        drop(write);
+        let tx = self.conn.unchecked_transaction()?;
+        let mut stmt = tx.prepare_cached(
+            "SELECT volume,id,created,size,mtime,changed,attrs,path,quick,full_hash,version,status
+             FROM files",
+        )?;
+        let mut rows = stmt.query([])?;
+        let mut stale = Vec::new();
+        let mut checked = 0usize;
+        while let Some(r) = rows.next()? {
+            checked += 1;
+            if checked.is_multiple_of(256) {
+                cancel.check()?;
+            }
+            let volume: String = r.get(0)?;
+            let id: String = r.get(1)?;
+            let Some(&i) = by_key.get(&(volume.as_str(), id.as_str())) else {
+                stale.push((volume, id));
+                continue;
+            };
+            let f = &files[i];
+            let created: i64 = r.get(2)?;
+            let size: u64 = r.get(3)?;
+            let mtime: i64 = r.get(4)?;
+            let changed: i64 = r.get(5)?;
+            let attrs: u32 = r.get(6)?;
+            let db_path: String = r.get(7)?;
+            let quick: Option<String> = r.get(8)?;
+            let full: Option<String> = r.get(9)?;
+            let version: i64 = r.get(10)?;
+            let status: String = r.get(11)?;
+
+            let meta_matches = created == f.created
+                && size == f.logical_bytes
+                && mtime == f.last_write_time
+                && changed == f.change_time
+                && attrs == f.attrs
+                && version == VERSION;
+            let status_valid = status == "valid";
+            if f.eligible_for_copy && meta_matches && status_valid {
+                if let Some(q) = quick {
+                    let valid = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
+                    if !valid(&q) || full.as_deref().is_some_and(|s| !valid(s)) {
+                        return Err("摘要格式损坏".into());
+                    }
+                    let has_full = full.is_some();
+                    cache.quick.insert(i, q);
+                    if let Some(fh) = full {
+                        cache.full.insert(i, fh);
+                    }
+                    cache.loaded.insert(
+                        i,
+                        LoadedRow {
+                            path_matches: db_path == f.path.to_string_lossy(),
+                            has_quick: true,
+                            has_full,
+                            status_valid: true,
+                        },
+                    );
+                }
+            } else if meta_matches && status == "unhashed" && quick.is_none() && full.is_none() {
+                cache.loaded.insert(
+                    i,
+                    LoadedRow {
+                        path_matches: db_path == f.path.to_string_lossy(),
+                        has_quick: false,
+                        has_full: false,
+                        status_valid: false,
+                    },
+                );
+            }
+        }
+        drop(rows);
+        drop(stmt);
+        tx.commit()?;
+        if !stale.is_empty() {
+            cache.stale.insert(root_id.to_owned(), stale);
+        }
+        Ok(())
+    }
+
+    fn save_changes(
+        &self,
+        files: &[ScannedFile],
+        dirty: &[usize],
+        stale: &[(String, String)],
+        cache: &Cache,
+        batch: &str,
+        cancel: &CancelToken,
+    ) -> DbResult<()> {
+        if dirty.is_empty() && stale.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        if !dirty.is_empty() {
+            let mut write = tx.prepare_cached(
+                "INSERT OR REPLACE INTO files
+                (volume,id,created,size,mtime,changed,attrs,path,quick,full_hash,version,status,batch)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            )?;
+            for (n, &i) in dirty.iter().enumerate() {
+                if n.is_multiple_of(256) {
+                    cancel.check()?;
+                }
+                let f = &files[i];
+                let quick = cache.quick.get(&i);
+                write.execute(params![
+                    f.volume,
+                    f.file_id,
+                    f.created,
+                    f.logical_bytes,
+                    f.last_write_time,
+                    f.change_time,
+                    f.attrs,
+                    f.path.to_string_lossy(),
+                    quick,
+                    cache.full.get(&i),
+                    VERSION,
+                    if quick.is_some() { "valid" } else { "unhashed" },
+                    batch
+                ])?;
+            }
+        }
+        if !stale.is_empty() {
+            let mut del = tx.prepare_cached("DELETE FROM files WHERE volume=? AND id=?")?;
+            for (n, (volume, id)) in stale.iter().enumerate() {
+                if n.is_multiple_of(256) {
+                    cancel.check()?;
+                }
+                del.execute(params![volume, id])?;
+            }
+        }
         tx.commit()?;
         Ok(())
     }
@@ -196,21 +282,16 @@ impl Cache {
                 }
             };
             let ids = indices(files, &root.workspace_id);
-            let mut ok = true;
-            for group in ids.chunks(BATCH) {
+            if let Err(e) = store.load_root(files, &ids, &mut cache, &root.workspace_id, cancel) {
                 cancel.check()?;
-                if let Err(e) = store.lookup(files, group, &mut cache) {
-                    for i in &ids {
-                        cache.invalidate(*i);
-                    }
-                    warn(warnings, e);
-                    ok = false;
-                    break;
+                for &i in &ids {
+                    cache.invalidate(i);
                 }
+                cache.stale.remove(&root.workspace_id);
+                warn(warnings, e);
+                continue;
             }
-            if ok {
-                cache.stores.insert(root.workspace_id.clone(), store);
-            }
+            cache.stores.insert(root.workspace_id.clone(), store);
         }
         Ok(cache)
     }
@@ -222,6 +303,8 @@ impl Cache {
         cancel: &CancelToken,
         warnings: &mut Vec<String>,
     ) -> Result<()> {
+        self.loaded.clear();
+        self.stale.clear();
         for root in roots {
             cancel.check()?;
             match Store::open(root, IndexMode::Rebuild, batch) {
@@ -236,24 +319,30 @@ impl Cache {
 
     pub fn mark(&self, file: &super::DedupFileInfo, valid: bool, warnings: &mut Vec<String>) {
         // 不同长度的文件也可能共享块。没有整文件指纹的记录始终按未哈希处理。
-        if let Some(store) = self.stores.get(&file.workspace_id)
-            && let Err(e) = store.conn.execute(
-                "UPDATE files SET status=CASE WHEN quick IS NULL THEN 'unhashed' ELSE ? END
-                 WHERE volume=? AND id=?",
-                params![
-                    if valid { "valid" } else { "pending" },
-                    file.volume,
-                    file.file_id
-                ],
-            )
-        {
-            warn(warnings, e);
+        if let Some(store) = self.stores.get(&file.workspace_id) {
+            let res = store
+                .conn
+                .prepare_cached(
+                    "UPDATE files SET status=CASE WHEN quick IS NULL THEN 'unhashed' ELSE ? END
+                     WHERE volume=? AND id=?",
+                )
+                .and_then(|mut stmt| {
+                    stmt.execute(params![
+                        if valid { "valid" } else { "pending" },
+                        file.volume,
+                        file.file_id
+                    ])
+                });
+            if let Err(e) = res {
+                warn(warnings, e);
+            }
         }
     }
 
     pub fn invalidate(&mut self, i: usize) {
         self.quick.remove(&i);
         self.full.remove(&i);
+        self.loaded.remove(&i);
     }
 
     pub fn save(
@@ -264,29 +353,44 @@ impl Cache {
         cancel: &CancelToken,
         warnings: &mut Vec<String>,
     ) -> Result<()> {
-        let mut failed = Vec::new();
-        'roots: for (root, store) in &self.stores {
-            for group in indices(files, root).chunks(BATCH) {
-                cancel.check()?;
-                if let Err(e) = store.save(files, group, self, batch) {
-                    warn(warnings, e);
-                    failed.push(root.clone());
-                    continue 'roots;
-                }
+        let mut by_root: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (i, f) in files.iter().enumerate() {
+            if self.stores.contains_key(&f.workspace_id) {
+                by_root.entry(f.workspace_id.as_str()).or_default().push(i);
             }
+        }
+        let mut failed = HashSet::new();
+        for (root, store) in &self.stores {
             cancel.check()?;
-            if complete
-                && let Err(e) = store
-                    .conn
-                    .execute("DELETE FROM files WHERE batch<>?", [batch])
-            {
+            let ids = by_root.get(root.as_str()).map(Vec::as_slice).unwrap_or(&[]);
+            let dirty: Vec<usize> = ids.iter().copied().filter(|&i| !self.is_clean(i)).collect();
+            let stale: &[(String, String)] = if complete {
+                self.stale.get(root).map(Vec::as_slice).unwrap_or(&[])
+            } else {
+                &[]
+            };
+            if let Err(e) = store.save_changes(files, &dirty, stale, self, batch, cancel) {
+                cancel.check()?;
                 warn(warnings, e);
+                failed.insert(root.clone());
             }
         }
         for root in failed {
             self.stores.remove(&root);
         }
         Ok(())
+    }
+
+    fn is_clean(&self, i: usize) -> bool {
+        let Some(row) = self.loaded.get(&i) else {
+            return false;
+        };
+        let has_quick = self.quick.contains_key(&i);
+        let has_full = self.full.contains_key(&i);
+        row.path_matches
+            && row.has_quick == has_quick
+            && row.has_full == has_full
+            && row.status_valid == has_quick
     }
 }
 

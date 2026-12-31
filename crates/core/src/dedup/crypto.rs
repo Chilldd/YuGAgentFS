@@ -21,27 +21,38 @@ pub struct QuickFingerprint {
 }
 
 /// 计算快速指纹，返回十六进制摘要与读取字节数。
+#[cfg(test)]
 pub fn quick_fingerprint(file: &File, len: u64, cancel: &CancelToken) -> Result<QuickFingerprint> {
+    let mut buf = [0u8; QUICK_TOTAL_THRESHOLD as usize];
+    quick_fingerprint_with_buf(file, len, cancel, &mut buf)
+}
+
+/// 复用调用方缓冲区计算快速指纹，避免每文件堆分配。
+pub(crate) fn quick_fingerprint_with_buf(
+    file: &File,
+    len: u64,
+    cancel: &CancelToken,
+    buf: &mut [u8],
+) -> Result<QuickFingerprint> {
     cancel.check()?;
     let mut hasher = Sha256::new();
     let mut read_bytes = 0u64;
     let mut f = file;
     if len <= QUICK_TOTAL_THRESHOLD {
+        let n = len as usize;
         f.seek(SeekFrom::Start(0))?;
-        let mut buf = vec![0u8; len as usize];
-        f.read_exact(&mut buf)?;
-        hasher.update(&buf);
+        f.read_exact(&mut buf[..n])?;
+        hasher.update(&buf[..n]);
         read_bytes = len;
     } else {
-        let mut head = vec![0u8; QUICK_SAMPLE_BYTES as usize];
+        let sample = QUICK_SAMPLE_BYTES as usize;
         f.seek(SeekFrom::Start(0))?;
-        f.read_exact(&mut head)?;
-        f.seek(SeekFrom::End(-(QUICK_SAMPLE_BYTES as i64)))?;
-        let mut tail = vec![0u8; QUICK_SAMPLE_BYTES as usize];
-        f.read_exact(&mut tail)?;
-        hasher.update(&head);
+        f.read_exact(&mut buf[..sample])?;
+        hasher.update(&buf[..sample]);
         read_bytes += QUICK_SAMPLE_BYTES;
-        hasher.update(&tail);
+        f.seek(SeekFrom::End(-(QUICK_SAMPLE_BYTES as i64)))?;
+        f.read_exact(&mut buf[..sample])?;
+        hasher.update(&buf[..sample]);
         read_bytes += QUICK_SAMPLE_BYTES;
     }
     Ok(QuickFingerprint {
@@ -51,7 +62,19 @@ pub fn quick_fingerprint(file: &File, len: u64, cancel: &CancelToken) -> Result<
 }
 
 /// 计算完整 SHA-256，返回摘要与读取字节数；同时核对长度未变化。
+#[cfg(test)]
 pub fn full_hash(file: &File, expected_len: u64, cancel: &CancelToken) -> Result<(String, u64)> {
+    let mut buf = vec![0u8; 256 * 1024];
+    full_hash_with_buf(file, expected_len, cancel, &mut buf)
+}
+
+/// 复用调用方缓冲区计算完整 SHA-256，避免每文件分配 256 KiB。
+pub(crate) fn full_hash_with_buf(
+    file: &File,
+    expected_len: u64,
+    cancel: &CancelToken,
+    buf: &mut [u8],
+) -> Result<(String, u64)> {
     cancel.check()?;
     let st = standard_info(file)?;
     let actual_len = u64::try_from(st.EndOfFile)
@@ -66,7 +89,6 @@ pub fn full_hash(file: &File, expected_len: u64, cancel: &CancelToken) -> Result
     let mut reader = file;
     reader.seek(SeekFrom::Start(0))?;
     let mut hash = Sha256::new();
-    let mut buf = vec![0; 256 * 1024];
     let mut remaining = expected_len;
     while remaining > 0 {
         cancel.check()?;

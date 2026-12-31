@@ -1,20 +1,20 @@
 //! 只读分析编排：解析授权范围、扫描、快速指纹、完整哈希、主本选择、卷内并集模拟与单次统计。
 
-use super::crypto::{full_hash, quick_fingerprint};
+use super::crypto::{QUICK_TOTAL_THRESHOLD, full_hash_with_buf, quick_fingerprint_with_buf};
 use super::model::*;
 use super::plan::{
-    PhysicalSnapshot, compare_positional, physical_ranges, plan_content_group, positional_segments,
-    simulated_physical_after_plans, union_bytes,
+    PhysicalSnapshot, plan_content_group, simulated_physical_after_plans, union_bytes,
 };
 use super::scan::{ScanRoot, ScannedFile, scan_roots, to_physical};
 use super::{DedupOptions, DedupScope};
-use crate::stats::{OperationCollector, OperationStats, StageTimings};
+use crate::stats::{ExtentRun, OperationCollector, OperationStats, StageTimings};
 use crate::storage::CancelToken;
 use crate::storage::platform::{Chain, capabilities, id, local};
 use crate::workspace::{DedupWorkspaceRecord, dedup_authorize_record, dedup_scope_resolution};
 use crate::{Engine, Error, Result};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 impl Engine {
@@ -540,6 +540,7 @@ fn plan_dedup_with(
         &mut scan.warnings,
     )?;
     let mut changed_files = BTreeSet::new();
+    let mut derived_full = HashSet::new();
     let mut stage = DigestStage {
         files: &scan.files,
         cancel: &cancel,
@@ -547,6 +548,7 @@ fn plan_dedup_with(
         budget: &mut budget,
         skipped: &mut scan.skipped,
         changed: &mut changed_files,
+        derived_full: &mut derived_full,
         cache: &mut cache,
     };
     let (quick_read, quick_hits) = stage.run(&considered, false)?;
@@ -645,7 +647,7 @@ fn plan_dedup_with(
     let mut simulated_ranges: Vec<Vec<(u64, u64)>> = scan
         .files
         .iter()
-        .map(|f| physical_ranges(&to_physical(f)))
+        .map(|f| file_physical_ranges(&f.mappings))
         .collect();
     // 每个文件首次出现于哪个内容组（用于判断是否被其它组共享）；同内容文件只在一个组内。
     let mut group_of_file: HashMap<usize, usize> = HashMap::new();
@@ -703,49 +705,29 @@ fn plan_dedup_with(
                 });
             }
         }
-        // 成员完整共享判断。
+        // 成员完整共享判断（直接复用 plan_content_group 已算出的共享簇数与克隆区间）。
         let aligned = master.logical_bytes.checked_div(cluster_bytes).unwrap_or(0);
         let mut group_already = 0u64;
         let mut group_planned_bytes = 0u64;
-        let master_segs = positional_segments(&snaps[master_pos], aligned);
+        let mut master_fully_shared = g.len() > 1 && aligned > 0;
         for (pos, member_idx) in g.iter().enumerate() {
-            let member_segs = positional_segments(&snaps[pos], aligned);
-            let rel = compare_positional(
-                &snaps[master_pos],
-                &snaps[pos],
-                &master_segs,
-                &member_segs,
-                aligned,
-            );
-            if pos != master_pos {
-                group_already =
-                    group_already.saturating_add(rel.shared_clusters.saturating_mul(cluster_bytes));
-                group_planned_bytes = group_planned_bytes
-                    .saturating_add(plans[pos].spans.iter().map(|s| s.length).sum::<u64>());
-                if rel.shared_clusters > 0 && rel.shared_clusters >= aligned && aligned > 0 {
-                    fully_shared.insert(*member_idx);
-                    if rel.shared_clusters == aligned {
-                        // 完全共享仍保留在组内，成员列表和逻辑重复口径不变。
-                    }
-                } else if rel.shared_clusters > 0 {
-                    partial_shared.insert(*member_idx);
-                }
+            if pos == master_pos {
+                continue;
+            }
+            let shared_clusters = plans[pos].already_shared_clusters;
+            group_already =
+                group_already.saturating_add(shared_clusters.saturating_mul(cluster_bytes));
+            group_planned_bytes = group_planned_bytes
+                .saturating_add(plans[pos].spans.iter().map(|s| s.length).sum::<u64>());
+            if shared_clusters > 0 && shared_clusters >= aligned && aligned > 0 {
+                fully_shared.insert(*member_idx);
+            } else if shared_clusters > 0 {
+                partial_shared.insert(*member_idx);
+            }
+            if shared_clusters != aligned {
+                master_fully_shared = false;
             }
         }
-        // 主本完整共享（组内所有非主本成员均与其完全对应共享）时跳过克隆，已共享口径单独报告。
-        let master_fully_shared = g.len() > 1
-            && g.iter().enumerate().all(|(pos, _)| {
-                pos == master_pos || {
-                    let rel = compare_positional(
-                        &snaps[master_pos],
-                        &snaps[pos],
-                        &master_segs,
-                        &positional_segments(&snaps[pos], aligned),
-                        aligned,
-                    );
-                    rel.shared_clusters == aligned && aligned > 0
-                }
-            });
         if master_fully_shared {
             fully_shared.insert(master_idx);
         }
@@ -807,7 +789,9 @@ fn plan_dedup_with(
             .filter(|(_, f)| &f.volume == volume)
         {
             let owner = group_of_file.get(&idx).copied().unwrap_or(retained);
-            for (start, end) in physical_ranges(&to_physical(f)) {
+            for r in f.mappings.iter().filter(|r| r.lcn >= 0 && r.clusters > 0) {
+                let start = r.lcn as u64;
+                let end = start.saturating_add(r.clusters);
                 events.extend([(start, owner, true), (end, owner, false)]);
             }
         }
@@ -1008,17 +992,25 @@ fn plan_dedup_with(
         &cancel,
         &mut plan.warnings,
     )?;
+    let mut updated_extents = HashMap::new();
     if execute {
         plan.notes[0] =
             "已声明停写。概要和空间预计值来自执行前扫描，实际克隆和复核结果见 execution。".into();
-        super::execute::apply(&mut plan, &roots, &cancel, &mut budget, &cache)?;
+        updated_extents = super::execute::apply(&mut plan, &roots, &cancel, &mut budget, &cache)?;
     }
     #[cfg(feature = "experimental-hybrid")]
     if opts.hybrid {
         super::hybrid::run(&mut plan, &roots, &cancel, &mut budget, &cache)?;
+        if let Some(h) = &plan.hybrid {
+            for r in &h.ranges {
+                if r.actual_extents.is_some() {
+                    updated_extents.remove(&plan.files[r.target].path);
+                }
+            }
+        }
     }
     if samples.enabled {
-        samples.measure(&plan, &roots, &cancel);
+        samples.measure(&plan, &roots, &updated_extents, &cancel);
     }
     Ok(plan)
 }
@@ -1045,16 +1037,28 @@ fn unique_skip_count(items: &[DedupSkip]) -> u64 {
     total
 }
 
+fn file_physical_ranges(mappings: &[ExtentRun]) -> Vec<(u64, u64)> {
+    mappings
+        .iter()
+        .filter(|r| r.lcn >= 0 && r.clusters > 0)
+        .map(|r| {
+            let l = r.lcn as u64;
+            (l, l.saturating_add(r.clusters))
+        })
+        .collect()
+}
+
 fn fingerprint_file(
     file: &ScannedFile,
     cancel: &CancelToken,
     read_bytes: &mut u64,
+    buf: &mut [u8],
 ) -> Result<std::result::Result<String, Option<&'static str>>> {
     let handle = match super::scan::reopen_unchanged(file)? {
         Some(h) => h,
         None => return Ok(Err(None)),
     };
-    let fp = match quick_fingerprint(&handle, file.logical_bytes, cancel) {
+    let fp = match quick_fingerprint_with_buf(&handle, file.logical_bytes, cancel, buf) {
         Ok(v) => v,
         Err(e) if e.code == "CANCELLED" => return Err(e),
         Err(e) if e.os_code.is_some() => {
@@ -1084,12 +1088,13 @@ fn hash_file(
     file: &ScannedFile,
     cancel: &CancelToken,
     read_bytes: &mut u64,
+    buf: &mut [u8],
 ) -> Result<std::result::Result<String, Option<&'static str>>> {
     let handle = match super::scan::reopen_unchanged(file)? {
         Some(h) => h,
         None => return Ok(Err(None)),
     };
-    let (hex, read) = match full_hash(&handle, file.logical_bytes, cancel) {
+    let (hex, read) = match full_hash_with_buf(&handle, file.logical_bytes, cancel, buf) {
         Ok(v) => v,
         Err(e) if e.code == "SCANNED_FILE_CHANGED" => return Ok(Err(None)),
         Err(e) if e.code == "CANCELLED" => return Err(e),
@@ -1204,6 +1209,8 @@ struct DigestStage<'a> {
     budget: &'a mut super::resources::Budget,
     skipped: &'a mut Vec<DedupSkip>,
     changed: &'a mut BTreeSet<usize>,
+    /// 本轮在快速指纹阶段已完整读取并直接得到整文件 SHA-256 的小文件（不大于 8 KiB）。
+    derived_full: &'a mut HashSet<usize>,
     cache: &'a mut super::index::Cache,
 }
 
@@ -1213,81 +1220,106 @@ impl DigestStage<'_> {
         let mut bytes = 0;
         let files = self.files;
         let cancel = self.cancel;
-        let digest = if full { hash_file } else { fingerprint_file };
-        for batch in ids.chunks(256) {
+        let mut pending = Vec::new();
+        for &i in ids {
             cancel.check()?;
-            let mut pending = Vec::new();
-            for &i in batch {
-                let f = &files[i];
-                let cached = if full {
-                    &self.cache.full
-                } else {
-                    &self.cache.quick
-                };
-                if cached.contains_key(&i) {
+            let f = &files[i];
+            if full {
+                if self.derived_full.contains(&i) {
+                    continue;
+                }
+                if self.cache.full.contains_key(&i) {
                     hits += 1;
                     continue;
                 }
-                self.budget.read(
-                    if full {
-                        f.logical_bytes
-                    } else {
-                        f.logical_bytes.min(super::crypto::QUICK_TOTAL_THRESHOLD)
-                    },
-                    &f.path,
-                )?;
-                pending.push(i);
-            }
-            if pending.is_empty() {
+            } else if self.cache.quick.contains_key(&i) {
+                hits += 1;
                 continue;
             }
-            let work = |part: &[usize]| -> Result<Vec<_>> {
-                let mut results = Vec::new();
-                for &i in part {
-                    cancel.check()?;
-                    let mut read = 0;
-                    let result = digest(&files[i], cancel, &mut read)?;
-                    results.push((i, result, read));
-                }
-                Ok(results)
-            };
-            let workers = self.threads.min(pending.len());
-            let results = if workers == 1 {
-                work(&pending)?
-            } else {
-                std::thread::scope(|scope| -> Result<Vec<_>> {
-                    let mut jobs = Vec::new();
-                    for part in pending.chunks(pending.len().div_ceil(workers)) {
-                        jobs.push(
-                            std::thread::Builder::new().spawn_scoped(scope, move || work(part))?,
-                        );
-                    }
-                    let mut all = Vec::new();
-                    for job in jobs {
-                        all.extend(job.join().expect("摘要线程异常退出")?);
-                    }
-                    Ok(all)
-                })?
-            };
-            for (i, result, read) in results {
-                bytes += read;
-                match result {
-                    Ok(hex) => {
-                        if full {
-                            self.cache.full.insert(i, hex);
-                        } else {
-                            self.cache.quick.insert(i, hex);
+            self.budget.read(
+                if full {
+                    f.logical_bytes
+                } else {
+                    f.logical_bytes.min(QUICK_TOTAL_THRESHOLD)
+                },
+                &f.path,
+            )?;
+            pending.push(i);
+        }
+        if pending.is_empty() {
+            return Ok((bytes, hits));
+        }
+        let buf_len = if full {
+            256 * 1024
+        } else {
+            QUICK_TOTAL_THRESHOLD as usize
+        };
+        let digest = if full { hash_file } else { fingerprint_file };
+        let workers = self.threads.min(pending.len());
+        let results = if workers == 1 {
+            let mut buf = vec![0u8; buf_len];
+            let mut out = Vec::with_capacity(pending.len());
+            for &i in &pending {
+                cancel.check()?;
+                let mut read = 0;
+                let result = digest(&files[i], cancel, &mut read, &mut buf)?;
+                out.push((i, result, read));
+            }
+            out
+        } else {
+            let next = AtomicUsize::new(0);
+            std::thread::scope(|scope| -> Result<Vec<_>> {
+                let mut jobs = Vec::with_capacity(workers);
+                for _ in 0..workers {
+                    let next = &next;
+                    let pending = &pending;
+                    jobs.push(std::thread::Builder::new().spawn_scoped(scope, move || {
+                        let mut buf = vec![0u8; buf_len];
+                        let mut local = Vec::new();
+                        loop {
+                            let pos = next.fetch_add(1, Ordering::Relaxed);
+                            if pos >= pending.len() {
+                                break;
+                            }
+                            cancel.check()?;
+                            let i = pending[pos];
+                            let mut read = 0;
+                            let result = digest(&files[i], cancel, &mut read, &mut buf)?;
+                            local.push((i, result, read));
                         }
+                        Ok::<_, Error>(local)
+                    })?);
+                }
+                let mut all = Vec::with_capacity(pending.len());
+                for job in jobs {
+                    all.extend(job.join().expect("摘要线程异常退出")?);
+                }
+                Ok(all)
+            })?
+        };
+        for (i, result, read) in results {
+            bytes += read;
+            match result {
+                Ok(hex) => {
+                    if full {
+                        self.cache.full.insert(i, hex);
+                    } else {
+                        if files[i].logical_bytes <= QUICK_TOTAL_THRESHOLD {
+                            self.cache.full.insert(i, hex.clone());
+                            self.derived_full.insert(i);
+                        }
+                        self.cache.quick.insert(i, hex);
                     }
-                    Err(reason) => {
-                        self.cache.invalidate(i);
-                        self.changed.insert(i);
-                        self.skipped.push(DedupSkip {
-                            path: Some(files[i].path.clone()),
-                            reason: reason.unwrap_or("changed-during-scan").into(),
-                            detail: Some("读取内容时文件状态或权限变化".into()),
-                        });
-                    }
+                }
+                Err(reason) => {
+                    self.cache.invalidate(i);
+                    self.derived_full.remove(&i);
+                    self.changed.insert(i);
+                    self.skipped.push(DedupSkip {
+                        path: Some(files[i].path.clone()),
+                        reason: reason.unwrap_or("changed-during-scan").into(),
+                        detail: Some("读取内容时文件状态或权限变化".into()),
+                    });
                 }
             }
         }

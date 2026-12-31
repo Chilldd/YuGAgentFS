@@ -345,10 +345,7 @@ pub fn choose_master(members: &[PhysicalSnapshot]) -> usize {
         .collect();
     let mut shared = vec![0u64; members.len()];
     for i in 0..members.len() {
-        for j in 0..members.len() {
-            if i == j {
-                continue;
-            }
+        for j in (i + 1)..members.len() {
             let rel = compare_positional(
                 &members[i],
                 &members[j],
@@ -357,16 +354,18 @@ pub fn choose_master(members: &[PhysicalSnapshot]) -> usize {
                 aligned[i].min(aligned[j]),
             );
             shared[i] = shared[i].saturating_add(rel.shared_clusters);
+            shared[j] = shared[j].saturating_add(rel.shared_clusters);
         }
     }
+    let mut continuity: Vec<Option<usize>> = vec![None; members.len()];
     let mut best = 0usize;
     for i in 1..members.len() {
         let better = match shared[i].cmp(&shared[best]) {
             std::cmp::Ordering::Greater => true,
             std::cmp::Ordering::Less => false,
             std::cmp::Ordering::Equal => {
-                let ci = continuity_score(&members[i]);
-                let cb = continuity_score(&members[best]);
+                let ci = *continuity[i].get_or_insert_with(|| continuity_score(&members[i]));
+                let cb = *continuity[best].get_or_insert_with(|| continuity_score(&members[best]));
                 match ci.cmp(&cb) {
                     std::cmp::Ordering::Less => true,
                     std::cmp::Ordering::Greater => false,

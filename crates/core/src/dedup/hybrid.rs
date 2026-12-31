@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     CancelToken, Error, Result,
-    stats::{FileExtentSummary, query_file_extents},
+    stats::{FileExtentSummary, query_file_extents_with_cluster},
     storage::platform::duplicate_range,
 };
 use serde::Serialize;
@@ -446,8 +446,9 @@ impl Session<'_> {
         self.budget.read(4 * r.length, &dst.path)?;
         compare(a, b, r, self.cancel, e)?;
         let vcn = r.target_offset / unit;
-        let sm = query_file_extents(a)?;
-        let tm = query_file_extents(b)?;
+        let mut ext_buf = vec![0u64; 8192];
+        let sm = query_file_extents_with_cluster(a, unit, &mut ext_buf)?;
+        let tm = query_file_extents_with_cluster(b, unit, &mut ext_buf)?;
         if !matches(&sm, r.source_offset / unit, &r.source_map) || !matches(&tm, vcn, &r.target_map)
         {
             return Err(changed("固定块物理映射已变化"));
@@ -474,7 +475,7 @@ impl Session<'_> {
             extents_before: tm.mappings.len(),
             extents_after: None,
         });
-        let after = query_file_extents(b)?;
+        let after = query_file_extents_with_cluster(b, unit, &mut ext_buf)?;
         r.actual_extents = Some(after.mappings.len());
         e.ranges.last_mut().unwrap().extents_after = r.actual_extents;
         if !matches(&after, vcn, &r.source_map) {
@@ -619,12 +620,17 @@ fn process(
     }
     if plan.execute {
         let e = plan.execution.as_ref().unwrap();
+        let mut ext_buf = vec![0u64; 8192];
         for path in e.ranges.iter().map(|r| &r.target).collect::<HashSet<_>>() {
             cancel.check()?;
             let i = targets[path];
             let f = &files[i];
             let handle = protect(f, root(roots, f)?, false)?;
-            maps[i] = snapshot(&query_file_extents(&handle.file)?)?;
+            maps[i] = snapshot(&query_file_extents_with_cluster(
+                &handle.file,
+                f.cluster_bytes,
+                &mut ext_buf,
+            )?)?;
         }
     } else {
         for span in &plan.planned_clones {

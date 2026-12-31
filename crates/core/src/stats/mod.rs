@@ -23,10 +23,12 @@ pub use compare::{
     CompareDelta, CompareFilter, CompareReport, LatencySummary, MIN_RECOMMENDED_SAMPLES,
     VersionSliceMetrics, WorkloadSummary, compare_versions, compute_latency_summary, nearest_rank,
 };
-pub(crate) use deep::normalize_mappings;
 pub use deep::{
     DeepProbeOptions, ExtentKind, ExtentRun, FileExtentSummary, probe_deep_clusters,
     probe_deep_clusters_multi, probe_deep_clusters_vs_peers, query_file_extents,
+};
+pub(crate) use deep::{
+    normalize_mappings, query_file_extents_known, query_file_extents_with_cluster,
 };
 pub use event::{
     BuildIdentity, DeepSample, OperationEvent, OperationStatus, PersistenceStatus,

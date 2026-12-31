@@ -194,6 +194,21 @@ pub(crate) fn compare_file_contents(
     cancel: &crate::CancelToken,
     read: &mut u64,
 ) -> Result<bool> {
+    let mut buf_a = vec![0u8; 256 * 1024];
+    let mut buf_b = vec![0u8; 256 * 1024];
+    compare_file_contents_with_bufs(a, b, expected_len, cancel, read, &mut buf_a, &mut buf_b)
+}
+
+/// 复用调用方读写缓冲区逐字节比对两个文件内容，避免每文件重复分配 512 KiB。
+pub(crate) fn compare_file_contents_with_bufs(
+    a: &File,
+    b: &File,
+    expected_len: u64,
+    cancel: &crate::CancelToken,
+    read: &mut u64,
+    buf_a: &mut [u8],
+    buf_b: &mut [u8],
+) -> Result<bool> {
     use std::io::{Read, Seek, SeekFrom};
     let st_a = standard_info(a)?;
     let st_b = standard_info(b)?;
@@ -212,11 +227,10 @@ pub(crate) fn compare_file_contents(
     let mut rb = b;
     ra.seek(SeekFrom::Start(0))?;
     rb.seek(SeekFrom::Start(0))?;
-    let mut buf_a = vec![0u8; 256 * 1024];
-    let mut buf_b = vec![0u8; 256 * 1024];
+    let cap = buf_a.len().min(buf_b.len()).max(1);
     let mut remaining = expected_len;
     while remaining > 0 {
-        let chunk = remaining.min(buf_a.len() as u64) as usize;
+        let chunk = remaining.min(cap as u64) as usize;
         cancel.check()?;
         ra.read_exact(&mut buf_a[..chunk])?;
         *read += chunk as u64;
@@ -577,15 +591,27 @@ impl Chain {
     }
 }
 pub fn final_path(f: &File) -> Result<String> {
-    let mut buf = vec![0u16; 32768];
-    let len = unsafe { GetFinalPathNameByHandleW(handle(f), &mut buf, VOLUME_NAME_GUID) } as usize;
+    let mut stack = [0u16; 512];
+    let len =
+        unsafe { GetFinalPathNameByHandleW(handle(f), &mut stack, VOLUME_NAME_GUID) } as usize;
     if len == 0 {
         return Err(io::Error::last_os_error().into());
     }
-    if len >= buf.len() {
+    if len < stack.len() {
+        return String::from_utf16(&stack[..len]).map_err(|_| unsafe_path("无法无损表示路径"));
+    }
+    if len >= 32768 {
         return Err(unsafe_path("路径过长"));
     }
-    String::from_utf16(&buf[..len]).map_err(|_| unsafe_path("无法无损表示路径"))
+    let mut buf = vec![0u16; len + 1];
+    let len2 = unsafe { GetFinalPathNameByHandleW(handle(f), &mut buf, VOLUME_NAME_GUID) } as usize;
+    if len2 == 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    if len2 >= buf.len() {
+        return Err(unsafe_path("路径过长"));
+    }
+    String::from_utf16(&buf[..len2]).map_err(|_| unsafe_path("无法无损表示路径"))
 }
 pub(crate) fn capabilities(f: &File) -> Result<Capabilities> {
     describe(&volume_guid_of(f)?)
@@ -727,6 +753,55 @@ pub(crate) fn inspect_with_hardlinks(f: &File, allow_multi_hardlinks: bool) -> R
 }
 /// 轻量元数据校验（仅查 `FileBasicInfo` + `FileStandardInfo` + `FileIdInfo`，不含 ACL 与附加流检查）。
 /// 适用于在扫描阶段已通过完整 `inspect_with_hardlinks` 校验后的变更复核：任何 ACL、附加流或内容修改均会推进 `ChangeTime`。
+/// 单次查询扫描所需的全部内核基础元数据（1 次 Basic + 1 次 Standard + 1 次 FileId）。
+pub(crate) struct ScanMeta {
+    pub(crate) id: Id,
+    pub(crate) dir: bool,
+    pub(crate) len: u64,
+    pub(crate) allocated: u64,
+    pub(crate) attrs: u32,
+    pub(crate) created: i64,
+    pub(crate) mtime: i64,
+    pub(crate) change: i64,
+    pub(crate) nlinks: u32,
+}
+
+impl ScanMeta {
+    pub(crate) fn is_reparse_point(&self) -> bool {
+        self.attrs & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+    }
+}
+
+pub(crate) fn inspect_scan_meta(f: &File) -> Result<ScanMeta> {
+    let b = basic(f)?;
+    let st: FILE_STANDARD_INFO = info(f, FileStandardInfo)?;
+    let fid = id(f)?;
+    let dir = st.Directory;
+    let len = if dir {
+        0
+    } else {
+        st.EndOfFile
+            .try_into()
+            .map_err(|_| unsafe_path("长度异常"))?
+    };
+    let allocated = if dir {
+        0
+    } else {
+        u64::try_from(st.AllocationSize).unwrap_or(0)
+    };
+    Ok(ScanMeta {
+        id: fid,
+        dir,
+        len,
+        allocated,
+        attrs: b.FileAttributes,
+        created: b.CreationTime,
+        mtime: b.LastWriteTime,
+        change: b.ChangeTime,
+        nlinks: if dir { 1 } else { st.NumberOfLinks },
+    })
+}
+
 pub(crate) fn inspect_meta_fast(f: &File, allow_multi_hardlinks: bool) -> Result<super::Meta> {
     let b = basic(f)?;
     if b.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {

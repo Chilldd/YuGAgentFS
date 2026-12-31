@@ -2,10 +2,13 @@
 use super::{DedupPlan, execute::protect, scan::ScanRoot, union_bytes};
 use crate::{
     CancelToken, Result,
-    stats::{StatsConfig, now_utc_ms, query_file_extents},
+    stats::{FileExtentSummary, StatsConfig, now_utc_ms, query_file_extents_with_cluster},
 };
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    path::PathBuf,
+};
 use windows::Win32::{
     Foundation::FILETIME,
     System::{ProcessStatus::*, Threading::*},
@@ -108,13 +111,20 @@ impl Samples {
         });
     }
 
-    pub fn measure(&mut self, plan: &DedupPlan, roots: &[ScanRoot], cancel: &CancelToken) {
+    pub fn measure(
+        &mut self,
+        plan: &DedupPlan,
+        roots: &[ScanRoot],
+        updated_extents: &HashMap<PathBuf, FileExtentSummary>,
+        cancel: &CancelToken,
+    ) {
         let touched: HashSet<_> = plan
             .execution
             .iter()
             .flat_map(|e| &e.ranges)
             .map(|r| &r.target)
             .collect();
+        let mut ext_buf = vec![0u64; 8192];
         let mut samples = Vec::new();
         let mut current = Some(0u64);
         for v in &plan.volume_estimates {
@@ -148,15 +158,8 @@ impl Samples {
                     .sum::<u64>();
                 unallocated_before += holes;
                 if touched.contains(&f.path) {
-                    let result = cancel.check().and_then(|_| {
-                        let r = roots
-                            .iter()
-                            .find(|r| r.workspace_id == f.workspace_id)
-                            .ok_or_else(|| crate::unsafe_path("范围变化"))?;
-                        query_file_extents(&protect(f, r, false)?.file)
-                    });
-                    match result {
-                        Ok(m) if m.mapping_complete => {
+                    if let Some(m) = updated_extents.get(&f.path) {
+                        if m.mapping_complete {
                             unallocated_after += m.unallocated_or_delayed_clusters;
                             extents.push(m.mappings.len());
                             ranges.extend(
@@ -165,14 +168,41 @@ impl Samples {
                                     .filter(|r| r.lcn >= 0)
                                     .map(|r| (r.lcn as u64, r.lcn as u64 + r.clusters)),
                             );
-                        }
-                        Ok(_) => {
+                        } else {
                             error = Some("INCOMPLETE_MAPPING");
                             break;
                         }
-                        Err(e) => {
-                            error = Some(e.code);
-                            break;
+                    } else {
+                        let result = cancel.check().and_then(|_| {
+                            let r = roots
+                                .iter()
+                                .find(|r| r.workspace_id == f.workspace_id)
+                                .ok_or_else(|| crate::unsafe_path("范围变化"))?;
+                            query_file_extents_with_cluster(
+                                &protect(f, r, false)?.file,
+                                f.cluster_bytes,
+                                &mut ext_buf,
+                            )
+                        });
+                        match result {
+                            Ok(m) if m.mapping_complete => {
+                                unallocated_after += m.unallocated_or_delayed_clusters;
+                                extents.push(m.mappings.len());
+                                ranges.extend(
+                                    m.mappings
+                                        .iter()
+                                        .filter(|r| r.lcn >= 0)
+                                        .map(|r| (r.lcn as u64, r.lcn as u64 + r.clusters)),
+                                );
+                            }
+                            Ok(_) => {
+                                error = Some("INCOMPLETE_MAPPING");
+                                break;
+                            }
+                            Err(e) => {
+                                error = Some(e.code);
+                                break;
+                            }
                         }
                     }
                 } else {
