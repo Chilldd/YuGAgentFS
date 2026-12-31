@@ -5,7 +5,7 @@
 > 目标读者：项目开发者、Codex 等 Coding Agent  
 > 当前阶段：M0 已完成主要对照和原型验证，可启动 M1 的受限开发。严格路径安全、跨进程崩溃恢复与真实卷故障仍有验收缺口。尚未开发正式产品。
 
-开发入口为 [M1 交接清单](m1-handoff.md)、[存储引擎](../../design/storage-engine.md)和[工作卷管理](../../design/volume-manager.md)。跨栈设计与证据见 [Project Profiles 与计划合并](../../design/project-profiles.md)、[支持矩阵与验收](m0-validation-plan.md)、[跨栈实测](../experiments/cross-stack.md)、[设备写入](../experiments/device-writes.md)。
+开发入口为 [M1 交接清单](m1-handoff.md)、[存储引擎](../../design/storage-engine.md)和[工作卷管理](../../design/volume-manager.md)。跨栈设计与证据见 Project Profiles 与计划合并（历史设计）、[支持矩阵与验收](m0-validation-plan.md)、[跨栈实测](../experiments/cross-stack.md)、[设备写入](../experiments/device-writes.md)。
 
 M0 依据包括[原始证据审计](../experiments/audit.md)、[受控构建](../experiments/cache-control.md)、[文件语义](../experiments/clone-correctness.md)、[一致性与恢复](../experiments/consistency-recovery.md)、[性能](../experiments/performance.md)、[模块与决策](../experiments/decision-log.md)。[复跑说明](../../../benchmarks/README.md)列出历史批次。
 
@@ -225,7 +225,7 @@ M1 独立存储 CLI 默认 Clone，详见[存储模式与验收](../../design/st
 
 MVP 对 pnpm 项目默认提示使用原生安装，不直接继承带链接的依赖树。[固定夹具对照](../experiments/pnpm-restore.md)显示重复恢复有收益，链接重建和 pnpm 元数据修正留作后续优化，不作为首版验收条件。
 
-先从目标 Git 树识别多个项目，再按显式任务筛选。Profiles 生成含来源、兼容性与排除理由的候选。Workspace 汇入目标 Git 冲突、卷能力、可信版本与租约，形成可预览的 Workspace Inheritance Plan。详见[配置和合并示例](../../design/project-profiles.md)。跨项目依赖必须成组验证，禁止把每个描述文件都当独立缓存根。
+先从目标 Git 树识别多个项目，再按显式任务筛选。Profiles 生成含来源、兼容性与排除理由的候选。Workspace 汇入目标 Git 冲突、卷能力、可信版本与租约，形成可预览的 Workspace Inheritance Plan。详见配置和合并示例（历史设计）。跨项目依赖必须成组验证，禁止把每个描述文件都当独立缓存根。
 
 ## 6. Baseline（缓存基线）
 
@@ -335,7 +335,7 @@ yugfs clone R:\Base R:\Clone --json
 
 默认从当前 HEAD 的确定提交创建 detached HEAD。用 `--repo` 指定仓库，`--from` 指定本地可解析的版本，`--branch` 检出未被占用的已有本地分支，`--new-branch` 创建新分支。分支已占用或版本冲突时拒绝。主项目有未提交修改时允许创建，明确提示未带入的修改。默认不抓取远程引用，不复制暂存区或未跟踪源码。
 
-默认 Standard。按[任务与继承规则](../../design/project-profiles.md)自动检测、显式选择，允许从明确授权、已停写的可信来源直接继承。返回源码、缓存、准备状态和建议动作，默认不安装、还原或构建。正式不可变基线、租约及恢复属于 M3。
+默认 Standard。按任务与继承规则（历史设计）自动检测、显式选择，允许从明确授权、已停写的可信来源直接继承。返回源码、缓存、准备状态和建议动作，默认不安装、还原或构建。正式不可变基线、租约及恢复属于 M3。
 
 ```powershell
 yugfs init --root R:\AgentSpaces

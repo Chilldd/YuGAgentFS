@@ -10,7 +10,6 @@ pub(crate) use batch::{
     SourceFileProof,
 };
 pub use execute::{Cleanup, Report};
-pub(crate) use execute::{materialize_workspace_junction, verify_junction_targets_in_boundary};
 use platform::*;
 /// Phase 0 故障注入专用：同卷区间块克隆（可由源与目标不同偏移），保留既有错误码与语义。
 /// 仅作为内部故障注入测试的受控入口，不作为正式可写 API 对外暴露。
@@ -204,7 +203,7 @@ impl Meta {
     fn is_sparse(&self) -> bool {
         self.attrs & 0x0200 != 0
     }
-    /// 生成与既有单链接 Baseline 字节级兼容的签名表示；
+    /// 生成与既有单链接文件 字节级兼容的签名表示；
     /// 仅在源普通文件包含多硬链接（`nlinks > 1`）时附加链接数编码。
     fn write_signature(&self, w: &mut impl std::io::Write) -> std::io::Result<()> {
         struct LegacyMeta<'a>(&'a Meta);
@@ -438,11 +437,6 @@ impl<'a> Request<'a> {
     }
     pub(crate) fn defer_external_junctions(mut self) -> Self {
         self.defer_external_junctions = true;
-        self
-    }
-    /// 仅限受控缓存通道（如旧 Cargo/NSH `target`）启用：允许缓存树内闭环的多硬链接文件在目标侧按写时复制拆分为独立普通文件。
-    pub(crate) fn allow_internal_hardlinks(mut self) -> Self {
-        self.hardlink_policy = HardlinkPolicy::SplitInternal;
         self
     }
     /// 设置通用闭合硬链接处理策略。

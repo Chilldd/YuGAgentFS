@@ -1,7 +1,7 @@
 use super::{
     super::{
         git::{self, WorktreeRemoveMode},
-        profiles, *,
+        *,
     },
     inspect::{
         HeadPreservation, WorkspaceInfo, WorkspaceStatus, classify_worktree_status, format_sample,
@@ -71,16 +71,16 @@ fn scan_managed_cache_for_sensitive(
     for entry in names(dir, cancel)? {
         cancel.check()?;
         let sub_rel = format!("{rel_prefix}/{entry}");
-        profiles::check_sensitive(Path::new(&sub_rel)).map_err(|_| {
-            Error::new(
+        if derive::is_sensitive_path(Path::new(&sub_rel)) {
+            return Err(Error::new(
                 "UNKNOWN_IGNORED_FILES",
                 "preflight",
                 format!(
                     "已登记受管缓存目录内检测到敏感或疑似用户文件（{sub_rel}），拒绝自动清理；请移走文件或确认后使用 --force"
                 ),
             )
-            .at(&sub_rel)
-        })?;
+            .at(&sub_rel));
+        }
         let item = match child(dir, &entry, None, false) {
             Ok(f) => f,
             Err(e) if is_not_found(&e) => continue,
@@ -458,12 +458,7 @@ pub(super) fn remove_in_root_inner(
         }
 
         // 活跃构建锁检查（target 及所有已登记受管缓存目录）
-        match check_activity_locks(
-            &info.path,
-            &rec.managed_cache_paths,
-            &["cargo_profile_lock".into()],
-            &opts.cancel,
-        ) {
+        match check_activity_locks(&info.path, &rec.managed_cache_paths, &opts.cancel) {
             Ok(()) => {}
             Err(e) if e.code == "CANCELLED" => return Err(e),
             Err(e) if !opts.force => return Err(e),

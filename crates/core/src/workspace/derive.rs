@@ -1,4 +1,4 @@
-//! 技术栈无关、无配置、无 Baseline 前置条件的通用工作空间派生引擎。
+//! 技术栈无关、无配置的通用工作空间派生引擎。
 //!
 //! 支持：
 //! - Git 仓库按指定版本派生（`DeriveSource::Ref`，原生 Git 检出）
@@ -8,9 +8,7 @@
 //! - 向外部工具（如 T3 Code）已创建的同卷 Git Worktree 安全应用状态。
 
 use super::{
-    Initialization, Mode,
-    apply::resolve_external_worktree_path,
-    digest,
+    Initialization, Mode, digest,
     git::{self, RepoRef},
     immutable::VerifyMode,
     initialize, invalid, is_not_found, layout, leaf,
@@ -794,7 +792,6 @@ fn derive_workspace_inner(engine: &Engine, opts: &DeriveOptions) -> Result<Deriv
             clone_verified: None,
             cloned_bytes: None,
             copied_bytes: None,
-            baseline_id: None,
             state: Some(RecordState::Creating),
             directory_created: false,
             workspace_created: false,
@@ -1211,7 +1208,6 @@ fn derive_plain_directory(
         clone_verified: None,
         cloned_bytes: None,
         copied_bytes: None,
-        baseline_id: None,
         state: Some(RecordState::Creating),
         directory_created: false,
         workspace_created: false,
@@ -1485,7 +1481,6 @@ fn derive_from_snapshot(
         clone_verified: None,
         cloned_bytes: None,
         copied_bytes: None,
-        baseline_id: None,
         state: Some(RecordState::Creating),
         directory_created: false,
         workspace_created: false,

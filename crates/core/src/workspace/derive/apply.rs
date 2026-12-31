@@ -4,7 +4,102 @@ use crate::workspace::lifecycle::{RecoverItem, RecoverReport, WorkspaceStatus};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write as IoWrite};
 use std::sync::Mutex;
+use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt};
+use windows::{
+    Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        GetDriveTypeW,
+    },
+    core::HSTRING,
+};
 
+/// 解析外部 Worktree 路径，在不放宽核心 `Chain::open` 的前提下，
+/// 最多允许祖先链中存在恰好 1 处普通目录 Junction（如 T3 Code 重定向到受管 ReFS 卷的目录联接），
+/// 解析目标后必须重新通过完整未放松的 `Chain::open` 核验并确认目标目录文件 ID 一致。
+pub(super) fn resolve_external_worktree_path(input: &Path) -> Result<(PathBuf, Chain)> {
+    let norm = local(input)?;
+    match Chain::open(&norm) {
+        Ok(chain) => {
+            if !chain.last().metadata()?.is_dir() {
+                return Err(unsafe_path("目标工作树必须是目录").at(&norm));
+            }
+            return Ok((norm, chain));
+        }
+        Err(e) if e.code == "PATH_UNSAFE" => {}
+        Err(e) => return Err(e),
+    }
+
+    let mut parts = norm.components();
+    let drive = parts
+        .next()
+        .ok_or_else(|| unsafe_path("无盘符").at(&norm))?
+        .as_os_str();
+    let root = format!("{}\\", drive.to_string_lossy());
+    if unsafe { GetDriveTypeW(&HSTRING::from(&root)) } != 3 {
+        return Err(unsafe_path("仅允许本地固定卷").at(&norm));
+    }
+    let root_file = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES.0)
+        .share_mode(3)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(&root)?;
+    reject_link(&root_file)?;
+
+    let mut current = root_file;
+    let mut cur_path = PathBuf::from(&root);
+    let remaining: Vec<String> = parts
+        .skip(1)
+        .map(|c| {
+            c.as_os_str()
+                .to_str()
+                .map(str::to_owned)
+                .ok_or_else(|| unsafe_path("路径编码无效"))
+        })
+        .collect::<Result<_>>()?;
+
+    let mut resolved_candidate: Option<PathBuf> = None;
+    for (idx, part) in remaining.iter().enumerate() {
+        cur_path.push(part);
+        let next = child(&current, part, None, false).map_err(|e| e.at(&cur_path))?;
+        if part.eq_ignore_ascii_case(crate::MOUNT_NAME) {
+            current = crate::verified_root(&cur_path, &next)?;
+            continue;
+        }
+        if let Some(target) = read_junction_target(&next)? {
+            let mut joined = local(&target)?;
+            for tail in &remaining[idx + 1..] {
+                joined.push(tail);
+            }
+            resolved_candidate = Some(local(&joined)?);
+            break;
+        }
+        reject_link(&next).map_err(|e| e.at(&cur_path))?;
+        current = next;
+    }
+
+    let Some(resolved) = resolved_candidate else {
+        return Err(unsafe_path("目标工作树路径未通过安全核验").at(&norm));
+    };
+
+    // 目标真实路径必须完整通过未放松的 Chain::open（含受管卷入口核验，绝不再允许任何普通 Junction）
+    let resolved_chain = Chain::open(&resolved)?;
+    if !resolved_chain.last().metadata()?.is_dir() {
+        return Err(unsafe_path("目标工作树必须是目录").at(&resolved));
+    }
+
+    // 交叉核验原始输入路径实际打开的目录句柄与解析后的受管目录完全是同一个对象
+    let direct_open = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES.0)
+        .share_mode(3)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+        .open(&norm)?;
+    if id(&direct_open)? != id(resolved_chain.last())?
+        || !final_path(&direct_open)?.eq_ignore_ascii_case(&final_path(resolved_chain.last())?)
+    {
+        return Err(unsafe_path("外部工作树 Junction 指向对象与受管路径不一致").at(&norm));
+    }
+    Ok((resolved, resolved_chain))
+}
 pub(crate) const APPLY_INTENT_VERSION: u32 = 2;
 pub(crate) const APPLY_INTENTS_DIR: &str = "apply-intents";
 

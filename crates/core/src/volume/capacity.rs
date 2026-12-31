@@ -2,7 +2,7 @@
 //!
 //! 即使 ReFS 动态 VHDX 卷内显示仍有上百 GiB 可用空间，一旦其底层宿主 NTFS 分区剩余空间不足，
 //! 动态 VHDX 扩容仍会触发写入失败或卷脱机；本模块统一汇总卷内空间、宿主空间和 VHDX 膨胀指标，
-//! 区分告警阈值与硬阻断阈值，供 `volume create`、`doctor` 及上层 `baseline`/`workspace` 调用。
+//! 区分告警阈值与硬阻断阈值，供 `volume create`、`doctor` 及上层 `workspace` 调用。
 use super::{RealVolumeOps, Record, Volume, ops, read_record_from_dir, registry};
 use crate::{Error, Result, storage::platform::*};
 use serde::{Deserialize, Serialize};
@@ -161,8 +161,7 @@ pub fn evaluate_capacity(snapshot: &CapacitySnapshot, required_bytes: u64) -> Ca
                     format_mib(required_bytes),
                     format_mib(VOLUME_FREE_BLOCK_BYTES)
                 ),
-                "请先清理旧工作空间或裁剪历史基线（yugfs baseline prune），释放卷内空间后重试"
-                    .into(),
+                "请先清理旧工作空间或裁剪旧快照（yugfs snapshot prune），释放卷内空间后重试".into(),
             );
         } else if vf.saturating_sub(required_bytes) < VOLUME_FREE_WARN_BYTES {
             push_issue(
@@ -176,7 +175,7 @@ pub fn evaluate_capacity(snapshot: &CapacitySnapshot, required_bytes: u64) -> Ca
                     format_mib(vf),
                     format_mib(vf.saturating_sub(required_bytes))
                 ),
-                "建议及时清理不再使用的工作空间和旧基线，避免 ReFS 卷空间耗尽".into(),
+                "建议及时清理不再使用的工作空间和旧快照，避免 ReFS 卷空间耗尽".into(),
             );
         }
     }

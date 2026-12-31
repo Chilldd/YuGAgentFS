@@ -92,8 +92,6 @@ pub(crate) struct WorkspaceRecord {
     #[serde(default)]
     pub copied_bytes: Option<u64>,
     #[serde(default)]
-    pub baseline_id: Option<String>,
-    #[serde(default)]
     pub state: Option<RecordState>,
     #[serde(default)]
     pub directory_created: bool,

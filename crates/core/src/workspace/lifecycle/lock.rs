@@ -142,24 +142,9 @@ pub(super) fn check_cargo_locks_in_target_dir(
 pub(in crate::workspace) fn check_activity_locks(
     source: &Path,
     cache_dirs: &[String],
-    activities: &[String],
     cancel: &CancelToken,
 ) -> Result<()> {
     cancel.check()?;
-    let mut check_cargo = false;
-    for act in activities {
-        match act.as_str() {
-            "managed_writer" => {}
-            "cargo_profile_lock" => check_cargo = true,
-            other => {
-                return Err(invalid(&format!("不支持的构建活跃态检查标识：{other}")));
-            }
-        }
-    }
-    if !check_cargo {
-        return Ok(());
-    }
-
     let mut dirs_to_check: Vec<String> = Vec::with_capacity(cache_dirs.len() + 1);
     let mut seen: HashSet<String> = HashSet::new();
     for rel in cache_dirs.iter().map(String::as_str).chain(["target"]) {

@@ -1,16 +1,16 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://yugfs.local/schemas/yugfs-cli-v1.schema.json",
-  "title": "YuGAgentFS CLI JSON Output Contract (v1)",
-  "description": "YuGAgentFS CLI `--json` 正式机器消费契约（Schema Version 1）。覆盖全部 47 个现行子命令，以及成功、失败、部分成功、Dry-Run、用户取消（status=cancelled, exit=130）、Recovery、统一请求/实际模式与块克隆验证状态、受管卷三指标空间统计与结构化错误语义。消费端应严格基于结构化字段与稳定退出码判断结果，禁止解析中文 `message`/`warnings`/`reason`/`suggestion` 展示文案。",
+  "$id": "https://yugfs.local/schemas/yugfs-cli-v2.schema.json",
+  "title": "YuGAgentFS CLI JSON Output Contract (v2)",
+  "description": "YuGAgentFS CLI `--json` 正式机器消费契约（Schema Version 2）。覆盖全部现行子命令，以及成功、失败、部分成功、Dry-Run、用户取消（status=cancelled, exit=130）、Recovery、统一请求/实际模式与块克隆验证状态、受管卷三指标空间统计与结构化错误语义。消费端应严格基于结构化字段与稳定退出码判断结果，禁止解析中文 `message`/`warnings`/`reason`/`suggestion` 展示文案。",
   "x-exit-codes": {
     "0": {
       "status": "completed",
-      "meaning": "命令成功完成（含 --dry-run 预览、只读查询以及 baseline apply --if-missing skip 正常跳过）"
+      "meaning": "命令成功完成（含 --dry-run 预览、只读查询）"
     },
     "1": {
       "status": "failed",
-      "meaning": "通用运行错误、IO/Git/Windows API 异常、目标不存在、锁冲突、磁盘空间不足（DISK_FULL）、权限不足（ACCESS_DENIED）、篡改校验失败（BASELINE_TAMPERED）或部分成功失败（PRUNE_PARTIAL_FAILURE / RECOVER_PARTIAL_FAILURE / remove 删分支失败）"
+      "meaning": "通用运行错误、IO/Git/Windows API 异常、目标不存在、锁冲突、磁盘空间不足（DISK_FULL）、权限不足（ACCESS_DENIED）、篡改校验失败（SNAPSHOT_TAMPERED）或部分成功失败（PRUNE_PARTIAL_FAILURE / RECOVER_PARTIAL_FAILURE / remove 删分支失败）"
     },
     "2": {
       "status": "failed",
@@ -52,8 +52,8 @@
   "additionalProperties": false,
   "properties": {
     "schemaVersion": {
-      "const": 1,
-      "description": "契约主版本号，v1 恒为整数 1；仅主版本变更允许破坏性修改。"
+      "const": 2,
+      "description": "契约主版本号，v2 恒为整数 2；仅主版本变更允许破坏性修改。"
     },
     "operationId": {
       "type": "string",
@@ -273,55 +273,6 @@
     },
     {
       "if": {
-        "properties": { "success": { "const": true }, "command": { "const": "baseline create" } },
-        "required": ["success", "command"]
-      },
-      "then": { "properties": { "data": { "$ref": "#/$defs/Baseline" } } }
-    },
-    {
-      "if": {
-        "properties": { "success": { "const": true }, "command": { "const": "baseline list" } },
-        "required": ["success", "command"]
-      },
-      "then": { "properties": { "data": { "$ref": "#/$defs/BaselineList" } } }
-    },
-    {
-      "if": {
-        "properties": { "success": { "const": true }, "command": { "const": "baseline info" } },
-        "required": ["success", "command"]
-      },
-      "then": { "properties": { "data": { "$ref": "#/$defs/BaselineInfo" } } }
-    },
-    {
-      "if": {
-        "properties": { "success": { "const": true }, "command": { "const": "baseline remove" } },
-        "required": ["success", "command"]
-      },
-      "then": { "properties": { "data": { "$ref": "#/$defs/BaselineRemoveResult" } } }
-    },
-    {
-      "if": {
-        "properties": { "success": { "const": true }, "command": { "const": "baseline prune" } },
-        "required": ["success", "command"]
-      },
-      "then": { "properties": { "data": { "$ref": "#/$defs/BaselinePruneReport" } } }
-    },
-    {
-      "if": {
-        "properties": { "success": { "const": true }, "command": { "const": "baseline recover" } },
-        "required": ["success", "command"]
-      },
-      "then": { "properties": { "data": { "$ref": "#/$defs/BaselineRecoverReport" } } }
-    },
-    {
-      "if": {
-        "properties": { "success": { "const": true }, "command": { "const": "baseline apply" } },
-        "required": ["success", "command"]
-      },
-      "then": { "properties": { "data": { "$ref": "#/$defs/BaselineApplyReport" } } }
-    },
-    {
-      "if": {
         "properties": { "success": { "const": true }, "command": { "const": "volume list" } },
         "required": ["success", "command"]
       },
@@ -456,13 +407,6 @@
         "stats sample",
         "stats status",
         "stats prune",
-        "baseline create",
-        "baseline list",
-        "baseline info",
-        "baseline remove",
-        "baseline prune",
-        "baseline recover",
-        "baseline apply",
         "volume list",
         "volume info",
         "volume mount",
@@ -486,21 +430,6 @@
     },
     "NullableBoolean": {
       "anyOf": [{ "type": "boolean" }, { "type": "null" }]
-    },
-    "ObjectId": {
-      "type": "array",
-      "description": "Windows 文件对象身份元组 [volumeSerialNumber, 16-byte fileId]。",
-      "minItems": 2,
-      "maxItems": 2,
-      "prefixItems": [
-        { "type": "integer", "minimum": 0 },
-        {
-          "type": "array",
-          "minItems": 16,
-          "maxItems": 16,
-          "items": { "type": "integer", "minimum": 0, "maximum": 255 }
-        }
-      ]
     },
     "StructuredError": {
       "type": "object",
@@ -555,17 +484,6 @@
       "type": "string",
       "enum": ["on-branch", "saved-by-ref", "unsaved-detached", "unknown"]
     },
-    "BaselineStatus": {
-      "type": "string",
-      "enum": [
-        "ready",
-        "in-progress",
-        "incomplete",
-        "missing",
-        "identity-mismatch",
-        "tampered"
-      ]
-    },
     "CapacityRisk": {
       "type": "string",
       "enum": ["ok", "warning", "blocked"]
@@ -601,14 +519,6 @@
         "corrupted-journal",
         "identity-mismatch"
       ]
-    },
-    "FactProvenance": {
-      "type": "string",
-      "enum": ["observed", "declared", "suggested", "unknown"]
-    },
-    "CacheRootSemantics": {
-      "type": "string",
-      "enum": ["build-artifacts", "dependency-store", "framework-cache", "mixed", "unknown"]
     },
     "Capabilities": {
       "type": "object",
@@ -1095,45 +1005,6 @@
         "initialized": { "type": "boolean" }
       }
     },
-    "Project": {
-      "type": "object",
-      "required": ["id", "root", "kind", "evidence", "frameworks"],
-      "additionalProperties": false,
-      "properties": {
-        "id": { "type": "string" },
-        "root": { "type": "string" },
-        "kind": { "type": "string" },
-        "evidence": { "type": "string" },
-        "frameworks": { "type": "array", "items": { "type": "string" } }
-      }
-    },
-    "Action": {
-      "type": "object",
-      "required": ["task", "directory", "kind", "reason"],
-      "additionalProperties": false,
-      "properties": {
-        "task": { "type": "string" },
-        "directory": { "type": "string" },
-        "kind": { "type": "string", "enum": ["manual", "command"] },
-        "command": { "type": "array", "items": { "type": "string" } },
-        "reason": { "type": "string" }
-      }
-    },
-    "Transfer": {
-      "type": "object",
-      "required": ["tasks", "source", "path", "plan", "actual"],
-      "additionalProperties": false,
-      "properties": {
-        "tasks": { "type": "array", "items": { "type": "string" } },
-        "source": { "type": "string" },
-        "path": { "type": "string" },
-        "plan": { "$ref": "#/$defs/ClonePlan" },
-        "actual": {
-          "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/Counts" }]
-        },
-        "pnpmRestore": { "type": "boolean" }
-      }
-    },
     "Workspace": {
       "type": "object",
       "required": [
@@ -1147,17 +1018,11 @@
         "management",
         "requestedMode",
         "actualMode",
-        "baselineId",
-        "projects",
-        "tasks",
-        "transfers",
-        "nextActions",
         "warnings",
         "directoryCreated",
         "workspaceCreated",
         "preparationRequired",
-        "sourceReady",
-        "cacheComplete"
+        "sourceReady"
       ],
       "additionalProperties": false,
       "properties": {
@@ -1169,23 +1034,17 @@
         "commit": { "type": "string" },
         "branch": { "$ref": "#/$defs/NullableString" },
         "management": { "$ref": "#/$defs/Initialization" },
-        "requestedMode": { "$ref": "#/$defs/WorkspaceMode" },
-        "actualMode": { "$ref": "#/$defs/WorkspaceMode" },
+        "requestedMode": { "const": "standard" },
+        "actualMode": { "const": "standard" },
         "cloneSupported": { "type": "boolean" },
         "cloneVerified": { "$ref": "#/$defs/NullableBoolean" },
         "clonedBytes": { "type": "integer", "minimum": 0 },
         "copiedBytes": { "type": "integer", "minimum": 0 },
-        "baselineId": { "$ref": "#/$defs/NullableString" },
-        "projects": { "type": "array", "items": { "$ref": "#/$defs/Project" } },
-        "tasks": { "type": "array", "items": { "type": "string" } },
-        "transfers": { "type": "array", "items": { "$ref": "#/$defs/Transfer" } },
-        "nextActions": { "type": "array", "items": { "$ref": "#/$defs/Action" } },
         "warnings": { "type": "array", "items": { "type": "string" } },
         "directoryCreated": { "type": "boolean" },
         "workspaceCreated": { "type": "boolean" },
         "preparationRequired": { "type": "boolean" },
-        "sourceReady": { "type": "boolean" },
-        "cacheComplete": { "type": "boolean" }
+        "sourceReady": { "type": "boolean" }
       }
     },
     "WorkspaceCreateFailureData": {
@@ -1254,7 +1113,6 @@
         "branchCreated",
         "requestedMode",
         "actualMode",
-        "baselineId",
         "recordState",
         "status",
         "usageState",
@@ -1308,7 +1166,6 @@
         "cloneVerified": { "$ref": "#/$defs/NullableBoolean" },
         "clonedBytes": { "type": "integer", "minimum": 0 },
         "copiedBytes": { "type": "integer", "minimum": 0 },
-        "baselineId": { "$ref": "#/$defs/NullableString" },
         "isGitRepo": { "type": "boolean" },
         "deriveSource": { "$ref": "#/$defs/NullableString" },
         "snapshotId": { "$ref": "#/$defs/NullableString" },
@@ -1472,448 +1329,6 @@
         "pruned": { "type": "boolean" },
         "candidates": { "type": "array", "items": { "$ref": "#/$defs/PrunableWorktree" } },
         "gitOutput": { "type": "array", "items": { "type": "string" } },
-        "warnings": { "type": "array", "items": { "type": "string" } }
-      }
-    },
-    "StringMap": {
-      "type": "object",
-      "additionalProperties": { "type": "string" }
-    },
-    "CacheSemanticsMap": {
-      "type": "object",
-      "additionalProperties": { "$ref": "#/$defs/CacheRootSemantics" }
-    },
-    "BuildFacts": {
-      "type": "object",
-      "required": [
-        "os",
-        "arch",
-        "toolVersionSource",
-        "lockFiles",
-        "command",
-        "commandSource",
-        "outputs"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "os": { "type": "string" },
-        "arch": { "type": "string" },
-        "sourceCommit": { "type": "string" },
-        "stack": { "type": "string" },
-        "tool": { "type": "string" },
-        "toolVersion": { "type": "string" },
-        "toolVersionSource": { "$ref": "#/$defs/FactProvenance" },
-        "toolchainFingerprint": { "type": "string" },
-        "lockFiles": { "$ref": "#/$defs/StringMap" },
-        "dependencyFingerprint": { "type": "string" },
-        "configDigest": { "type": "string" },
-        "workspaceConfigDigest": { "type": "string" },
-        "workspaceConfigFiles": { "$ref": "#/$defs/StringMap" },
-        "buildConfiguration": { "type": "string" },
-        "buildTarget": { "type": "string" },
-        "cacheProfile": { "type": "string" },
-        "cacheSemantics": { "$ref": "#/$defs/CacheSemanticsMap" },
-        "keyEnvVars": { "$ref": "#/$defs/StringMap" },
-        "envFingerprint": { "type": "string" },
-        "command": { "type": "array", "items": { "type": "string" } },
-        "commandSource": { "$ref": "#/$defs/FactProvenance" },
-        "outputs": { "type": "array", "items": { "type": "string" } }
-      }
-    },
-    "BuildFactsMap": {
-      "type": "object",
-      "additionalProperties": { "$ref": "#/$defs/BuildFacts" }
-    },
-    "BaselineEntry": {
-      "type": "object",
-      "required": [
-        "tasks",
-        "path",
-        "id",
-        "signature",
-        "logicalBytes",
-        "clonedBytes",
-        "writtenBytes"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "tasks": { "type": "array", "items": { "type": "string" } },
-        "path": { "type": "string" },
-        "id": { "$ref": "#/$defs/ObjectId" },
-        "signature": { "type": "string" },
-        "contentDigest": { "type": "string" },
-        "fileCount": { "type": "integer", "minimum": 0 },
-        "logicalBytes": { "type": "integer", "minimum": 0 },
-        "clonedBytes": { "type": "integer", "minimum": 0 },
-        "writtenBytes": { "type": "integer", "minimum": 0 },
-        "workspaceJunctions": {
-          "type": "array",
-          "items": {
-            "type": "array",
-            "minItems": 2,
-            "maxItems": 2,
-            "items": { "type": "string" }
-          }
-        }
-      }
-    },
-    "BaselineIntegrityEntry": {
-      "type": "object",
-      "required": ["path", "ok", "identityMatched", "contentVerified"],
-      "additionalProperties": false,
-      "properties": {
-        "path": { "type": "string" },
-        "ok": { "type": "boolean" },
-        "identityMatched": { "type": "boolean" },
-        "contentVerified": { "type": "boolean" },
-        "expectedDigest": { "type": "string" },
-        "actualDigest": { "type": "string" },
-        "expectedFileCount": { "type": "integer", "minimum": 0 },
-        "actualFileCount": { "type": "integer", "minimum": 0 },
-        "reason": { "type": "string" }
-      }
-    },
-    "BaselineIntegrityReport": {
-      "type": "object",
-      "required": ["baselineId", "intact", "legacyDigestMissing", "entries", "warnings"],
-      "additionalProperties": false,
-      "properties": {
-        "baselineId": { "type": "string" },
-        "intact": { "type": "boolean" },
-        "legacyDigestMissing": { "type": "boolean" },
-        "entries": { "type": "array", "items": { "$ref": "#/$defs/BaselineIntegrityEntry" } },
-        "warnings": { "type": "array", "items": { "type": "string" } }
-      }
-    },
-    "Baseline": {
-      "type": "object",
-      "required": [
-        "baselineId",
-        "name",
-        "path",
-        "project",
-        "repo",
-        "commit",
-        "management",
-        "requestedMode",
-        "actualMode",
-        "projects",
-        "tasks",
-        "transfers",
-        "entries",
-        "readonlyProtected",
-        "immutabilityMode",
-        "sourceStabilityNote",
-        "warnings",
-        "directoryCreated",
-        "ready"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "baselineId": { "type": "string" },
-        "name": { "type": "string" },
-        "path": { "type": "string" },
-        "project": { "type": "string" },
-        "repo": { "type": "string" },
-        "commit": { "type": "string" },
-        "management": { "$ref": "#/$defs/Initialization" },
-        "requestedMode": { "$ref": "#/$defs/WorkspaceMode" },
-        "actualMode": { "$ref": "#/$defs/WorkspaceMode" },
-        "projects": { "type": "array", "items": { "$ref": "#/$defs/Project" } },
-        "tasks": { "type": "array", "items": { "type": "string" } },
-        "transfers": { "type": "array", "items": { "$ref": "#/$defs/Transfer" } },
-        "entries": { "type": "array", "items": { "$ref": "#/$defs/BaselineEntry" } },
-        "buildFacts": { "$ref": "#/$defs/BuildFactsMap" },
-        "readonlyProtected": { "type": "boolean" },
-        "immutabilityMode": { "type": "string" },
-        "sourceStabilityNote": { "type": "string" },
-        "warnings": { "type": "array", "items": { "type": "string" } },
-        "directoryCreated": { "type": "boolean" },
-        "ready": { "type": "boolean" }
-      }
-    },
-    "BaselineCreateFailureData": {
-      "type": "object",
-      "required": ["baseline", "failure"],
-      "additionalProperties": false,
-      "properties": {
-        "baseline": { "$ref": "#/$defs/Baseline" },
-        "failure": {}
-      }
-    },
-    "BaselineInfo": {
-      "type": "object",
-      "required": [
-        "baselineId",
-        "name",
-        "path",
-        "project",
-        "repo",
-        "mainRepo",
-        "commit",
-        "tasks",
-        "requestedMode",
-        "actualMode",
-        "recordState",
-        "status",
-        "active",
-        "directoryExists",
-        "identityMatched",
-        "entriesIntact",
-        "readonlyProtected",
-        "entries",
-        "totalLogicalBytes",
-        "totalClonedBytes",
-        "totalWrittenBytes",
-        "prunable",
-        "createdAtMs",
-        "updatedAtMs",
-        "lastError",
-        "warnings"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "baselineId": { "type": "string" },
-        "name": { "type": "string" },
-        "path": { "type": "string" },
-        "project": { "type": "string" },
-        "repo": { "type": "string" },
-        "mainRepo": { "type": "string" },
-        "commit": { "type": "string" },
-        "tasks": { "type": "array", "items": { "type": "string" } },
-        "requestedMode": {
-          "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/WorkspaceMode" }]
-        },
-        "actualMode": {
-          "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/WorkspaceMode" }]
-        },
-        "recordState": { "$ref": "#/$defs/RecordState" },
-        "status": { "$ref": "#/$defs/BaselineStatus" },
-        "active": { "type": "boolean" },
-        "directoryExists": { "type": "boolean" },
-        "identityMatched": { "type": "boolean" },
-        "entriesIntact": { "type": "boolean" },
-        "integrityVerified": { "type": "boolean" },
-        "integrity": { "$ref": "#/$defs/BaselineIntegrityReport" },
-        "readonlyProtected": { "type": "boolean" },
-        "immutabilityMode": { "type": "string" },
-        "sourceStabilityNote": { "type": "string" },
-        "entries": { "type": "array", "items": { "$ref": "#/$defs/BaselineEntry" } },
-        "buildFacts": { "$ref": "#/$defs/BuildFactsMap" },
-        "totalLogicalBytes": { "type": "integer", "minimum": 0 },
-        "totalClonedBytes": { "type": "integer", "minimum": 0 },
-        "totalWrittenBytes": { "type": "integer", "minimum": 0 },
-        "prunable": { "type": "boolean" },
-        "createdAtMs": { "$ref": "#/$defs/NullableUInt" },
-        "updatedAtMs": { "$ref": "#/$defs/NullableUInt" },
-        "lastError": {
-          "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/RecordError" }]
-        },
-        "warnings": { "type": "array", "items": { "type": "string" } }
-      }
-    },
-    "BaselineList": {
-      "type": "object",
-      "required": ["management", "project", "baselines", "errors"],
-      "additionalProperties": false,
-      "properties": {
-        "management": {
-          "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/Initialization" }]
-        },
-        "project": { "$ref": "#/$defs/NullableString" },
-        "baselines": { "type": "array", "items": { "$ref": "#/$defs/BaselineInfo" } },
-        "errors": { "type": "array", "items": { "$ref": "#/$defs/StructuredError" } }
-      }
-    },
-    "BaselineRemoveResult": {
-      "type": "object",
-      "required": ["baseline", "dryRun", "directoryRemoved", "recordRemoved", "warnings"],
-      "additionalProperties": false,
-      "properties": {
-        "baseline": { "$ref": "#/$defs/BaselineInfo" },
-        "dryRun": { "type": "boolean" },
-        "directoryRemoved": { "type": "boolean" },
-        "recordRemoved": { "type": "boolean" },
-        "warnings": { "type": "array", "items": { "type": "string" } }
-      }
-    },
-    "BaselinePruneItem": {
-      "type": "object",
-      "required": [
-        "baselineId",
-        "name",
-        "path",
-        "status",
-        "action",
-        "directoryRemoved",
-        "recordRemoved",
-        "reason",
-        "warnings",
-        "error"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "baselineId": { "type": "string" },
-        "name": { "type": "string" },
-        "path": { "type": "string" },
-        "status": { "$ref": "#/$defs/BaselineStatus" },
-        "action": { "type": "string", "enum": ["skipped", "plan", "removed", "failed"] },
-        "directoryRemoved": { "type": "boolean" },
-        "recordRemoved": { "type": "boolean" },
-        "reason": { "$ref": "#/$defs/NullableString" },
-        "warnings": { "type": "array", "items": { "type": "string" } },
-        "error": {
-          "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/StructuredError" }]
-        }
-      }
-    },
-    "BaselinePruneReport": {
-      "type": "object",
-      "required": [
-        "management",
-        "project",
-        "dryRun",
-        "keep",
-        "scanned",
-        "removed",
-        "skipped",
-        "failed",
-        "items",
-        "errors",
-        "warnings"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "management": {
-          "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/Initialization" }]
-        },
-        "project": { "$ref": "#/$defs/NullableString" },
-        "dryRun": { "type": "boolean" },
-        "keep": { "$ref": "#/$defs/NullableUInt" },
-        "scanned": { "type": "integer", "minimum": 0 },
-        "removed": { "type": "integer", "minimum": 0 },
-        "skipped": { "type": "integer", "minimum": 0 },
-        "failed": { "type": "integer", "minimum": 0 },
-        "items": { "type": "array", "items": { "$ref": "#/$defs/BaselinePruneItem" } },
-        "errors": { "type": "array", "items": { "$ref": "#/$defs/StructuredError" } },
-        "warnings": { "type": "array", "items": { "type": "string" } }
-      }
-    },
-    "BaselineRecoverItem": {
-      "type": "object",
-      "required": [
-        "baselineId",
-        "name",
-        "path",
-        "status",
-        "action",
-        "reason",
-        "directoryRemoved",
-        "recordRemoved",
-        "warnings",
-        "error"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "baselineId": { "type": "string" },
-        "name": { "type": "string" },
-        "path": { "type": "string" },
-        "status": { "$ref": "#/$defs/BaselineStatus" },
-        "action": { "type": "string", "enum": ["skipped", "plan", "recovered", "failed"] },
-        "reason": { "$ref": "#/$defs/NullableString" },
-        "directoryRemoved": { "type": "boolean" },
-        "recordRemoved": { "type": "boolean" },
-        "warnings": { "type": "array", "items": { "type": "string" } },
-        "error": {
-          "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/StructuredError" }]
-        }
-      }
-    },
-    "BaselineRecoverReport": {
-      "type": "object",
-      "required": [
-        "management",
-        "project",
-        "dryRun",
-        "scanned",
-        "recovered",
-        "skipped",
-        "failed",
-        "items",
-        "errors",
-        "warnings"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "management": {
-          "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/Initialization" }]
-        },
-        "project": { "$ref": "#/$defs/NullableString" },
-        "dryRun": { "type": "boolean" },
-        "scanned": { "type": "integer", "minimum": 0 },
-        "recovered": { "type": "integer", "minimum": 0 },
-        "skipped": { "type": "integer", "minimum": 0 },
-        "failed": { "type": "integer", "minimum": 0 },
-        "items": { "type": "array", "items": { "$ref": "#/$defs/BaselineRecoverItem" } },
-        "errors": { "type": "array", "items": { "$ref": "#/$defs/StructuredError" } },
-        "warnings": { "type": "array", "items": { "type": "string" } }
-      }
-    },
-    "BaselineApplyReport": {
-      "type": "object",
-      "required": [
-        "operationId",
-        "outcome",
-        "reason",
-        "repo",
-        "project",
-        "worktree",
-        "requestedWorktree",
-        "commit",
-        "baselineId",
-        "baselineCommit",
-        "matchedMode",
-        "requestedMode",
-        "actualMode",
-        "management",
-        "cacheComplete",
-        "preparationRequired",
-        "projects",
-        "tasks",
-        "transfers",
-        "nextActions",
-        "warnings"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "operationId": { "type": "string", "minLength": 1 },
-        "outcome": {
-          "type": "string",
-          "enum": ["applied", "planned", "skipped", "alreadyApplied"]
-        },
-        "reason": { "$ref": "#/$defs/NullableString" },
-        "repo": { "type": "string" },
-        "project": { "type": "string" },
-        "worktree": { "type": "string" },
-        "requestedWorktree": { "type": "string" },
-        "commit": { "type": "string" },
-        "baselineId": { "$ref": "#/$defs/NullableString" },
-        "baselineCommit": { "$ref": "#/$defs/NullableString" },
-        "matchedMode": {
-          "anyOf": [
-            { "type": "null" },
-            { "type": "string", "enum": ["exact", "compatible"] }
-          ]
-        },
-        "requestedMode": { "$ref": "#/$defs/WorkspaceMode" },
-        "actualMode": { "$ref": "#/$defs/WorkspaceMode" },
-        "management": { "$ref": "#/$defs/Initialization" },
-        "cacheComplete": { "type": "boolean" },
-        "preparationRequired": { "type": "boolean" },
-        "projects": { "type": "array", "items": { "$ref": "#/$defs/Project" } },
-        "tasks": { "type": "array", "items": { "type": "string" } },
-        "transfers": { "type": "array", "items": { "$ref": "#/$defs/Transfer" } },
-        "nextActions": { "type": "array", "items": { "$ref": "#/$defs/Action" } },
         "warnings": { "type": "array", "items": { "type": "string" } }
       }
     },
@@ -2686,12 +2101,8 @@
         { "$ref": "#/$defs/CapacityReport" },
         { "$ref": "#/$defs/VolumeOperationFailureData" },
         { "$ref": "#/$defs/WorkspaceCreateFailureData" },
-        { "$ref": "#/$defs/BaselineCreateFailureData" },
         { "$ref": "#/$defs/WorkspaceRemoveResult" },
-        { "$ref": "#/$defs/WorkspaceRecoverReport" },
-        { "$ref": "#/$defs/BaselinePruneReport" },
-        { "$ref": "#/$defs/BaselineRecoverReport" },
-        { "$ref": "#/$defs/BaselineIntegrityReport" }
+        { "$ref": "#/$defs/WorkspaceRecoverReport" }
       ]
     }
   }

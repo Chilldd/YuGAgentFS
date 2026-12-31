@@ -26,16 +26,17 @@ yugfs clone <源路径> <目标路径> [--mode clone|clone-only|copy|auto] [--th
 ```powershell
 yugfs init [--repo 路径] [--root 同卷目录] [--dry-run] [--json]
 
-# 默认 Lightweight COW（无需配置、Profiles 或 Baseline）
+# 默认 Lightweight COW
 yugfs workspace create `
   [--repo 路径] [--name 名称] [--path 同卷路径] `
   [--ref 版本 | --from 版本 | --current | --snapshot 快照ID或名称] `
   [--branch 已有分支 | --new-branch 新分支] `
   [--inherit-ignored none|safe|paths] [--inherit 相对路径]... `
   [--allow-staged-flatten] [--allow-copy] `
-  [--mode standard|lightweight|cached-copy|auto] `
+  [--mode lightweight|standard] `
   [--dry-run] [--json]
 
+# standard 仅检出 Git 版本，要求同卷，不支持 --current、--snapshot 或继承选项。
 # 过渡兼容别名（与 workspace create 通用路径完全一致）
 yugfs workspace derive ...
 
@@ -80,18 +81,13 @@ yugfs volume recover [--dry-run] [--home <登记目录>] [<ID>] [--json]
 yugfs volume automount enable|disable|status <volume-id> [--json]
 ```
 
-### 历史 Baseline 兼容（`baseline`）
-```powershell
-yugfs baseline create|list|info|remove|prune|recover|apply ...
-```
-
 ---
 
 ## 2. 统一 JSON 输出结构与字段定位
 
 ```json
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "operationId": "1a2b-18f43a2edfa0ccc4-1",
   "command": "workspace create",
   "success": true,
@@ -105,7 +101,7 @@ yugfs baseline create|list|info|remove|prune|recover|apply ...
 | 场景 | 关键字段定位 |
 |---|---|
 | **通用 `workspace create` / `derive`（`DeriveReport`）** | `data.workspaceId`、`data.path`、`data.requestedMode`、`data.actualMode`、`data.cloneSupported`、`data.cloneVerified`、`data.clonedBytes`、`data.copiedBytes`、`data.isGitRepo`、`data.stats` |
-| **兼容模式 `workspace create`（`Workspace`）** | `data.workspaceId`、`data.path`、`data.requestedMode`、`data.actualMode`、`data.cloneSupported`、`data.cloneVerified`、`data.clonedBytes`、`data.copiedBytes`、`data.transfers[]`、`data.nextActions[]` |
+| **普通工作树 `workspace create --mode standard`（`Workspace`）** | `data.workspaceId`、`data.path`、`data.requestedMode`、`data.actualMode`、`data.cloneSupported`、`data.cloneVerified`、`data.clonedBytes`、`data.copiedBytes` |
 | **外部 Worktree `workspace apply` / `settle`** | `apply`: `data.worktree`、`data.sourceKind`、`data.cloneSupported`、`data.cloneVerified`、`data.clonedBytes`、`data.copiedBytes`、`data.stats`；`settle`: `data.persisted`、`data.persistenceStatus`（`persisted`/`partial`/`failed`/`disabled`）、`data.deep` |
 | **`snapshot create/info/restore`** | `data.snapshotId`、`data.path`、`data.status`、`data.integrityVerified`、`data.storageStats`、`data.fileSemantics` |
 | **`stats [--deep]` / `workspace stats --deep`** | 顶层模式契约字段与 `data.deep`：`logicalBytes`、`dedupedTotalPhysicalBytes`、`sharedWithPeersBytes`、`exclusivePhysicalClusterBytes`（仅范围内相对独占，非必然释放空间）、`measurementComplete`、`targetMeasurementComplete`、`peerMeasurementComplete`、`failedCount`、`peerFailedCount`、`excludedPeerCount`、`excludedItems`、`caveats` |
@@ -122,16 +118,16 @@ yugfs baseline create|list|info|remove|prune|recover|apply ...
 | `0` | 无 | 成功（含 `--dry-run`）。以实际返回的 `data.path` / `data.workspaceId` 为准 |
 | `1` | `CONFLICTED_INDEX` | `--current`、`workspace apply` 或 `snapshot create` 检测到来源/目标存在未解决 Git 合并冲突；先解决冲突再执行 |
 | `1` | `STAGED_CHANGES_UNSUPPORTED` | `--current` 检测到来源存在暂存区改动；提交/取消暂存，或经确认后显式加 `--allow-staged-flatten` |
-| `1` | `SNAPSHOT_TAMPERED` / `BASELINE_TAMPERED` | 不可变快照或旧基线内容/清单校验失败；立即停止复用，排查外部写入后删除重建 |
+| `1` | `SNAPSHOT_TAMPERED` | 不可变快照内容/清单校验失败；立即停止复用，排查外部写入后删除重建 |
 | `1` | `SOURCE_CHANGED` | 采集前后树签名或 HEAD 变化；确认来源完全停写后重试 |
 | `1` | `FILE_IN_USE` / `WORKSPACE_IN_USE` / `WORKSPACE_LOCKED` | 目标被当前工作目录、构建锁、活跃租约或 Git 锁占用；先切出目录、等待进程结束或检查 `workspace lease list` |
 | `1` | `DIRTY_WORKSPACE` / `UNSAVED_COMMITS` / `UNKNOWN_IGNORED_FILES` | `workspace remove` 保护未提交修改、未保存 detached HEAD 或未知忽略文件；先用 `workspace info --json` 核查，绝不盲目 `--force` |
-| `1` | `AMBIGUOUS_TARGET` | 同名对象不唯一；改用精确 `workspaceId` / `snapshotId` / `baselineId` |
+| `1` | `AMBIGUOUS_TARGET` | 同名对象不唯一；改用精确 `workspaceId` / `snapshotId` |
 | `1` | `DISK_FULL` | 运行 `doctor --json` 核对卷内 `freeBytes` 与宿主 `hostFreeBytes` |
 | `1` | `ACCESS_DENIED` | 管理员卷命令须由用户授权在管理员终端执行；普通目录向用户报告 `error.path` |
 | `2` | `INVALID_ARGUMENT` | 核对互斥参数（`--ref` / `--current` / `--snapshot`、`--branch` / `--new-branch`）与必选 `--source-stable` |
 | `3` | `TARGET_EXISTS` | 目标已存在；更换 `--name`/`--path`，绝不覆盖 |
-| `4` | `VOLUME_MISMATCH` / `CLONE_UNSUPPORTED` | 来源与目标未在同一可用 ReFS 卷；不支持 COW 时可显式改用 `--mode standard` 或 `--allow-copy` |
+| `4` | `VOLUME_MISMATCH` / `CLONE_UNSUPPORTED` | 先核对来源与目标是否同卷。仅需同卷 Git 检出时可用 `--mode standard`，复制授权不能绕过同卷限制。 |
 | `4` | `UNSUPPORTED_FILE` | 命中指向来源目录外的硬链接（如 pnpm 指向外部 `.pnpm-store`）、未知重解析点或 ADS；pnpm 场景直接使用默认 `--ref` 派生后运行原生 `pnpm install --offline` |
 | `5` | `PATH_UNSAFE` | 命中敏感路径、路径穿越、目录嵌套或受管卷脱挂/身份替换；立即停止并报告 |
 | `130` | `CANCELLED` | 操作取消；先运行 `workspace/snapshot recover --dry-run --json` 检查残留 |

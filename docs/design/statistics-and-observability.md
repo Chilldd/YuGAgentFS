@@ -13,7 +13,7 @@ YuGFS 的核心价值是通过 ReFS COW 减少多个并行工作空间的重复�
 1. YuGFS 实际使用了多少次，有多少个工作空间，各项目使用情况如何？
 2. 实际执行了多少块克隆和数据复制？当前共享物理簇占用是多少？
 3. 工作卷与宿主 VHDX 实际占用如何变化？
-4. 创建、继承、删除、快照、基线及恢复操作耗时如何，失败主要发生在哪里？
+4. 创建、继承、删除、快照及恢复操作耗时如何，失败主要发生在哪里？
 5. 新版本相较旧版本有哪些改善或退化？对比数据是否具有可比性？
 
 ### 1.1 设计原则
@@ -36,7 +36,7 @@ YuGFS 的核心价值是通过 ReFS COW 减少多个并行工作空间的重复�
 | `crates/core/src/stats/mod.rs` | `OperationStats`、`StageTimings`、`DeepClusterStats`、`GlobalStats` | 复用既有模型，新增构建身份、SQLite 持久化、采集器、采样、聚合与版本对比 |
 | `crates/core/src/stats/deep.rs` | 按需查询物理簇与共享关系 | 扩展 `fileCount`/`failedCount`/`skippedLinks`/`measurementComplete`（均 `#[serde(default)]`）并支持显式快照保存 |
 | `workspace/derive.rs` & `derive/apply.rs` | 已产出完整 `OperationStats` 与 `StageTimings` | 在根操作终态直接上报完整计数与分阶段耗时 |
-| `workspace`（legacy/remove/recover）、`snapshot`、`baseline`、`storage`、`volume` | 尚无统一 `OperationStats` / `StageTimings` | 在操作边界轻量补充总耗时、已知字节计数与错误码，未测量分阶段保持 `NULL` |
+| `workspace`（standard/remove/recover）、`snapshot`、`storage`、`volume` | 尚无统一 `OperationStats` / `StageTimings` | 在操作边界轻量补充总耗时、已知字节计数与错误码，未测量分阶段保持 `NULL` |
 | `crates/cli/src/main.rs` 的 `stats` | 聚合当前现存工作空间 `stats_summary` 与当前卷容量 | 保留旧 `yugfs stats [--repo] [--all] [--deep]` 契约不变，扩展 `stats <subcommand>` 与 `--version` |
 
 > 说明：现有 `GlobalStats.totalClonedBytes`、`totalWrittenBytes`、`totalWorkspaceLogicalBytes` 来自当前仍保留的工作空间记录，删除工作空间可能使其减少。本次保持旧字段语义不变，所有历史累计与时间序列查询均通过新子命令提供。
@@ -46,13 +46,13 @@ YuGFS 的核心价值是通过 ReFS COW 减少多个并行工作空间的重复�
 ```mermaid
 flowchart TD
     W[Workspace / External Apply] --> C[Operation Collector]
-    S[Storage / Snapshot / Baseline] --> C
+    S[Storage / Snapshot] --> C
     V[Volume / Recovery] --> C
     B[Build Identity] --> C
     C --> R[SQLite Local Store]
     P[显式容量采样 / 深度物理簇采样] --> R
     R --> A[Query & Compare Engine]
-    A --> CLI[CLI / JSON v1]
+    A --> CLI[CLI / JSON v2]
     A --> API[Rust Library]
 ```
 
@@ -137,7 +137,7 @@ crates/core/src/stats/
 | `buildId` | 优先读取 `YUGFS_BUILD_ID`，否则按 `(version, gitCommit, gitDirty, sourceFingerprint, buildProfile, targetTriple, features)` 生成确定性短标识，确保同一 Git Commit 下不同源码修改产物可唯一区分 |
 | `statsSchemaVersion` | 统计数据库 schema 版本（当前为 `3`） |
 
-CLI 提供 `yugfs --version` 与 `yugfs --version --json`（纳入 `yugfs-cli-v1.schema.json`）；查询子命令中的版本筛选统一使用 `--app-version` 避免参数冲突。
+CLI 提供 `yugfs --version` 与 `yugfs --version --json`（纳入 `yugfs-cli-v2.schema.json`）；查询子命令中的版本筛选统一使用 `--app-version` 避免参数冲突。
 
 ## 6. 持久化与数据模型
 
@@ -181,7 +181,6 @@ CLI 提供 `yugfs --version` 与 `yugfs --version --json`（纳入 `yugfs-cli-v1
 - 在 Core 根操作边界统一采集（覆盖 CLI 与 Rust Library 直接调用）：
   - `workspace.create`、`workspace.derive`、`workspace.apply`、`workspace.settle`、`workspace.remove`、`workspace.recover`
   - `snapshot.create`、`snapshot.restore`、`snapshot.remove`、`snapshot.prune`、`snapshot.recover`
-  - `baseline.create`、`baseline.apply`、`baseline.remove`、`baseline.prune`、`baseline.recover`
   - `clone`（仅独立 `Request::run()`，排除 `plan()` 与内部嵌套调用）
   - `volume.create`、`volume.mount`、`volume.recover`
 - **嵌套抑制**：通过线程局部作用域深度（`StatsScope`）实现——外层业务操作进入时深度 `0 -> 1`，内部调用 `engine.clone_path(...).run()` 检测到深度 `> 0` 时自动跳过独立记账，仅由根操作汇总一次事件，无需改动任何公开 API 签名。
@@ -212,11 +211,11 @@ CLI 提供 `yugfs --version` 与 `yugfs --version --json`（纳入 `yugfs-cli-v1
 | `yugfs stats prune --before <date> (--dry-run \| --yes)` | `stats prune` | 预览或裁剪历史统计数据（不影响任何工作空间/卷/快照） |
 | `yugfs workspace settle [--worktree <path>] [--deep]` | `workspace settle` | 外部 Worktree 销毁/结算前采样与落盘（如实回报 `persisted` 与 `persistenceStatus`） |
 
-所有新查询命令（除专用流式 `stats export` 外）均遵守 `schemas/yugfs-cli-v1.schema.json` 统一 envelope 契约，并纳入 `crates/cli/tests/contract.rs` 校验。
+所有新查询命令（除专用流式 `stats export` 外）均遵守 `schemas/yugfs-cli-v2.schema.json` 统一 envelope 契约，并纳入 `crates/cli/tests/contract.rs` 校验。
 
 ## 9. 验收标准
 
-1. **事件准确与嵌套防重**：成功/失败/取消事件准确入库；`workspace create/derive`、`snapshot create`、`baseline create` 内部调用 `clone_path` 不产生重复 `clone` 事件；CLI JSON `operationId` 与数据库一致。
+1. **事件准确与嵌套防重**：成功/失败/取消事件准确入库；`workspace create/derive`、`snapshot create` 内部调用 `clone_path` 不产生重复 `clone` 事件；CLI JSON `operationId` 与数据库一致。
 2. **历史持久化与版本隔离**：删除工作空间后历史仍可读；不同 `version`/`gitCommit`/`buildProfile` 可独立分组与对比。
 3. **dry-run 与开关隔离**：`--dry-run` 与 `YUGFS_STATS=off` 不创建统计目录或数据库文件。
 4. **多进程并发与故障降级**：10 并发进程同时执行业务操作无崩溃、不阻断业务；数据库损坏、只读目录、未来 schema 版本下核心业务返回值与退出码不受影响。

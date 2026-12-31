@@ -6,7 +6,7 @@
 
 ## 1. 设计目标与产品定位
 
-Snapshot Engine 将此前局限于特定构建缓存的 Baseline 能力，演进为**技术栈无关的通用工作空间快照**能力：
+Snapshot Engine 保存技术栈无关的工作空间快照。
 - **可选能力，非前置条件**：常规开发可直接从当前稳定工作空间或指定 Git 版本派生；Snapshot 适用于需要固定某一时刻状态、多 Agent 重复派生或快速回滚恢复的场景。
 - **同时支持 Git 仓库与普通非 Git 目录**：通过目录对象 ID 精确判断来源是否为 Git 根，避免被祖先 `.git` 误判。
 - **诚实边界**：Snapshot 仅捕获允许继承的工作空间文件与必要 Git 提交引用，**不捕获进程内存、运行中应用状态或项目目录外的全局缓存**，也不将文件级 COW 宣称为 OS 级原子目录快照。
@@ -15,28 +15,26 @@ Snapshot Engine 将此前局限于特定构建缓存的 Baseline 能力，演进
 
 ## 2. 共享不可变基础设施（`crates/core/src/workspace/immutable/`）
 
-为避免 Baseline 与 Snapshot 维护两套重复的锁、发布、校验与恢复代码，底层通用机制统一抽取至 `workspace/immutable/`：
+`workspace/immutable/` 提供快照锁、原子发布、校验和恢复能力。
 
 | 子模块 | 职责 | 复用方 |
 |---|---|---|
-| `lock.rs` | `ImmutableLock`（基于 `LockFileEx` 的共享读锁 `try_shared`、排他写/删锁 `try_exclusive`、写锁状态检测 `is_write_locked` 与安全删除 `unlink`） | Baseline、Snapshot |
-| `record_io.rs` | 临时文件 + `sync_all` + 不覆盖/原子替换持久化、`select_by_target`（ID/路径/名称定位与歧义报错）、`validate_managed_item_path`、空项目目录安全清理 | Baseline、Snapshot |
-| `integrity.rs` | `VerifyMode`（默认 `FullSha256`；`FastTrusted` 未建立可信边界时自动回退全量复核）、`compute_manifest_digest`（清单防篡改摘要）、树只读保护/解除封装 | Baseline、Snapshot |
-| `recovery.rs` | 通用状态机恢复、孤立 `.yugfs-*` 临时残留清理、幂等重入保护 | Baseline、Snapshot |
+| `lock.rs` | `ImmutableLock`（基于 `LockFileEx` 的共享读锁 `try_shared`、排他写/删锁 `try_exclusive`、写锁状态检测 `is_write_locked` 与安全删除 `unlink`） | Snapshot |
+| `record_io.rs` | 临时文件 + `sync_all` + 不覆盖/原子替换持久化、`select_by_target`（ID/路径/名称定位与歧义报错）、`validate_managed_item_path`、空项目目录安全清理 | Snapshot |
+| `integrity.rs` | `VerifyMode`（默认 `FullSha256`；`FastTrusted` 未建立可信边界时自动回退全量复核）、`compute_manifest_digest`（清单防篡改摘要）、树只读保护/解除封装 | Snapshot |
+| `recovery.rs` | 通用状态机恢复、孤立 `.yugfs-*` 临时残留清理、幂等重入保护 | Snapshot |
 
 ---
 
 ## 3. 存储布局与版本化 Manifest
 
-Snapshot 与历史 Baseline 在物理目录与记录层面完全隔离，确保旧 Baseline 100% 保持只读可读且不被误解释为完整 Snapshot：
+快照内容和登记记录分别存放在管理根下。
 
 ```text
 <management_root>/
   snapshots/<project-key>/<name>-<short>/tree/   # 不可变快照内容目录（全树加保护只读属性）
   snapshot-records/<snapshot-id>.json            # 版本化 SnapshotManifest (formatVersion: 1)
   snapshot-records/.lock-<snapshot-id>           # ImmutableLock 锁文件
-  baselines/<project-key>/...                    # 历史 Baseline 目录（保持只读兼容）
-  baseline-records/...                           # 历史 Baseline 记录（保持只读兼容）
 ```
 
 ### `SnapshotManifest`（`formatVersion: 1`）核心字段

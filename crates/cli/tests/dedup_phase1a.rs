@@ -155,7 +155,6 @@ fn create_ws(engine: &Engine, repo: &Path, name: &str) -> PathBuf {
         name: Some(name.into()),
         branch: None,
         new_branch: None,
-        mode: yugfs_core::workspace::Mode::Standard,
         ..Default::default()
     };
     let ws = engine.create_workspace(&opts).expect("创建工作空间失败");

@@ -145,6 +145,7 @@ pub fn scan_roots(
             "workspaces",
             "snapshots",
             "snapshot-records",
+            // 旧版本留下的目录仍属于用户数据，禁止纳入离线整理。
             "baselines",
             "baseline-records",
             "locks",

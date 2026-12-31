@@ -16,7 +16,7 @@ fn invalid() -> Error {
     Error::new(
         "INVALID_ARGUMENT",
         "arguments",
-        "用法：yugfs --version | init [--repo 路径] [--root 目录] | workspace create|derive|apply|stats|list|info|remove|recover|prune-git|lease ... | snapshot create|list|info|restore|remove|prune|recover ... | baseline create|list|info|remove|prune|recover|apply ... | stats [--repo 路径] [--all] [--deep] | stats summary|history|dedup|versions|compare|capacity|sample|export|status|prune ... | dedup [--project KEY | --workspace ID ...] [--dry-run | --execute --offline] | doctor [源 目标] | clone 源 目标 [--mode clone|clone-only|copy|auto] [--threads N] [--dry-run] | volume list|info ID|mount ID [--home 路径]|create 路径 --size 52GB [--auto-mount]|recover [--dry-run] [--home 路径] [ID]|compact-preflight ID [--home 路径]|automount enable|disable|status ID。均支持 --json",
+        "用法：yugfs --version | init [--repo 路径] [--root 目录] | workspace create|derive|apply|stats|list|info|remove|recover|prune-git|lease ... | snapshot create|list|info|restore|remove|prune|recover ... | stats [--repo 路径] [--all] [--deep] | stats summary|history|dedup|versions|compare|capacity|sample|export|status|prune ... | dedup [--project KEY | --workspace ID ...] [--dry-run | --execute --offline] | doctor [源 目标] | clone 源 目标 [--mode clone|clone-only|copy|auto] [--threads N] [--dry-run] | volume list|info ID|mount ID [--home 路径]|create 路径 --size 52GB [--auto-mount]|recover [--dry-run] [--home 路径] [ID]|compact-preflight ID [--home 路径]|automount enable|disable|status ID。均支持 --json",
     )
 }
 fn cancellation() -> Result<CancelToken> {
@@ -64,27 +64,6 @@ fn execute(args: &[String]) -> Result<Value> {
         }
         [cmd, sub, action, opts @ ..] if cmd == "workspace" && sub == "lease" => {
             workspace_cli::lease(&engine, action, opts)
-        }
-        [cmd, sub, opts @ ..] if cmd == "baseline" && sub == "create" => {
-            baseline_cli::create(&engine, opts)
-        }
-        [cmd, sub, opts @ ..] if cmd == "baseline" && sub == "list" => {
-            baseline_cli::list(&engine, opts)
-        }
-        [cmd, sub, opts @ ..] if cmd == "baseline" && sub == "info" => {
-            baseline_cli::info(&engine, opts)
-        }
-        [cmd, sub, opts @ ..] if cmd == "baseline" && sub == "remove" => {
-            baseline_cli::remove(&engine, opts)
-        }
-        [cmd, sub, opts @ ..] if cmd == "baseline" && sub == "prune" => {
-            baseline_cli::prune(&engine, opts)
-        }
-        [cmd, sub, opts @ ..] if cmd == "baseline" && sub == "recover" => {
-            baseline_cli::recover(&engine, opts)
-        }
-        [cmd, sub, opts @ ..] if cmd == "baseline" && sub == "apply" => {
-            baseline_cli::apply(&engine, opts)
         }
         [cmd, sub, opts @ ..] if cmd == "snapshot" && sub == "create" => {
             snapshot_cli::create(&engine, opts)
@@ -265,7 +244,7 @@ fn main() -> std::process::ExitCode {
         format!("stats {}", args[1])
     } else if args
         .first()
-        .is_some_and(|s| s == "volume" || s == "workspace" || s == "baseline" || s == "snapshot")
+        .is_some_and(|s| s == "volume" || s == "workspace" || s == "snapshot")
     {
         args.iter().take(2).cloned().collect::<Vec<_>>().join(" ")
     } else {
@@ -283,7 +262,7 @@ fn main() -> std::process::ExitCode {
             let id = operation_id();
             println!(
                 "{}",
-                json!({"schemaVersion":1,"operationId":id,"command":command,"success":false,"status":"failed","data":Value::Null,"error":err,"warnings":[]})
+                json!({"schemaVersion":2,"operationId":id,"command":command,"success":false,"status":"failed","data":Value::Null,"error":err,"warnings":[]})
             );
             return err.exit_code().into();
         }
@@ -318,13 +297,12 @@ fn main() -> std::process::ExitCode {
     let warnings = data
         .get("warnings")
         .or_else(|| data.get("workspace").and_then(|w| w.get("warnings")))
-        .or_else(|| data.get("baseline").and_then(|b| b.get("warnings")))
         .cloned()
         .unwrap_or_else(|| json!([]));
     if json_mode {
         println!(
             "{}",
-            json!({"schemaVersion":1,"operationId":data.get("operationId").and_then(Value::as_str).unwrap_or(&resolved_id),"command":command,"success":exit==0,"status":status,"data":data,"error":error,"warnings":warnings})
+            json!({"schemaVersion":2,"operationId":data.get("operationId").and_then(Value::as_str).unwrap_or(&resolved_id),"command":command,"success":exit==0,"status":status,"data":data,"error":error,"warnings":warnings})
         )
     } else {
         if let Some(e) = error {
@@ -354,9 +332,6 @@ fn show(cmd: &str, v: &Value) {
     ) {
         return workspace_cli::show(cmd, v);
     }
-    if cmd.starts_with("baseline ") {
-        return baseline_cli::show(cmd, v);
-    }
     if cmd.starts_with("snapshot ") {
         return snapshot_cli::show(cmd, v);
     }
@@ -365,10 +340,9 @@ fn show(cmd: &str, v: &Value) {
     }
     if cmd == "stats" {
         println!(
-            "全局统计  工作空间 {}  Snapshot {}  Baseline {}\n逻辑总量 {} B  累计克隆 {} B  累计写入 {} B",
+            "全局统计  工作空间 {}  Snapshot {}\n逻辑总量 {} B  累计克隆 {} B  累计写入 {} B",
             v["workspaceCount"],
             v["snapshotCount"],
-            v["baselineCount"],
             v["totalWorkspaceLogicalBytes"],
             v["totalClonedBytes"],
             v["totalWrittenBytes"]
@@ -634,7 +608,6 @@ fn show(cmd: &str, v: &Value) {
         }
     }
 }
-mod baseline_cli;
 mod dedup_cli;
 mod snapshot_cli;
 mod stats_cli;
@@ -673,13 +646,6 @@ fn global_stats(engine: &Engine, args: &[String]) -> Result<Value> {
             all,
         })
         .map(|s| s.snapshots.len() as u64)
-        .unwrap_or(0);
-    let bl_count = engine
-        .list_baselines(&workspace::BaselineListOptions {
-            repo: repo.clone(),
-            all,
-        })
-        .map(|b| b.baselines.len() as u64)
         .unwrap_or(0);
 
     let mut total_logical = 0u64;
@@ -735,7 +701,6 @@ fn global_stats(engine: &Engine, args: &[String]) -> Result<Value> {
     let global = stats::GlobalStats {
         workspace_count: ws_list.workspaces.len() as u64,
         snapshot_count: snap_count,
-        baseline_count: bl_count,
         total_workspace_logical_bytes: total_logical,
         total_cloned_bytes: total_cloned,
         total_written_bytes: total_written,

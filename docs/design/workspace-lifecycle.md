@@ -1,6 +1,6 @@
 # 工作空间生命周期与安全删除设计
 
-> 配套文档：[总体系统架构](architecture.md) · [存储引擎](storage-engine.md) · [受管工作卷](volume-manager.md) · [Project Profiles](project-profiles.md) · [CLI JSON Schema v1](../../schemas/README.md)
+> 配套文档：[总体系统架构](architecture.md) · [存储引擎](storage-engine.md) · [受管工作卷](volume-manager.md) · [CLI JSON Schema v2](../../schemas/README.md)
 
 工作空间生命周期模块（`crates/core/src/workspace/lifecycle/`）负责记录持久化、只读巡检、协作式租约（`WorkspaceLease`）、安全删除（`workspace remove`）、中断/失败恢复（`workspace recover`）以及独立的 Git 工作树修剪（`workspace prune-git`）。核心设计原则是：**绝不静默销毁任何未明确证明可重建的用户成果，绝不将路径前缀或目录名当作删除授权**。
 
@@ -36,10 +36,10 @@
 
 | 操作路径 | 典型入口 | 核心前置条件 | 目录与缓存删除方式 |
 |---|---|---|---|
-| **正常安全删除** | `yugfs workspace remove <目标>` | 目录身份锚定、路径合法且无嵌套、无活跃操作锁、无活跃租约、无活跃构建锁、Git 正常登记且未锁定、`.git` 为普通文件、无未提交修改/未跟踪文件/未知忽略文件、Detached HEAD 已被持久引用保存、已登记受管缓存安全核验通过 | **禁止清空整树**：先精准清理已登记受管缓存与严格匹配的引擎临时对象 → 二次复检 Git 状态 → 调用 `git worktree remove -- <path>`（`WorktreeRemoveMode::Safe`，绝不自动降级强制删除）→ 复查 `git worktree list` 注销状态 → 仅当残留空目录且 `Id` 匹配时移除空目录 |
+| **正常安全删除** | `yugfs workspace remove <目标>` | 目录身份锚定、路径合法且无嵌套、无活跃操作锁、无活跃租约、无活跃构建锁、Git 正常登记且未锁定、`.git` 为普通文件、无未提交修改/未跟踪文件/未知忽略文件、Detached HEAD 已被持久引用保存、历史记录中的受管缓存安全核验通过 | **禁止清空整树**：先精准清理历史记录中的受管缓存与严格匹配的引擎临时对象 → 二次复检 Git 状态 → 调用 `git worktree remove -- <path>`（`WorktreeRemoveMode::Safe`，绝不自动降级强制删除）→ 复查 `git worktree list` 注销状态 → 仅当残留空目录且 `Id` 匹配时移除空目录 |
 | **强制删除** | `yugfs workspace remove <目标> --force` | 仍须满足全部不可绕过的基础安全边界；允许显式跳过脏工作树、未知忽略文件、未保存 Detached HEAD、Git 锁定、活跃租约（记告警）与活跃构建锁（记告警）；单目标采用轻量 JSON 索引定位（O(1)）并跳过对无关兄弟工作空间的 Git 扫描 | 先基于已验证父句柄执行有界并发单遍 `clear_dir_verified(&dir_handle, &rec.id, Some(".git"))`（利用 `FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE` 与 `FILE_ID_BOTH_DIR_INFO`，绝不跟随外部 Junction 逃逸），再调用 `git worktree remove --force`（已锁定则为 `--force --force`）精确注销；若 Git 注销失败或 `.git` 损坏，则按句柄身份执行 `remove_tree_verified` 并发出显式警告，**绝不自动执行全局 `git worktree prune`** |
 | **异常恢复** | `yugfs workspace recover [目标] [--force] [--dry-run]` | 仅处理 `recoverable = true`（`incomplete` 或 `missing`）的工作空间，跳过 `ready` / `in-progress` / `identity-mismatch` / `unregistered`；非 `--force` 下同样保护活跃租约、活跃构建锁、脏文件、未知忽略文件、未保存 Detached HEAD；仅当尚未完成 Git 检出且目录内仅含空目录或引擎 `.yugfs-*` 临时项时，允许清理未登记空壳目录 | 清理中断残留并删除空壳新建分支（仅当该分支由本次创建且未产生新提交、未被其他工作树占用）；无指定目标时同步扫描 `<管理根>/apply-intents/*.json` 恢复中断的 External Apply（按精确 `Id` 与专属 staging 前缀仅清理确认归属本次操作的内容，绝不删除已有目录或用户替换文件）；若无损坏记录且项目无活跃操作，一并清理 `<管理根>/workspaces/<repo-key>/` 下的孤立 `.yugfs-*` 临时残留 |
-| **已登记受管缓存清理** | 正常安全删除的内部子步骤 | 仅限创建记录登记在 `managed_cache_paths` 中的相对路径，且实时 `Id` 匹配 `managed_cache_ids`、无重解析点、无敏感文件、无活跃 Cargo 构建锁 | 逐项验证目录身份与构建锁后执行 `clear_dir_verified` + `remove`，同步清理缓存父目录中的 `.yugfs-*` 引擎临时残留 |
+| **历史记录中的受管缓存清理** | 正常安全删除的内部子步骤 | 仅限创建记录登记在 `managed_cache_paths` 中的相对路径，且实时 `Id` 匹配 `managed_cache_ids`、无重解析点、无敏感文件、无活跃 Cargo 构建锁 | 逐项验证目录身份与构建锁后执行 `clear_dir_verified` + `remove`，同步清理缓存父目录中的 `.yugfs-*` 引擎临时残留 |
 
 ### 2.1 `--force` 绝对不可绕过的基础安全边界
 
@@ -61,7 +61,7 @@ flowchart TD
     B --> C["检查活跃 Lease + 活跃构建锁 + Git 登记/锁定 + .git 普通文件"]
     C --> D["首次 git::preflight_status 文件分类 + Detached HEAD 持久引用检查 + 受管缓存安全扫描"]
     D --> E["持久化 RecordState::Removing"]
-    E --> F["精准清理已登记受管缓存与 .yugfs-* 引擎临时对象"]
+    E --> F["精准清理历史记录中的受管缓存与 .yugfs-* 引擎临时对象"]
     F --> G["二次 git::preflight_status 复检（收紧 TOCTOU 窗口）"]
     G --> H["git worktree remove -- 路径（WorktreeRemoveMode::Safe，不降级）"]
     H --> I["复查 git worktree list 注销状态 + 确认残留为空且 Id 匹配后删空目录"]
@@ -106,8 +106,8 @@ git for-each-ref --count=1 --format=%(refname) --contains <full_oid> refs/heads 
 |---|---|---|---|
 | **已跟踪未提交修改** | Porcelain 非 `??`/`!!` 条目（正确消费 `R`/`C` 重命名/复制的源路径段） | 阻断并返回 `DIRTY_WORKSPACE` | 允许删除 |
 | **未跟踪文件** | Porcelain `??` 条目，排除严格匹配的引擎临时对象 | 阻断并返回 `DIRTY_WORKSPACE` | 允许删除 |
-| **未知忽略文件** | Porcelain `!!` 条目，排除已登记受管缓存前缀与引擎临时对象（典型如 `.env`、本地密钥、手工导出数据、未纳入托管的产物） | 阻断并返回 `UNKNOWN_IGNORED_FILES`（附前 5 项样本） | 允许删除 |
-| **已登记受管缓存** | 位于创建记录 `managed_cache_paths` 内（大小写不敏感路径前缀匹配） | 核验目录 `Id == managed_cache_ids[key]`、递归扫描无敏感文件（`profiles::check_sensitive`）、无活跃构建锁后精准删除；`Id` 不符报 `PATH_UNSAFE`，含敏感文件报 `UNKNOWN_IGNORED_FILES` | 随整树句柄安全清空 |
+| **未知忽略文件** | Porcelain `!!` 条目，排除历史记录中的受管缓存前缀与引擎临时对象（典型如 `.env`、本地密钥、手工导出数据、未纳入托管的产物） | 阻断并返回 `UNKNOWN_IGNORED_FILES`（附前 5 项样本） | 允许删除 |
+| **历史记录中的受管缓存** | 位于创建记录 `managed_cache_paths` 内（大小写不敏感路径前缀匹配） | 核验目录 `Id == managed_cache_ids[key]`、递归扫描无敏感文件（`derive::is_sensitive_path`）、无活跃构建锁后精准删除；`Id` 不符报 `PATH_UNSAFE`，含敏感文件报 `UNKNOWN_IGNORED_FILES` | 随整树句柄安全清空 |
 | **工具临时对象** | `is_operation_temp_name` 严格匹配 `.yugfs-<pid_hex>-<nanos_hex>-<seq_hex>`（全部小写十六进制且 `nanos_hex` 长度 `>= 8`） | 不计入未跟踪或未知忽略阻断，在缓存清理阶段按句柄身份清除；用户自建的同前缀目录（如 `.yugfs-backup`）不匹配该格式，受正常保护 | 随整树句柄安全清空 |
 | **正常 Git 跟踪工作树文件** | 由 Git 索引管理且无修改 | 交由 `git worktree remove -- <path>` 统一核验与移除 | 句柄安全清空后由 Git 注销 |
 

@@ -646,7 +646,7 @@ pub fn probe_deep_clusters(root: &Path, opts: &DeepProbeOptions) -> Result<DeepC
 /// 探测单个目标目录相对于指定同卷对照工作树集合的物理簇分布：
 /// - `sharedWithPeersBytes`：目标与已测对照工作树集合共同引用的物理数据簇字节；
 /// - `exclusivePhysicalClusterBytes`：在指定测量范围内、仅被目标而不被已测对照集合引用的物理数据簇字节；
-///   不得将其直接等同于删除目标后必然释放的磁盘空间（范围外 Snapshot/Baseline/其他目录与未读条目仍可能引用相关物理簇）。
+///   不得将其直接等同于删除目标后必然释放的磁盘空间（范围外 Snapshot/其他目录与未读条目仍可能引用相关物理簇）。
 /// - 完整统计目标与对照工作树双侧的读取失败数量与排除项：任一侧存在读取失败或不可读对照工作树时，`measurementComplete = false`。
 pub fn probe_deep_clusters_vs_peers(
     target: &Path,
@@ -663,7 +663,7 @@ pub fn probe_deep_clusters_vs_peers(
     let mut caveats = build_deep_caveats(&target_acc);
     let mut excluded_items = vec![
         "filesystem-metadata-and-global-caches".to_owned(),
-        "same-volume-baselines-snapshots-and-other-repos".to_owned(),
+        "same-volume-snapshots-and-other-repos".to_owned(),
     ];
     excluded_items.extend(opts.excluded_peer_notes.iter().cloned());
 
@@ -724,11 +724,11 @@ pub fn probe_deep_clusters_vs_peers(
 
     if peers.is_empty() {
         caveats.push(
-            "当前测量范围内未纳入其他同卷对照工作树；exclusivePhysicalClusterBytes 仅表示相对当前空对照集的去重数据簇，不得直接视为删除后必然释放的磁盘空间（同卷 Baseline/Snapshot、其他目录或仓库及文件系统元数据仍可能引用物理簇，且稀疏 VHDX 宿主空间异步回收）".into(),
+            "当前测量范围内未纳入其他同卷对照工作树；exclusivePhysicalClusterBytes 仅表示相对当前空对照集的去重数据簇，不得直接视为删除后必然释放的磁盘空间（同卷 Snapshot、其他目录或仓库及文件系统元数据仍可能引用物理簇，且稀疏 VHDX 宿主空间异步回收）".into(),
         );
     } else {
         caveats.push(format!(
-            "已与同卷 {} 个对照工作树对比（测量范围：仅目标与已测同卷对照工作树内可读普通文件）：exclusivePhysicalClusterBytes 仅表示该范围内不与已测对照集共享的数据簇，不得直接视为删除后必然释放的磁盘空间（范围外 Baseline/Snapshot、同卷其他目录/仓库、未读条目及文件系统元数据仍可能引用相关物理簇，且稀疏 VHDX 宿主空间异步回收）",
+            "已与同卷 {} 个对照工作树对比（测量范围：仅目标与已测同卷对照工作树内可读普通文件）：exclusivePhysicalClusterBytes 仅表示该范围内不与已测对照集共享的数据簇，不得直接视为删除后必然释放的磁盘空间（范围外 Snapshot、同卷其他目录/仓库、未读条目及文件系统元数据仍可能引用相关物理簇，且稀疏 VHDX 宿主空间异步回收）",
             peers.len()
         ));
     }
@@ -822,7 +822,7 @@ fn build_deep_caveats(acc: &ScanAccum) -> Vec<String> {
     caveats
 }
 
-/// 探测多个目录或文件（如多个工作空间或工作空间+基线）的联合深度物理簇共享与占用情况。
+/// 探测多个目录或文件（如多个工作空间或工作空间与快照）的联合深度物理簇共享与占用情况。
 pub fn probe_deep_clusters_multi(
     roots: &[&Path],
     opts: &DeepProbeOptions,

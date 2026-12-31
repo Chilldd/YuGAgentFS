@@ -4,7 +4,7 @@ use yugfs_core::{
     stats::{self, DeepProbeOptions},
     workspace::{
         self, DeriveOptions, DeriveSource, ExternalApplyOptions, InfoOptions, InheritIgnoredPolicy,
-        LeaseAcquireOptions, LeaseListOptions, LeaseReleaseOptions, ListOptions, Mode, Options,
+        LeaseAcquireOptions, LeaseListOptions, LeaseReleaseOptions, ListOptions, Options,
         PruneGitOptions, RecoverOptions, RemoveOptions, VerifyMode,
     },
     *,
@@ -13,7 +13,7 @@ fn invalid_usage(msg: &str) -> Error {
     Error::new("INVALID_ARGUMENT", "arguments", msg)
 }
 const USAGE_INIT: &str = "用法：yugfs init [--repo 路径] [--root 目录] [--dry-run]";
-const USAGE_CREATE: &str = "用法：yugfs workspace create [--repo 路径] [--name 名称] [--path 路径] [--branch 名称 | --new-branch 名称] [--ref 版本 | --current | --snapshot 目标] [--include-untracked | --no-untracked] [--allow-staged-flatten] [--inherit-ignored none|safe|paths] [--inherit 相对路径] [--hardlink reject|split|preserve] [--allow-copy] [--dry-run] | 兼容模式：--mode standard|lightweight|cached-copy|auto [--from 版本] [--task ID] [--baseline 目标 | --source 工作树 --source-stable] [--trust-config]";
+const USAGE_CREATE: &str = "用法：yugfs workspace create [--repo 路径] [--name 名称] [--path 路径] [--branch 名称 | --new-branch 名称] [--ref 版本 | --from 版本 | --current | --snapshot 目标] [--mode lightweight|standard] [--include-untracked | --no-untracked] [--allow-staged-flatten] [--inherit-ignored none|safe|paths] [--inherit 相对路径] [--hardlink reject|split|preserve] [--allow-copy] [--dry-run]（standard 仅支持同卷 Git 版本检出）";
 const USAGE_DERIVE: &str = "用法（兼容别名，推荐使用 workspace create）：yugfs workspace derive [--repo 路径] [--name 名称] [--path 路径] [--branch 名称 | --new-branch 名称] [--ref 版本 | --current | --snapshot 目标] [--include-untracked | --no-untracked] [--allow-staged-flatten] [--inherit-ignored none|safe|paths] [--inherit 相对路径] [--hardlink reject|split|preserve] [--allow-copy] [--dry-run]";
 const USAGE_APPLY: &str = "用法：yugfs workspace apply [--worktree 路径] (--source 路径 | --snapshot 目标) [--include-untracked] [--inherit-ignored none|safe|paths] [--inherit 相对路径] [--allow-copy] [--dry-run]";
 const USAGE_SETTLE: &str = "用法：yugfs workspace settle [--worktree 路径] [--deep]";
@@ -25,15 +25,15 @@ const USAGE_RECOVER: &str =
     "用法：yugfs workspace recover [目标] [--repo 路径] [--all] [--force] [--dry-run]";
 const USAGE_PRUNE_GIT: &str = "用法：yugfs workspace prune-git [--repo 路径] (--dry-run | --yes)";
 const USAGE_LEASE: &str = "用法：yugfs workspace lease acquire <目标> --holder <持锁方> --purpose <用途> [--pid <PID>] [--repo 路径] [--all] | release <目标> <租约ID> [--repo 路径] [--all] | list <目标> [--repo 路径] [--all]";
-fn parse(args: &[String], init: bool) -> Result<(Options, Option<PathBuf>, bool)> {
-    let usage = if init { USAGE_INIT } else { USAGE_CREATE };
-    let mut o = Options::default();
+pub fn init(args: &[String]) -> Result<Value> {
+    let usage = USAGE_INIT;
+    let mut repo = PathBuf::from(".");
     let mut root = None;
     let mut dry = false;
     let mut seen = std::collections::HashSet::new();
     let mut it = args.iter();
     while let Some(flag) = it.next() {
-        if flag != "--task" && !seen.insert(flag) {
+        if !seen.insert(flag) {
             return Err(invalid_usage(usage));
         }
         let mut next = || {
@@ -43,73 +43,15 @@ fn parse(args: &[String], init: bool) -> Result<(Options, Option<PathBuf>, bool)
                 .ok_or_else(|| invalid_usage(usage))
         };
         match flag.as_str() {
-            "--repo" => o.repo = next()?.into(),
+            "--repo" => repo = next()?.into(),
             "--dry-run" => dry = true,
-            "--root" if init => root = Some(next()?.into()),
-            _ if init => return Err(invalid_usage(usage)),
-            "--name" => o.name = Some(next()?),
-            "--path" => o.path = Some(next()?.into()),
-            "--from" => o.from = Some(next()?),
-            "--branch" => o.branch = Some(next()?),
-            "--new-branch" => o.new_branch = Some(next()?),
-            "--mode" => {
-                o.mode = match next()?.as_str() {
-                    "standard" => Mode::Standard,
-                    "lightweight" => Mode::Lightweight,
-                    "cached-copy" => Mode::CachedCopy,
-                    "auto" => Mode::Auto,
-                    _ => return Err(invalid_usage(usage)),
-                }
-            }
-            "--task" => o.tasks.push(next()?),
-            "--source" => o.source = Some(next()?.into()),
-            "--baseline" => o.baseline = Some(next()?),
-            "--source-stable" => o.source_stable = true,
-            "--trust-config" => o.trust_config = true,
-            "--allow-copy" => o.allow_copy = true,
+            "--root" => root = Some(PathBuf::from(next()?)),
             _ => return Err(invalid_usage(usage)),
         }
     }
-    Ok((o, root, dry))
+    Ok(json!(workspace::init(&repo, root.as_deref(), dry)?))
 }
-pub fn init(args: &[String]) -> Result<Value> {
-    let (o, root, dry) = parse(args, true)?;
-    Ok(json!(workspace::init(&o.repo, root.as_deref(), dry)?))
-}
-/// 判断 `workspace create` 是否请求旧版兼容路径（显式 `--mode standard|cached-copy|auto` 或旧 Baseline/Profile 参数）。
-fn uses_legacy_create_flow(args: &[String]) -> bool {
-    let mut it = args.iter();
-    while let Some(flag) = it.next() {
-        match flag.as_str() {
-            "--task" | "--baseline" | "--source" | "--source-stable" | "--trust-config" => {
-                return true;
-            }
-            "--mode" => {
-                if let Some(m) = it.next()
-                    && m != "lightweight"
-                {
-                    return true;
-                }
-            }
-            _ => {}
-        }
-    }
-    false
-}
-
 pub fn create(engine: &Engine, args: &[String]) -> Result<Value> {
-    if uses_legacy_create_flow(args) {
-        let (mut o, _, dry) = parse(args, false)?;
-        o.cancel = super::cancellation()?;
-        o.progress = Some(super::progress);
-        let ws = if dry {
-            engine.plan_workspace(&o)?
-        } else {
-            engine.create_workspace(&o)?
-        };
-        return Ok(json!(ws));
-    }
-    // 默认通用 Lightweight COW 派生路径（支持 --ref/--from、--current、--snapshot、--mode lightweight）
     derive_impl(engine, args, USAGE_CREATE, true)
 }
 
@@ -117,14 +59,10 @@ pub fn derive(engine: &Engine, args: &[String]) -> Result<Value> {
     derive_impl(engine, args, USAGE_DERIVE, false)
 }
 
-fn derive_impl(
-    engine: &Engine,
-    args: &[String],
-    usage: &str,
-    allow_compat_flags: bool,
-) -> Result<Value> {
+fn derive_impl(engine: &Engine, args: &[String], usage: &str, create: bool) -> Result<Value> {
     let mut o = DeriveOptions::default();
     let mut src_ref: Option<String> = None;
+    let mut standard = false;
     let mut src_current = false;
     let mut src_snapshot: Option<String> = None;
     let mut include_untracked = true;
@@ -149,16 +87,14 @@ fn derive_impl(
             "--path" => o.path = Some(next()?.into()),
             "--branch" => o.branch = Some(next()?),
             "--new-branch" => o.new_branch = Some(next()?),
-            "--ref" => src_ref = Some(next()?),
-            "--from" if allow_compat_flags => {
-                if src_ref.is_some() {
-                    return Err(invalid_usage(usage));
-                }
-                src_ref = Some(next()?);
+            "--ref" | "--from" if (flag == "--ref" || create) && src_ref.is_none() => {
+                src_ref = Some(next()?)
             }
-            "--mode" if allow_compat_flags => {
-                if next()?.as_str() != "lightweight" {
-                    return Err(invalid_usage(usage));
+            "--mode" if create => {
+                standard = match next()?.as_str() {
+                    "standard" => true,
+                    "lightweight" => false,
+                    _ => return Err(invalid_usage(usage)),
                 }
             }
             "--current" => src_current = true,
@@ -180,6 +116,40 @@ fn derive_impl(
             "--dry-run" => o.dry_run = true,
             _ => return Err(invalid_usage(usage)),
         }
+    }
+    if standard {
+        if seen.iter().any(|flag| {
+            !matches!(
+                *flag,
+                "--repo"
+                    | "--name"
+                    | "--path"
+                    | "--branch"
+                    | "--new-branch"
+                    | "--ref"
+                    | "--from"
+                    | "--mode"
+                    | "--dry-run"
+                    | "--allow-copy"
+            )
+        }) {
+            return Err(invalid_usage(usage));
+        }
+        let opts = Options {
+            repo: o.repo,
+            name: o.name,
+            path: o.path,
+            branch: o.branch,
+            new_branch: o.new_branch,
+            from: src_ref,
+            cancel: super::cancellation()?,
+        };
+        let ws = if o.dry_run {
+            engine.plan_workspace(&opts)?
+        } else {
+            engine.create_workspace(&opts)?
+        };
+        return Ok(json!(ws));
     }
     let mode_count = usize::from(src_ref.is_some())
         + usize::from(src_current)
@@ -878,9 +848,6 @@ fn show_info(v: &Value) {
     if let Some(branch) = v["actualBranch"].as_str().or_else(|| v["branch"].as_str()) {
         println!("分支  {branch}");
     }
-    if let Some(bl) = v["baselineId"].as_str() {
-        println!("来源基线  {bl}");
-    }
     println!(
         "目录存在 {}  身份匹配 {}  Git 登记 {}  已锁定 {}  可恢复 {}",
         v["directoryExists"],
@@ -1065,17 +1032,13 @@ fn show_create(data: &Value) {
     }
     let v = data.get("workspace").unwrap_or(data);
     if v.get("workspaceId").is_none() {
-        // 缓存预检错误附带的是存储计划，不是工作空间。
         return;
-    }
-    if let Some(path) = data["failure"]["cleanup"]["residual"].as_str() {
-        eprintln!("缓存清理残留  {path}");
     }
     println!(
         "{}  {}\n提交  {}\n管理根  {}\n存储模式  {}",
         if v["workspaceCreated"] == true {
             if data.get("workspace").is_some() {
-                "工作树已创建，准备失败，请核对分支和缓存"
+                "工作树已创建，准备失败，请核对分支"
             } else {
                 "已创建"
             }
@@ -1092,41 +1055,8 @@ fn show_create(data: &Value) {
     if let Some(branch) = v["branch"].as_str() {
         println!("指定分支  {branch}");
     }
-    if let Some(bl) = v["baselineId"].as_str() {
-        println!("使用基线  {bl}");
-    }
     if v["management"]["needsInit"] == true && v["management"]["initialized"] == false {
         println!("首次创建时将初始化管理根")
-    }
-    for p in v["projects"].as_array().into_iter().flatten() {
-        println!(
-            "项目  {}  {}  识别依据 {}",
-            p["id"], p["kind"], p["evidence"]
-        );
-    }
-    for t in v["transfers"].as_array().into_iter().flatten() {
-        let (status, c) = if !t["actual"].is_null() {
-            ("已发布", &t["actual"])
-        } else if data.get("workspace").is_some() {
-            println!("缓存未发布  {}", t["path"]);
-            continue;
-        } else {
-            ("计划", &t["plan"]["planned"])
-        };
-        println!(
-            "缓存{status}  {}  克隆 {} B  写入 {} B",
-            t["path"], c["clonedBytes"], c["writtenBytes"]
-        );
-    }
-    for a in v["nextActions"].as_array().into_iter().flatten() {
-        if a["kind"] == "manual" {
-            println!("待确认  {}  {}", a["directory"], a["reason"]);
-        } else {
-            println!(
-                "待准备  {}  {}  {}",
-                a["directory"], a["command"], a["reason"]
-            );
-        }
     }
     for w in v["warnings"].as_array().into_iter().flatten() {
         println!("提示  {w}")

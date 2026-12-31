@@ -541,7 +541,8 @@ impl Workers<'_, '_> {
     }
 }
 impl Request<'_> {
-    pub(crate) fn filtered(
+    #[cfg(test)]
+    fn filtered(
         self,
         include: impl FnMut(&Path) -> Result<bool>,
         expected: Option<&str>,
@@ -894,118 +895,6 @@ impl Request<'_> {
     }
 }
 
-/// 在目标边界（工作空间根）下安全重建指向工作区其他目录的延迟 Junction。
-pub(crate) fn materialize_workspace_junction(
-    ws_root: &Path,
-    entry_rel: &str,
-    junction_rel: &str,
-    target_rel: &str,
-    expected_ws_id: &Id,
-) -> Result<()> {
-    let ws_local = local(ws_root)?;
-    let dst_target = if target_rel.is_empty() {
-        ws_local.clone()
-    } else {
-        ws_local.join(target_rel)
-    };
-    verify_single_target_in_boundary(&ws_local, expected_ws_id, &dst_target)?;
-
-    let link_full = ws_local.join(entry_rel).join(junction_rel);
-    let link_parent = link_full
-        .parent()
-        .ok_or_else(|| unsafe_path("Junction 缺少父目录").at(&link_full))?;
-    let mut cursor = ws_local.clone();
-    let rel_parent = link_parent
-        .strip_prefix(&ws_local)
-        .map_err(|_| unsafe_path("Junction 位置越界").at(&link_full))?;
-    for part in rel_parent.iter() {
-        let seg = part
-            .to_str()
-            .ok_or_else(|| unsafe_path("目录名编码无效").at(&link_full))?;
-        name(seg)?;
-        let parent_chain = Chain::open(&cursor)?;
-        if !parent_chain.ids.contains(expected_ws_id) {
-            return Err(unsafe_path("Junction 父路径逃逸").at(&cursor));
-        }
-        match child(parent_chain.last(), seg, Some(true), false) {
-            Ok(_) => {}
-            Err(e) if e.code == "TARGET_EXISTS" => {}
-            Err(e) => return Err(e.at(cursor.join(seg))),
-        }
-        cursor.push(seg);
-    }
-    let parent_chain = Chain::open(&cursor)?;
-    if !parent_chain.ids.contains(expected_ws_id) {
-        return Err(unsafe_path("Junction 父路径逃逸").at(&cursor));
-    }
-    let link_name = leaf(&link_full)?;
-    let created = create_junction(parent_chain.last(), link_name, &dst_target)
-        .map_err(|e| e.stage("transfer").at(&link_full))?;
-    let created_id = id(&created)?;
-    verify_junction(&created, &created_id, Some(&dst_target))
-        .map_err(|e| e.stage("validate").at(&link_full))
-}
-
-fn verify_single_target_in_boundary(
-    boundary_local: &Path,
-    expected_boundary_id: &Id,
-    target_path: &Path,
-) -> Result<()> {
-    let target_chain = Chain::open(target_path).map_err(|e| {
-        if e.code == "SOURCE_NOT_FOUND" {
-            unsafe_path("重建后的 Junction 目标在目标工作空间中不存在")
-                .stage("validate")
-                .at(target_path)
-        } else {
-            e.stage("validate").at(target_path)
-        }
-    })?;
-    if !target_chain.last().metadata()?.is_dir() {
-        return Err(unsafe_path("重建后的 Junction 目标不是目录")
-            .stage("validate")
-            .at(target_path));
-    }
-    if !target_chain.ids.contains(expected_boundary_id) {
-        return Err(unsafe_path("重建后的 Junction 目标超出目标工作空间边界")
-            .stage("validate")
-            .at(target_path));
-    }
-    let bound_chain = Chain::open(boundary_local)?;
-    if id(bound_chain.last())? != *expected_boundary_id {
-        return Err(unsafe_path("目标工作空间身份已改变")
-            .stage("validate")
-            .at(boundary_local));
-    }
-    let bound_final = final_path(bound_chain.last())?;
-    let target_final = final_path(target_chain.last())?;
-    if relative_within_boundary(&target_final, &bound_final).is_none() {
-        return Err(unsafe_path("重建后的 Junction 目标路径逃逸")
-            .stage("validate")
-            .at(target_path));
-    }
-    Ok(())
-}
-
-/// 在所有缓存条目发布完成后，通过句柄链逐一核验重建后的 Junction 目标均真实位于目标工作空间身份链内。
-pub(crate) fn verify_junction_targets_in_boundary(
-    dst_boundary: &Path,
-    expected_boundary_id: &Id,
-    targets_rel: &[String],
-) -> Result<()> {
-    if targets_rel.is_empty() {
-        return Ok(());
-    }
-    let bound_local = local(dst_boundary)?;
-    for rel in targets_rel {
-        let target = if rel.is_empty() {
-            bound_local.clone()
-        } else {
-            bound_local.join(rel)
-        };
-        verify_single_target_in_boundary(&bound_local, expected_boundary_id, &target)?;
-    }
-    Ok(())
-}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1435,7 +1324,7 @@ mod tests {
             st.NumberOfLinks
         }
 
-        // 1) 验证单链接 Meta 签名与旧版 Debug 格式字节级一致（防止破坏既有 Baseline）。
+        // 1) 验证单链接 Meta 签名与旧版 Debug 格式字节级一致。
         let sample_meta = Meta {
             id: Id(42, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]),
             dir: false,
@@ -1495,7 +1384,7 @@ mod tests {
         assert_eq!(
             e.clone_path(&top_bin, &single_dst)
                 .mode(CloneMode::Auto)
-                .allow_internal_hardlinks()
+                .hardlink_policy(HardlinkPolicy::SplitInternal)
                 .plan()
                 .unwrap_err()
                 .code,
@@ -1507,7 +1396,7 @@ mod tests {
         assert_eq!(
             e.clone_path(src.join("release/deps"), &sub_dst)
                 .mode(CloneMode::Auto)
-                .allow_internal_hardlinks()
+                .hardlink_policy(HardlinkPolicy::SplitInternal)
                 .plan()
                 .unwrap_err()
                 .code,
@@ -1519,7 +1408,7 @@ mod tests {
         let err = e
             .clone_path(&src, &filtered_dst)
             .mode(CloneMode::Auto)
-            .allow_internal_hardlinks()
+            .hardlink_policy(HardlinkPolicy::SplitInternal)
             .filtered(|rel| Ok(rel != Path::new("release/app.exe")), None)
             .err()
             .unwrap();
@@ -1530,14 +1419,14 @@ mod tests {
         let (plan, sig, _) = e
             .clone_path(&src, &dst)
             .mode(CloneMode::Auto)
-            .allow_internal_hardlinks()
+            .hardlink_policy(HardlinkPolicy::SplitInternal)
             .filtered(|_| Ok(true), None)
             .unwrap();
         assert_eq!(plan.discovered, 5);
         let (actual_plan, _, actual) = e
             .clone_path(&src, &dst)
             .mode(CloneMode::Auto)
-            .allow_internal_hardlinks()
+            .hardlink_policy(HardlinkPolicy::SplitInternal)
             .filtered(|_| Ok(true), Some(&sig))
             .unwrap();
         assert!(actual_plan.published);
@@ -1566,7 +1455,7 @@ mod tests {
         let err = e
             .clone_path(&src, &toctou_dst)
             .mode(CloneMode::Auto)
-            .allow_internal_hardlinks()
+            .hardlink_policy(HardlinkPolicy::SplitInternal)
             .filtered(|_| Ok(true), Some(&sig))
             .err()
             .unwrap();
@@ -1583,7 +1472,7 @@ mod tests {
         let err = e
             .clone_path(&src, &toctou_del)
             .mode(CloneMode::Auto)
-            .allow_internal_hardlinks()
+            .hardlink_policy(HardlinkPolicy::SplitInternal)
             .filtered(|_| Ok(true), Some(&sig))
             .err()
             .unwrap();

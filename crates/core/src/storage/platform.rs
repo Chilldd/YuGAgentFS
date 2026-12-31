@@ -1322,7 +1322,8 @@ fn relative_target_within(target_final: &str, bound_final: &str) -> Option<Strin
 
 /// 基于安全目录句柄递归计算确定性树内容 SHA-256 摘要（含相对路径、条目类型、长度、稀疏属性、
 /// 允许的内部 Junction 目标及所有普通文件实际内容字节的流式 SHA-256）。
-pub(crate) fn hash_tree_contents_verified(
+#[cfg(test)]
+fn hash_tree_contents_verified(
     dir: &File,
     expected: &Id,
     junction_boundary_final: Option<&str>,

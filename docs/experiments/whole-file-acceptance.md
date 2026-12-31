@@ -7,7 +7,7 @@
 ## 版本变化与安全边界
 
 - 增加 `dedup` 整文件分析、离线执行、按受管根隔离的 SQLite 摘要索引、预算控制和单次操作统计。沿用 CLI v1。未启用固定块混合策略或自动去重。
-- [命令与恢复](../guides/cli-reference.md#yugfs-dedup) · [结构化输出](../../schemas/yugfs-cli-v1.schema.json) · [设计与验收范围](../active-deduplication-plan.md)。只读分析仍可能更新管理区索引和操作记录。若新生成的文件仍有未映射簇，等应用完成落盘再分析，检查 skipped 和 summary.complete。
+- [命令与恢复](../guides/cli-reference.md#yugfs-dedup) · [结构化输出](../../schemas/yugfs-cli-v2.schema.json) · [设计与验收范围](../active-deduplication-plan.md)。只读分析仍可能更新管理区索引和操作记录。若新生成的文件仍有未映射簇，等应用完成落盘再分析，检查 skipped 和 summary.complete。
 - 先用 `yugfs dedup --project KEY --dry-run --json` 确认范围。停止所有选中范围的写入后运行 `yugfs dedup --project KEY --execute --offline --json`。中断后先重新分析。索引异常可用 `--no-index` 对照，或对同一范围用 `--rebuild-index` 重建。旧库隔离保留，需自行安排备份保留期限。
 - CLI 只有显式去重入口调用规划器和执行器。重新枚举与物理映射检查每轮执行，索引只提供摘要。写入前用受保护句柄比较完整内容，克隆完整簇后复核映射和内容。多硬链接、重解析点、稀疏及无法确认映射的文件不用于克隆。声明停写不能替代实际停写。
 - 对照检查了普通创建前后没有生成索引。静态调用链未发现 Clone、Workspace 或常规构建触发新增内容哈希。未对所有非去重命令做系统调用跟踪。

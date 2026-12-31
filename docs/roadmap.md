@@ -1,8 +1,9 @@
 # 待开发清单与路线图
 
 > 更新时间：2026-12-25<br>
-> 当前里程碑进度：**M0（实验验证）✓ → M1（存储与受管卷）✓ → M2（工作空间与 Profiles）✓ → M3（不可变 Baseline 与生命周期恢复）✓ → M4（安全加固、正式契约与工程质量完善）✓ → 通用 COW 架构重构与稳定性收尾/性能优化（稀疏 VHDX 在线自动回收、统一 Windows 路径身份、External Apply 强化、统一模式契约、10 工作空间删除加速 8.8x–11x）✓ → 下一步：M5 Standard 模式与 ReFS 解耦 & 长周期/重启硬件验证**
+> 当前里程碑进度：**M0（实验验证）✓ → M1（存储与受管卷）✓ → M2（工作空间）✓ → M3（生命周期恢复）✓ → M4（安全加固、正式契约与工程质量完善）✓ → 通用 COW 架构重构与稳定性收尾/性能优化（稀疏 VHDX 在线自动回收、统一 Windows 路径身份、External Apply 强化、统一模式契约、10 工作空间删除加速 8.8x–11x）✓ → 下一步：M5 Standard 模式与 ReFS 解耦 & 长周期/重启硬件验证**
 
+> M2–M4 为历史交付记录。当前版本已移除构建缓存基线与项目配置，调用方见[迁移指南](guides/migration.md)。
 ---
 
 ## P0 · 最高优先级 · 稀疏 VHDX 在线自动回收（核心集成与三轮 CLI 对照已完成）
@@ -38,13 +39,12 @@
 
 ### P0 · M4 安全加固与工程质量完善（已完成）
 
-- [x] **正式 JSON Schema 契约文件与自动化回归**：产出 Draft 2020-12 正式契约 [schemas/yugfs-cli-v1.schema.json](../schemas/yugfs-cli-v1.schema.json) 与 [schemas/README.md](../schemas/README.md)，覆盖全部 35 个子命令（含 `workspace apply` / `workspace stats`、统一模式与块克隆状态字段及 `Volume.volumeUsedBytes`），并纳入 `crates/cli/tests/contract.rs` 持续校验。
+- [x] **正式 JSON Schema 契约文件与自动化回归**：产出 Draft 2020-12 正式契约 [schemas/yugfs-cli-v2.schema.json](../schemas/yugfs-cli-v2.schema.json) 与 [schemas/README.md](../schemas/README.md)，覆盖全部 40 个子命令（含 `workspace apply` / `workspace stats`、统一模式与块克隆状态字段及 `Volume.volumeUsedBytes`），并纳入 `crates/cli/tests/contract.rs` 持续校验。
 - [x] **Windows CI 自动化验证工作流**：落地 [.github/workflows/ci.yml](../.github/workflows/ci.yml)，覆盖 `cargo fmt`、`cargo check --locked`、默认与 `fault-injection` 双特性 `clippy -D warnings`、Tier 1 全量单元测试/安全/卷恢复/故障注入/契约回归、Tier 2 ReFS 硬件 `#[ignore]` 审计清单及 Release 构建。
 - [x] **统一测试专用故障注入框架**：新增 `crates/core/src/fault.rs`（9 类故障模型 + 线程局部 RAII `FaultGuard`），严格隔离在 `fault-injection` 特性中，默认与 Release 构建零编译暴露。
 - [x] **工作空间安全删除保护、协作式租约与受限 Git 清理**：补齐未保存 detached HEAD 拦截（`UNSAVED_COMMITS`）、未知忽略文件与受管缓存敏感文件拦截（`UNKNOWN_IGNORED_FILES`）、`workspace lease acquire|release|list` 与 `workspace prune-git --dry-run|--yes`，禁止静默全局 prune。
-- [x] **受管卷持久化操作日志、异常恢复与双侧容量预检**：落地 `volume::journal`、`volume::recovery`（`yugfs volume recover`）与 `volume::capacity`，将 ReFS 卷内与宿主 NTFS 双侧阈值及 VHDX 膨胀监控接入 `doctor`、`volume create`、`workspace create`、`baseline create` 与 `baseline apply`。
-- [x] **Baseline 内容完整性校验、只读保护与 BuildFacts 事实模型增强**：发布时计算流式 SHA-256 树内容摘要并设置 `FILE_ATTRIBUTE_READONLY`，新增 `baseline info --verify` 与读取/派生前防篡改复核（`BASELINE_TAMPERED`）；引入 `FactProvenance`、`CacheRootSemantics` 与分技术栈 `ReuseTier` 模型。
-- [x] **核心大模块单一职责拆分**：将 `workspace/lifecycle.rs` 拆分为 9 个子模块、将 `workspace/baseline.rs` 拆分为 10 个子模块，消除单文件过长导致的维护与审查负担。
+- [x] **受管卷持久化操作日志、异常恢复与双侧容量预检**：落地 `volume::journal`、`volume::recovery`（`yugfs volume recover`）与 `volume::capacity`，将 ReFS 卷内与宿主 NTFS 双侧阈值及 VHDX 膨胀监控接入 `doctor`、`volume create`、`workspace create`。
+- [x] **核心大模块单一职责拆分**：将 `workspace/lifecycle.rs` 拆分为 9 个子模块，消除单文件过长导致的维护与审查负担。
 
 ### P0 · M4 上层集成与正式交付收尾（待开发）
 
@@ -59,8 +59,8 @@
 
 当前 `init` 与 `workspace *` 仍假设管理根位于支持块克隆的 ReFS 卷。后续将以独立里程碑推进以下能力，避免破坏既有同卷 ReFS 安全边界：
 
-- [ ] **存储能力分层解耦**：区分“通用工作空间管理能力（Git Worktree 生命周期、安全删除、Lease、Profiles 识别）”与“块克隆加速能力（`lightweight` 模式与不可变 ReFS 块克隆 Baseline）”。
-- [ ] **NTFS 等常规卷上的 `standard` 模式支持**：允许无 ReFS/Dev Drive 环境的开发者在 NTFS 分区直接使用 `yugfs init`、`workspace create --mode standard`、`workspace list/info/remove/recover/lease/prune-git` 及显式 `--mode cached-copy`；当用户请求 `--mode lightweight` 或 ReFS 块克隆时，仍明确返回 `CLONE_UNSUPPORTED`（退出码 `4`），绝不静默降级。
+- [ ] **存储能力分层解耦**。分别验证普通 Git 工作树生命周期与同卷块克隆的能力边界，见[设计方案](design/storage-capability-decoupling.md)。
+- [ ] **NTFS 等常规卷上的 `standard` 模式支持**：允许无 ReFS/Dev Drive 环境的开发者在 NTFS 分区直接使用 `yugfs init`、`workspace create --mode standard`、`workspace list/info/remove/recover/lease/prune-git`；当用户请求 `--mode lightweight` 或 ReFS 块克隆时，仍明确返回 `CLONE_UNSUPPORTED`（退出码 `4`），绝不静默降级。
 - [ ] **跨卷/混合卷诊断引导升级**：在 `doctor` 与 CLI 提示中清晰区分“可运行 `standard` 模式”与“具备 ReFS 块克隆加速能力”，并覆盖 NTFS + ReFS 双环境自动化回归。
 
 ---
@@ -72,7 +72,6 @@
 - [ ] **NSH 真实完整流程深化验证**：在真实 NSH 项目上验证 `node scripts/nsh.mjs build` 与 `package` 链路，核实多扩展目录与 `.nsh` 可写子集的长期复用边界。
 - [ ] **真实大型 npm / pnpm 项目深度验证**：补充带原生二进制模块（`node-gyp`）、`postinstall` 生命周期脚本、跨分支依赖变更、符号链接与其他 pnpm linker 模式的实测。
 - [ ] **Yarn 与前端框架缓存评估**：实测 Yarn（Classic / Berry / PnP）及 Vite / Next.js / Angular 开发预构建缓存的隔离性与路径绑定问题，决定是否开放显式可选继承。
-- [ ] **跨提交缓存复用策略深化**：在现有 `BuildFacts` 事实来源与分栈 `ReuseTier` 基础上，评估 `PartialAfterDepChange` 场景在真实项目中的可验证条件。
 - [ ] **子模块与真实联网 Git LFS 场景**：补齐复杂嵌套子模块与真实 LFS 远端/离线混合场景的提示与边界处理。
 
 ### P1 · 受管卷运维体验增强
@@ -99,4 +98,4 @@
 | **系统与权限环境** | 真实操作系统重启后的开机自动挂载与重挂流程、独立标准用户（非管理员登录会话）端到端验证 | **是（涉及重启与多账户）** | 当前已用受限令牌验证非管理员访问，尚缺独立标准用户登录会话与真实重启回归 |
 | **系统与 ReFS 版本覆盖** | Windows 11 24H2 / 25H2 及不同 ReFS 版本实测 | 否（待测试机条件） | 当前主要真机验证环境为 Windows 11 Build 22631 |
 | **极端故障与持久性** | 真实断电恢复、磁盘彻底写满期间并发写入记录耐久性、两块可写 ReFS 卷在线互换 | **是（高风险实验环境）** | 现有验证覆盖进程强杀与 9 类故障注入，不宣称断电级事务保证 |
-| **长周期运行与初始化中断** | 多轮工作空间/基线轮换下的 ReFS 卷内空间回收率与 VHDX 增长曲线、首次 `init` 中断恢复专项复测 | 否（隔离测试卷可做） | 用于校准 `doctor` 空间预警与膨胀比阈值 |
+| **长周期运行与初始化中断** | 多轮工作空间/快照轮换下的 ReFS 卷内空间回收率与 VHDX 增长曲线、首次 `init` 中断恢复专项复测 | 否（隔离测试卷可做） | 用于校准 `doctor` 空间预警与膨胀比阈值 |

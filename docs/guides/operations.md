@@ -1,6 +1,6 @@
 # 团队日常运维与故障恢复手册
 
-本手册面向在团队或个人长期开发环境中维护 `YuG-Agents-FS` 受管工作卷、工作空间与不可变 Baseline 的运维与开发人员。
+本手册面向在团队或个人长期开发环境中维护 `YuG-Agents-FS` 受管工作卷、工作空间与不可变快照 的运维与开发人员。
 
 ---
 
@@ -12,7 +12,7 @@
 | `volume mount` | **管理员** | Windows 重启后恢复已登记受管卷的目录挂载 |
 | `volume automount enable/disable` | **管理员** | 开启或关闭受管卷的 Windows 任务计划程序开机自动挂载 |
 | `volume recover` | 普通用户可做有限只读预览；**完整核验与补登记需管理员** | 读取底层 VHD 句柄校验 `VirtualDiskId` 与磁盘区段需管理员权限 |
-| `doctor`、`volume list/info`、`volume automount status`、`volume compact-preflight`、`clone`、`init`、`workspace *`、`snapshot *`、`stats`、`baseline *` | **普通用户即可** | 卷挂载完成后，所有日常操作与状态查询无需管理员权限；跨进程协调锁已支持跨权限协同 |
+| `doctor`、`volume list/info`、`volume automount status`、`volume compact-preflight`、`clone`、`init`、`workspace *`、`snapshot *`、`stats` | **普通用户即可** | 卷挂载完成后，所有日常操作与状态查询无需管理员权限；跨进程协调锁已支持跨权限协同 |
 
 > [!TIP]
 > 建议仅在首次建卷、重启重挂或执行受管卷恢复核验时打开管理员终端，日常开发与 Coding Agent 运行一律使用普通用户权限终端。
@@ -22,7 +22,7 @@
 ## 2. 登记目录一致性（`YUGFS_HOME`）
 
 - 默认登记目录：`%LOCALAPPDATA%\YuG-Agents-FS`（记录受管卷正式登记 `<volume_id>.json`、建卷操作日志 `journals/`、宿主建卷锁 `locks/` 与工作空间租约 `leases/`）。
-- 若通过环境变量 `YUGFS_HOME` 指定了自定义登记目录，**后续所有查询、重挂、恢复、工作空间与基线命令都必须沿用同一 `YUGFS_HOME`**（`volume mount` / `volume recover` 也支持通过 `--home` 显式传入）。
+- 若通过环境变量 `YUGFS_HOME` 指定了自定义登记目录，**后续所有查询、重挂、恢复、工作空间与快照命令都必须沿用同一 `YUGFS_HOME`**（`volume mount` / `volume recover` 也支持通过 `--home` 显式传入）。
 - **构建产物与测试卷隔离**：若在源码仓库内测试受管卷，请将受管镜像与登记目录放在独立的持久化目录（不要放在 `target/` 下），避免执行 `cargo clean` 时误删镜像或登记记录。
 
 ---
@@ -56,20 +56,20 @@ yugfs volume automount enable <volume-id>
    ```powershell
    yugfs volume mount <volume-id> --json
    ```
-3. 核对返回结果中 `mounted: true` 且 `blockRefcounting: true`。此操作仅核验 `VirtualDiskId`、磁盘区段与卷 GUID 并恢复目录映射，**绝不会重新格式化**，原有项目、基线与工作空间数据完好保留。
+3. 核对返回结果中 `mounted: true` 且 `blockRefcounting: true`。此操作仅核验 `VirtualDiskId`、磁盘区段与卷 GUID 并恢复目录映射，**绝不会重新格式化**，原有项目、快照与工作空间数据完好保留。
 
 ---
 
 ## 4. 双侧容量预警、稀疏 VHDX 在线自动回收与离线压缩
 
 ### 4.1 为什么必须同时监控 ReFS 卷内与宿主 NTFS 双侧空间？
-- 删除工作空间、Snapshot 或旧基线后，失去最后引用的数据块会在 **ReFS 卷内部立即释放并可复用**。
+- 删除工作空间、Snapshot 后，失去最后引用的数据块会在 **ReFS 卷内部立即释放并可复用**。
 - **新建稀疏动态 VHDX（`volume create` 默认 `--sparse`）**：`yugfs` 为镜像设置 NTFS 稀疏位并通过原生参数 `OPEN_VIRTUAL_DISK_FLAG_SUPPORT_SPARSE_FILES_ANY_FS`（`0x400`）打开/挂载；在保持卷读写挂载且**不引入常驻服务**的前提下，ReFS/NTFS 会在删除后由操作系统原生自动将已释放簇归还给宿主磁盘（不会影响仍被其他工作空间引用的共享 COW 数据块）。
 - **既有普通动态 VHDX（或显式 `--no-sparse` 创建）**：为避免风险，**`yugfs` 绝不擅自转换已有普通 VHDX**；这类镜像在宿主 NTFS 分区上的实际分配空间不会自动收缩，需要借助 `volume compact-preflight` 与离线 `Optimize-VHD` 回收。
 - 无论稀疏还是普通动态 VHDX，均须同时监控**三个独立指标**：`volumeUsedBytes`（卷内使用量）、`imageLength`（镜像逻辑大小）与 `hostAllocatedBytes`（宿主实际分配空间）；若底层宿主 NTFS 剩余空间耗尽，写入仍会失败。
 
 ### 4.2 内置双侧容量阈值与预检行为
-`yugfs` 已将双侧容量评估接入 `doctor`、`volume create`、`workspace create`、`baseline create` 与 `baseline apply`：
+`yugfs` 已将双侧容量评估接入 `doctor`、`volume create`、`workspace create`：
 
 | 检查维度 | 告警阈值（`risk: "warning"`） | 硬阻断阈值（`risk: "blocked"` → `DISK_FULL`） | 典型 `issues[].code` |
 |---|---|---|---|
@@ -91,7 +91,7 @@ yugfs volume compact-preflight <volume-id> --json
 - `managedVolumes[].capacity` 中的 `risk`、`volumeUsedBytes`、`volumeFreeBytes`、`imageLength`、`hostAllocatedBytes`、`hostFreeBytes`、`bloatRatio`、`reclaimableEstimateBytes`、`imageSparse`、`isPhysicalDevDrive` 与 `suggestions`；
 - `volume compact-preflight` 输出的 `canCompact`、`activeLeases`、`activeLocks` 与 `blockers`（该命令纯只读，绝不会卸载或压缩 VHDX）。
 - 对于稀疏 VHDX（`imageSparse: true`），日常删除后通常无需离线压缩（删除后系统会在数十秒内原生回收）；仅当传统非稀疏 VHDX（`imageSparse: false`）膨胀明显或稀疏卷长期运行后仍出现高膨胀告警且确认需要彻底紧缩时，再严格按以下顺序手工离线压缩：
-1. **先清理卷内冗余数据**：移除不再使用的工作空间（`yugfs workspace remove`）、过期快照（`yugfs snapshot prune --keep N`）与过期旧基线（`yugfs baseline prune --keep N`）。
+1. **先清理卷内冗余数据**：移除不再使用的工作空间（`yugfs workspace remove`）、过期快照（`yugfs snapshot prune --keep N`）。
 2. **确认零占用**：重新执行 `yugfs volume compact-preflight <volume-id> --json` 确认 `activeLeases == 0` 且 `activeLocks == 0`，并关闭所有访问该卷的 IDE、终端、构建进程与 Agent。
 3. **安全卸载镜像**（管理员 PowerShell）：确认安全分离 VHDX（`Dismount-VHD -Path <storage.vhdx>`），切勿在仍有写入或挂载异常时强行断开。
 4. **执行离线压缩**（管理员 PowerShell）：
@@ -225,53 +225,49 @@ yugfs workspace info <目标> --json
 
 ---
 
-## 8. 工作空间、External Apply、Snapshot 与基线中断恢复流程
+## 8. 工作空间、External Apply、Snapshot中断恢复流程
 
-当 `workspace create`、`workspace apply`、`snapshot create`、`baseline create` 或大目录传输因 `Ctrl+C`、`Ctrl+Break` 或进程崩溃中断时：
+当 `workspace create`、`workspace apply`、`snapshot create` 或大目录传输因 `Ctrl+C`、`Ctrl+Break` 或进程崩溃中断时：
 
 1. **先只读预览残留范围**（绝不盲目手工 `rm -rf`）：
    ```powershell
    yugfs workspace recover --dry-run --json
    yugfs snapshot recover --dry-run --json
-   yugfs baseline recover --dry-run --json
    ```
 2. **核对输出**：确认待清理项仅包含未完成（`Creating` / `Incomplete` / `Failed`）的残缺对象、孤立暂存目录与未完成的 External Apply `apply-intents` 记录。
 3. **执行安全清理**：
    ```powershell
    yugfs workspace recover --json
    yugfs snapshot recover --json
-   yugfs baseline recover --json
    ```
 
 ### 恢复安全保护机制
 - **默认保护用户成果**：已处于 `Ready` 状态、持活跃锁或活跃租约中、含未提交修改/未知忽略文件/未保存 detached 提交的工作空间不会被自动删除。
 - **External Apply 精准回滚**：`workspace recover` 读取 `<root>/.yug/apply-intents/*.json`，核验目标目录 `Id` 后仅清理对应 `.yugfs-b-<op_id>-*` 暂存文件，并仅删除对象 `Id` 仍匹配且未命中目标 Git HEAD/Index/暂存保护集合的本次新建文件与空目录；已被用户替换的文件或原本存在的目录绝不删除。
 - **损坏记录保护**：若检测到登记记录文件损坏，引擎会自动暂停孤立临时目录清理并明确报错，防止误删归属不明的数据。
-- **创建失败现场核对**：若 `workspace create` 失败，请检查返回 JSON 中 `data.workspace` 下的 `directoryCreated`、`workspaceCreated`、`sourceReady`、`cacheComplete` 以及 `transfers[].plan.published` 和 `data.failure`，确认 Git 登记与清理状态后再重试。
+- **创建失败现场核对**。检查 `error.stage`、`error.path` 和 `data`，用 `workspace list` 和 `git worktree list` 确认登记状态，再预览恢复操作。
 
 ---
 
-## 9. Snapshot 与旧 Baseline 完整性校验及篡改处置
+## 9. Snapshot 完整性校验及篡改处置
 
 ### 9.1 不可变性保证边界
-受管 Snapshot 与历史 Baseline 共享 `workspace/immutable/` 基础设施，发布后均采用三层保护：
-- **逻辑不可变**：仅用于只读派生与恢复，严禁在 `.yug/snapshots/` 或 `.yug/baselines/` 目录内原地构建或写入；
+受管 Snapshot 使用 `workspace/immutable/` 基础设施，发布后采用三层保护：
+- **逻辑不可变**：仅用于只读派生与恢复，严禁在 `.yug/snapshots/` 目录内原地构建或写入；
 - **OS 只读属性保护**：发布时设置 `FILE_ATTRIBUTE_READONLY`（Snapshot 额外记录原始只读文件列表 `originalReadonlyPaths`，派生/恢复时清除保护只读并准确恢复原始只读文件）；
 - **流式 SHA-256 内容摘要与清单防篡改投影**：发布时计算树内容摘要与清单摘要，派生、恢复及 `--verify` 巡检时在共享读锁下复核（绝不仅凭文件大小、mtime 或只读位跳过校验）。
 
 ### 9.2 主动完整性巡检
 ```powershell
 yugfs snapshot info <快照ID或名称> --verify --json
-yugfs baseline info <基线ID或名称> --verify --json
 ```
 核查结果：
 1. **完整通过**：返回退出码 `0`，`integrityVerified: true`。
-2. **检测到篡改（`SNAPSHOT_TAMPERED` / `BASELINE_TAMPERED`）**：返回退出码 `1`，自动阻断后续派生或恢复，并在 `data` 中附带差异明细。
-3. **旧版基线兼容告警**：缺少内容摘要的历史 Baseline 返回 `integrity.legacyDigestMissing: true` 与显式警告，建议逐步迁移至 Snapshot。
+2. **检测到篡改（`SNAPSHOT_TAMPERED`）**：返回退出码 `1`，自动阻断后续派生或恢复，并在 `data` 中附带差异明细。
 
 ### 9.3 篡改后的安全处置步骤
-1. **停止复用**：被篡改的 Snapshot/Baseline 已被自动阻断，切勿手工修改登记 JSON 绕过校验。
-2. **排查外部写入来源**：确认是否有构建命令、IDE 索引或脚本误指向了 `.yug/snapshots/` 或 `.yug/baselines/`。
+1. **停止复用**：被篡改的 Snapshot 已被自动阻断，切勿手工修改登记 JSON 绕过校验。
+2. **排查外部写入来源**：确认是否有构建命令、IDE 索引或脚本误指向了 `.yug/snapshots/`。
 3. **移除损坏对象并重建**：
    ```powershell
    yugfs snapshot remove <快照ID或名称> --dry-run --json

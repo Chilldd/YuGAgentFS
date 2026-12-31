@@ -939,7 +939,7 @@ fn scenario_10_host_space_preflight_blocks_create_and_detects_refs_vs_host_gap()
             .any(|i| i.code == "HOST_SPACE_INSUFFICIENT")
     );
 
-    // ReFS 卷内还有 150 GiB，宿主 NTFS 剩余 3 GiB，但上层 workspace/baseline 需写入 4 GiB -> 硬阻断
+    // ReFS 卷内还有 150 GiB，宿主 NTFS 剩余 3 GiB，但上层 workspace 需写入 4 GiB -> 硬阻断
     let cap_write_blocked = evaluate_capacity(
         &CapacitySnapshot {
             volume_id: Some("vol-cap".into()),

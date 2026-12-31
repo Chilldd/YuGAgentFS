@@ -26,7 +26,7 @@ YuGFS（`YuG-Agents-FS`）是一个基于 Windows ReFS Copy-on-Write（Block Clo
 
 ### 2.1 技术栈无关
 - Storage Engine 不依赖 Git、编程语言、构建工具、包管理器或 Agent。
-- 通用 Workspace Engine 不强制依赖 Project Profiles、BuildFacts、构建任务、`.yug-workspace.toml` 或预先创建的 Baseline。
+- 通用 Workspace Engine 按来源和显式路径派生文件，不解析构建工具配置或推断跨提交缓存兼容性。
 - 不根据项目语言或是否存在全局缓存决定是否启用 COW。
 
 ### 2.2 外部工具透明
@@ -52,7 +52,7 @@ YuGFS 严禁修改外部工具的命令、环境变量、配置文件、全局�
 - 进程内批量计划与执行（`plan_batch` / `execute_batch`），复用卷探测与线程池预算，支持取消与暂存原子发布。
 
 ### FR-2：通用 Workspace Engine 与 Git 集成
-- 默认 `lightweight` 通用派生，无需项目配置或 Baseline；`standard` 作为显式兼容选项。
+- 默认 `lightweight` 通用派生，无需项目配置；`standard` 作为显式兼容选项。
 - 明确区分三种互斥来源：
   - `--ref <rev>`（默认 `HEAD`）：跟踪源码一律交由原生 Git 检出，以保证 CRLF/LF、`.gitattributes`、filter、LFS、submodule、sparse-checkout、大小写与 index 标志语义正确；未继承额外文件时如实报告 `actualMode: "standard"` 与 `cloneVerified: null`。
   - `--current`：在协作式来源 Lease 与递归元数据稳定性指纹复核、无冲突 Index 的前提下，派生当前工作树修改、删除及允许继承的未跟踪/ignored 文件（计划与递归执行阶段统一过滤敏感文件与临时锁文件）。
@@ -61,10 +61,9 @@ YuGFS 严禁修改外部工具的命令、环境变量、配置文件、全局�
 - 完整复用现有生命周期管理（`list`、`info`、`remove`、`recover`、`lease`、`prune-git`），并支持普通非 Git 目录工作空间。
 
 ### FR-3：Snapshot Engine 与共享不可变基础设施
-- 从 Baseline 抽取共享不可变基础设施（锁、原子记录 I/O、内容完整性校验、异常恢复），消除重复实现。
+- 快照使用不可变存储基础设施（锁、原子记录 I/O、内容完整性校验、异常恢复），消除重复实现。
 - 支持 `snapshot create/list/info(--verify)/restore/remove/prune/recover` 与版本化 `SnapshotManifest`（v1）。
 - 对 Git 工作空间 Snapshot 在主仓维护受管隐藏引用 `refs/yugfs/snapshots/<id>` 保活 Git 对象；区分并准确恢复文件原始只读属性与 Snapshot 保护只读属性。
-- 保持历史 Baseline 数据可读与命令兼容，不丢失已有用户数据。
 
 ### FR-4：统一 Statistics
 - 默认轻量统计（`OperationStats`）：记录文件分类计数、逻辑/克隆/写入/空洞字节、各阶段耗时及跳过/回退原因。
@@ -76,7 +75,7 @@ YuGFS 严禁修改外部工具的命令、环境变量、配置文件、全局�
 - 提供纯只读安全 Compact 预检（`volume compact-preflight`），未经显式授权严禁卸载或压缩用户正在使用的 VHDX。
 
 ### FR-6：CLI、Rust Library 与 Agent Skill
-- 统一 CLI 契约，全部命令支持 `--json`（`schemaVersion: 1`，Draft 2020-12 Schema 回归）与稳定退出码（`0/1/2/3/4/5/130`）。
+- 统一 CLI 契约，全部命令支持 `--json`（`schemaVersion: 2`，Draft 2020-12 Schema 回归）与稳定退出码（`0/1/2/3/4/5/130`）。
 - 同步更新面向 Coding Agent 的 `skills/yugfs/SKILL.md`，体现通用轻量化工作空间新定位。
 
 ---

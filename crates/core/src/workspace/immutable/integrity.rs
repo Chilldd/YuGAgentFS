@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::File;
 
-/// 受管不可变对象（Baseline / Snapshot）读取/派生时的完整性校验模式。
+/// 受管不可变对象（Snapshot）读取/派生时的完整性校验模式。
 ///
 /// 安全约束：
 /// - 默认使用 `FullSha256`，绝不仅凭文件大小、mtime 或只读位证明完整性；

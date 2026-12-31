@@ -17,7 +17,7 @@ M1 要解决的核心问题是，从一个稳定来源创建可独立读写的�
 |---|---|---|
 | 单文件副本 | 创建新文件、复制数据、处理属性、返回结果 | 指定源、目标和可接受的数据操作 |
 | 独立目录副本 | 复制所选目录树，保留空目录，检查完整性 | 提供稳定来源，决定是否接受降级 |
-| 已检出工作空间中的一个缓存目录 | 向空的临时目标写入一个发布单元 | 选择可信基线、持有租约、检查 Git 冲突、协调多个目录和 Ready 状态 |
+| 已检出工作空间中的一个缓存目录 | 向空的临时目标写入一个发布单元 | 选择文件来源、持有租约、检查 Git 冲突、协调多个目录和 Ready 状态 |
 
 Storage 不识别项目类型、构建命令、Agent 或分支。它不判断缓存是否有效，也不能凭递归复制成功证明来源在同一时刻一致。[持锁实验](../archive/experiments/consistency-recovery.md)中，构建未完成时外部克隆仍能成功。
 
@@ -73,7 +73,7 @@ let report = engine.clone_path(source, destination)
 
 ## 4. 存储策略和成功条件
 
-**已确认**。下表描述独立存储操作。MVP 的 Workspace 和 Baseline 先校验主项目、缓存来源及目标位于同一 ReFS 卷，跨卷直接拒绝，不进入下表的回退流程。Workspace 的 Standard 表示不发起缓存传输。Storage 只处理数据操作，不能自行决定放弃某项业务缓存。
+下表描述独立存储操作。通用派生要求来源和目标位于同一支持块克隆的 ReFS 卷。普通 Git 工作树可用 `--mode standard` 同卷检出。
 
 | 存储模式 | 行为 | 不满足条件时 |
 |---|---|---|
@@ -147,13 +147,13 @@ FileAction = CreateEmpty | Copy | Clone(整簇字节, 尾部字节)
 | 符号链接、Junction | 默认拒绝 | 内部重映射必须证明目标在复制集合内，处理循环、逃逸和缺失目标 |
 | 完整性设置不兼容 | 拒绝克隆 | 不自行修改源或通过普通复制绕开限制 |
 
-[链接重建实验](../archive/experiments/pnpm-restore.md)仅验证了固定夹具中的外部硬链接拆分与内部 Junction 重建，未验证真正的符号链接。MVP 不要求通用链接重建。应用专用路径修正留在 [Project Profiles](project-profiles.md)，不进入存储后端。
+[链接重建实验](../archive/experiments/pnpm-restore.md)仅验证了固定夹具中的外部硬链接拆分与内部 Junction 重建，未验证真正的符号链接。MVP 不要求通用链接重建。应用专用路径由项目工具管理。
 
 ### 7.1 流式 SHA-256 树内容完整性校验与只读属性保护辅助
 
-为支撑上层 Baseline 的防误写与内容篡改检出，平台层（`crates/core/src/storage/platform.rs`）提供两个基于**已验证目录句柄与对象身份锚定**的辅助原语，均严格遵循不跟随未知重解析点、支持 `CancelToken` 取消与防止 TOCTOU 替换的安全原则：
+为支撑上层 Snapshot 的防误写与内容篡改检出，平台层（`crates/core/src/storage/platform.rs`）提供两个基于**已验证目录句柄与对象身份锚定**的辅助原语，均严格遵循不跟随未知重解析点、支持 `CancelToken` 取消与防止 TOCTOU 替换的安全原则：
 
-#### 1. `hash_tree_contents_verified`（流式 SHA-256 树内容完整性校验）
+#### 1. `hash_tree_contents_with_hardlinks`（流式 SHA-256 树内容完整性校验）
 
 输入为已打开的目录句柄 `dir: &File`、预期目录对象身份 `expected: &Id`、可选的内部 Junction 边界最终路径 `junction_boundary_final`、是否允许内部 Junction 标志 `allow_internal_junctions` 与取消令牌，输出确定性的 `TreeContentDigest { digest, file_count, logical_bytes }`：
 
@@ -164,7 +164,7 @@ FileAction = CreateEmpty | Copy | Clone(整簇字节, 尾部字节)
   - **稀疏文件**（`FILE_ATTRIBUTE_SPARSE_FILE` 且 `len > 0`）：通过 `query_allocated_ranges` 获取实际已分配区间，将 `"sparse:"`、总长度、各区间的 `(offset, length)` 与已分配区间的实际字节流一并纳入哈希，既避免读取全零空洞，也能检出空洞布局变化。
 - **特殊文件与内部 Junction 边界**：
   - 拒绝多硬链接文件（`NumberOfLinks != 1` → `UNSUPPORTED_FILE`），防止外部硬链接悄悄共享并修改树内内容。
-  - 遇到重解析点时，默认直接拒绝（`PATH_UNSAFE`）；仅当调用方显式设置 `allow_internal_junctions = true`（如受控 pnpm Baseline）时，读取 Junction 目标并验证其目标通过 `Chain::open` 为真实目录且完全位于 `junction_boundary_final` 边界内，随后将其相对目标路径（小写规范化）纳入哈希。
+  - 遇到重解析点时，默认直接拒绝（`PATH_UNSAFE`）；仅当调用方显式设置 `allow_internal_junctions = true`时，读取 Junction 目标并验证其目标通过 `Chain::open` 为真实目录且完全位于 `junction_boundary_final` 边界内，随后将其相对目标路径（小写规范化）纳入哈希。
 - **树根摘要聚合**：每个目录（`dir\0<rel>`）、普通文件（`file\0<rel>\0<len><is_sparse><content_sha256>`）与合法内部 Junction（`junction\0<rel>\0<target_rel>`）生成独立 32 字节条目摘要，对全部条目摘要排序后加上域前缀 `yugfs-tree-content-v1\0` 与 `file_count` 计算最终 SHA-256 十六进制串。
 
 #### 2. `set_tree_readonly_verified`（只读属性保护辅助）
@@ -176,12 +176,12 @@ FileAction = CreateEmpty | Copy | Clone(整簇字节, 尾部字节)
 
 ### 7.2 不可变性与快照能力的明确分层边界
 
-存储引擎与上层 Baseline 在文档、API 字段与错误提示中严格区分以下三个不同层次的能力，严禁混为一谈或夸大保证：
+存储引擎与上层 Snapshot 在文档、API 字段与错误提示中严格区分以下三个不同层次的能力，严禁混为一谈或夸大保证：
 
 | 层次 | 实现机制 | 实际能防止的风险 | 无法保证的边界 |
 |---|---|---|---|
-| **逻辑不可变** | 应用层状态机契约 + 共享读锁 / 排他写锁（如 `BaselineLock`） | 防止 `yugfs` 自身及遵守锁协议的并发任务在基线目录原地构建、修改或提前删除 | 无法约束未通过 `yugfs` 直接访问磁盘路径的外部进程 |
-| **文件系统只读属性保护** | `set_tree_readonly_verified` 为普通文件设置 Windows `FILE_ATTRIBUTE_READONLY` | 阻止常规外部编辑器、构建脚本或误操作直接覆盖写入受管基线文件 | 同权限用户或管理员进程可显式清除只读属性后再写入，**不能替代 OS 级 ACL / 账户权限隔离**；因此仍须配合流式 SHA-256 内容摘要复核篡改 |
+| **逻辑不可变** | 应用层状态机契约 + 共享读锁 / 排他写锁（如 `ImmutableLock`） | 防止 `yugfs` 自身及遵守锁协议的并发任务在快照目录原地构建、修改或提前删除 | 无法约束未通过 `yugfs` 直接访问磁盘路径的外部进程 |
+| **文件系统只读属性保护** | `set_tree_readonly_verified` 为普通文件设置 Windows `FILE_ATTRIBUTE_READONLY` | 阻止常规外部编辑器、构建脚本或误操作直接覆盖写入受管快照文件 | 同权限用户或管理员进程可显式清除只读属性后再写入，**不能替代 OS 级 ACL / 账户权限隔离**；因此仍须配合流式 SHA-256 内容摘要复核篡改 |
 | **OS 级原子目录快照** | 操作系统文件系统/卷快照（如 VSS 或子卷快照）——**当前引擎不提供** | 瞬间冻结整棵目录树在单一时间点的一致性视图 | Windows ReFS 的 `FSCTL_DUPLICATE_EXTENTS_TO_FILE` 是**文件级**块克隆原语，递归复制目录树期间不具备目录级原子快照语义；来源一致性仍依赖调用方停写与前后校验 |
 
 ## 8. 临时目录、发布与取消
@@ -236,7 +236,7 @@ yugfs clone R:\Base R:\Agent-A --mode clone --threads 8 --json
 
 | 字段 | 约定 |
 |---|---|
-| schemaVersion、operationId、command | 首版版本号为 1，每次调用有独立操作 ID 和命令名 |
+| schemaVersion、operationId、command | 当前契约版本号为 2，每次调用有独立操作 ID 和命令名 |
 | success、status | 成功为 true / completed，失败为 false / failed，取消为 false / cancelled |
 | data | 各命令的结构化结果。预检失败尚无数据时可为 null。克隆报告包含请求模式、实际模式、后端、是否发布及统计。预览只返回计划，published 为 false |
 | warnings | 告警列表，无告警时为空数组。发生获准的回退时说明原因 |

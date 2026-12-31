@@ -91,10 +91,6 @@ fn run_combined_lines(cmd: Command, path: &Path, args: &[&str]) -> Result<Vec<St
     }
     Ok(lines)
 }
-pub fn top(p: &Path) -> Result<PathBuf> {
-    let _guard = Chain::open(&local(p)?)?;
-    local(Path::new(&git(p, &["rev-parse", "--show-toplevel"])?))
-}
 pub(crate) fn resolve(repo: &Path, r: &str) -> Result<String> {
     git(
         repo,
@@ -476,7 +472,6 @@ fn dirty(repo: &Path) -> Result<bool> {
 pub(crate) struct RepoRef {
     pub path: PathBuf,
     pub main: PathBuf,
-    pub common: PathBuf,
     pub key: String,
     pub _pins: Vec<Chain>,
 }
@@ -503,7 +498,6 @@ impl RepoRef {
         Ok(Self {
             path,
             main,
-            common,
             key,
             _pins: pins,
         })
@@ -670,10 +664,8 @@ pub(crate) fn delete_branch(main: &Path, branch: &str, force: bool) -> Result<()
 pub struct Repo {
     pub path: PathBuf,
     pub main: PathBuf,
-    pub common: PathBuf,
     pub key: String,
     pub oid: String,
-    pub files: Vec<String>,
     pub special: Vec<String>,
     pub dirty: bool,
     _pins: Vec<Chain>,
@@ -683,7 +675,6 @@ impl Repo {
         let info = RepoRef::load(&opts.repo)?;
         let path = info.path;
         let main = info.main;
-        let common = info.common;
         let key = info.key;
         let pins = info._pins;
         if opts.branch.is_some() && opts.new_branch.is_some() {
@@ -714,7 +705,6 @@ impl Repo {
         } else {
             resolve(&path, opts.from.as_deref().unwrap_or("HEAD"))?
         };
-        let mut files = vec![];
         let mut special = vec![];
         let mut seen = TreePaths::default();
         for row in git(&path, &["ls-tree", "-rz", &oid])?.split_terminator('\0') {
@@ -725,44 +715,17 @@ impl Repo {
             if meta.starts_with("120000") || meta.starts_with("160000") {
                 special.push(file.into())
             }
-            files.push(file.into())
         }
         let dirty = preflight_dirty(&path)?;
         Ok(Self {
             path,
             main,
-            common,
             key,
             oid,
-            files,
             special,
             dirty,
             _pins: pins,
         })
-    }
-    pub fn blob(&self, file: &str) -> Result<String> {
-        git(&self.path, &["show", &format!("{}:{file}", self.oid)])
-    }
-    pub fn check_source(&self, path: &Path) -> Result<()> {
-        let root = top(path)?;
-        if id(Chain::open(&root)?.last())? != id(Chain::open(path)?.last())?
-            || id(Chain::open(&local(Path::new(&git(
-                path,
-                &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-            )?))?)?
-            .last())?
-                != id(Chain::open(&self.common)?.last())?
-            || resolve(path, "HEAD")? != self.oid
-            || preflight_dirty(path)?
-        {
-            return Err(Error::new(
-                "SOURCE_CHANGED",
-                "plan",
-                "缓存来源必须是本仓库干净、同一提交的工作树",
-            )
-            .at(path));
-        }
-        Ok(())
     }
     pub fn checkout(&self, opts: &Options, dst: &Path) -> Result<()> {
         let mut args = vec!["worktree", "add"];

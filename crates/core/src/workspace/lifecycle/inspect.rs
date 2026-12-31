@@ -61,7 +61,6 @@ pub struct WorkspaceInfo {
     pub clone_verified: Option<bool>,
     pub cloned_bytes: u64,
     pub copied_bytes: u64,
-    pub baseline_id: Option<String>,
     pub is_git_repo: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub derive_source: Option<String>,
@@ -534,7 +533,6 @@ pub(super) fn inspect_record_detailed(
         clone_verified,
         cloned_bytes,
         copied_bytes,
-        baseline_id: rec.baseline_id.clone(),
         is_git_repo: rec.is_git_repo,
         derive_source: rec.derive_source.clone(),
         snapshot_id: rec.snapshot_id.clone(),

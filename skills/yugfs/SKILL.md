@@ -6,7 +6,7 @@ description: >-
   当用户明确要求使用 yugfs、在 ReFS 卷上并发运行多个 Agent 工作空间、派生或快照工作空间、
   排查 yugfs 创建/移除/恢复失败，或检查/管理受管 ReFS 卷时触发；普通单目录 Git 分支操作无需触发。
 metadata:
-  version: 0.5.0
+  version: 0.6.0
   type: skill
 ---
 
@@ -19,13 +19,13 @@ YuGFS 是基于 Windows ReFS Block Cloning 的**通用轻量化工作空间引�
 1. **技术栈无关，默认优先使用通用 Lightweight**：
    - 不根据编程语言（Rust / .NET / Node / Python / Go / 未知技术栈）决定是否启用 COW。
    - 不根据是否存在全局缓存（`huacnlee/cargo`、`sccache`、NuGet、pnpm）决定切换 `standard`。
-   - **无需预先生成 `.yug-workspace.toml`、无需识别构建工具、无需预先创建 Baseline**，即可直接创建轻量化工作空间（同时支持 Git 仓库与普通非 Git 目录）。
+   - Git 仓库与普通目录均可直接派生。构建依赖由项目自己的工具恢复，只有明确需要时才用 `--inherit-ignored paths --inherit <相对路径>`。
 2. **外部工具透明共存**：
    - 创建工作空间后，直接在目标路径运行项目原有开发命令（`cargo build/test/run`、`dotnet restore/build/test`、`npm`/`pnpm` 等）。
    - 严禁修改外部工具命令、环境变量、全局配置或重定向全局缓存目录；外部工具继续按自身机制管理缓存。
    - 若项目已有高效全局缓存（如 `huacnlee/cargo`），YuGFS 没有明显额外空间收益属于正常情况，不代表创建失败。
 3. **机器调用一律加 `--json`，变更前先 `--dry-run`**：
-   - 解析 `stdout` 单个 JSON 对象（`schemaVersion: 1`），仅依据退出码、`success`、`error.code`、`data` 与 `warnings` 决策，不解析中文文案；进度与诊断在 `stderr`。
+   - 先用 `yugfs --version --json` 核对版本。以下参数与字段适用于 `schemaVersion: 2`。若本机版本不同，先核对该版本的命令帮助，不能套用新版契约。读取 stdout 的单个 JSON 对象，依据退出码、`success`、`error.code`、`data` 和 `warnings` 判断结果。
    - 正式执行后**一律使用实际返回的 `data.path` 与 `data.workspaceId`**，严禁复用 `--dry-run` 预览生成的路径或 ID。
 4. **安全与正确性红线**：
    - 必要文件无法安全处理时必须失败或明确报告，不得静默跳过或静默降级为大规模物理复制。
@@ -56,8 +56,8 @@ yugfs doctor --json
 |---|---|---|
 | **指定 Git 版本（默认）** | `yugfs workspace create --name agent-a [--ref HEAD\|develop]` | 所有跟踪源码均交由原生 Git 检出保证 CRLF/attributes/filter/LFS/submodule/大小写正确；默认不继承 ignored 文件（未发生实际块克隆时如实报告 `requestedMode: "lightweight"`、`actualMode: "standard"`、`cloneSupported`、`cloneVerified: false`、`clonedBytes: 0`） |
 | **派生当前工作空间状态** | `yugfs workspace create --name agent-b --current [--inherit-ignored safe]` | 在协作式来源 Lease 与递归元数据指纹复核下捕获当前源码、未提交修改及允许继承的未跟踪/ignored 文件（全树递归过滤 `.git`/`.env*`/密钥及临时锁文件，拒绝冲突 Index 与中途变更） |
-| **从不可变 Snapshot 派生** | `yugfs workspace create --name agent-c --snapshot v1` | 适用于需要稳定状态、多次重复派生或来源无法停写的场景（发布前对暂存树二次校验 SHA-256；按需使用，非前置条件） |
-| **显式兼容模式（Standard）** | `yugfs workspace create --name agent-d --mode standard` | 仅在不支持 COW、跨卷或显式要求普通 Git Worktree 时使用 |
+| **从不可变 Snapshot 派生** | `yugfs workspace create --name agent-c --snapshot v1` | 已有快照可反复派生，创建快照前必须停写来源（发布前对暂存树二次校验 SHA-256；按需使用，非前置条件） |
+| **显式兼容模式（Standard）** | `yugfs workspace create --name agent-d --mode standard` | 仅在同卷且只需要普通 Git Worktree 时使用 |
 
 先预览再执行：
 
@@ -139,7 +139,6 @@ yugfs volume compact-preflight <volume-id> --json
 - **文件级 COW 非 OS 级原子目录快照**：`--current`（内置前后树指纹与 HEAD 复核）与 `snapshot create`（须显式传 `--source-stable`）均要求来源已停写，协作锁无法阻止未接入协议的外部进程写入，中途变更会拒绝并返回 `SOURCE_CHANGED`。
 - **外部硬链接与未知重解析点**：指向来源目录外的硬链接（例如 pnpm 指向外部 `.pnpm-store` 的硬链接）与外部 Junction/Symlink 会被安全拒绝或跳过，绝不递归克隆外部缓存；此时直接使用默认 `--ref` 派生并在目标内运行原生 `pnpm install --offline` 即可透明共存。
 - **.NET 路径绑定**：若继承 `obj/` 中的 `project.assets.json` 含源绝对路径，须在目标目录执行原生 `dotnet restore` 重建路径绑定，不可未经验证直接 `--no-restore`。
-- **旧 Baseline 兼容**：历史 `.yug/baselines/` 数据继续可读并通过 `yugfs baseline *` 兼容，不自动解释为完整工作空间 Snapshot。
 - **管理员权限红线**：`volume create`、`volume mount`、`volume automount enable/disable` 需管理员授权，严禁未经用户许可调用或卸载/压缩正在使用的 VHDX。
 
 ---
@@ -147,4 +146,4 @@ yugfs volume compact-preflight <volume-id> --json
 ## 按需查阅的参考文档
 
 - **全量 CLI 子命令参数、JSON 契约与错误码分流处置**：阅读 [cli-and-errors.md](references/cli-and-errors.md)
-- **受管卷运维、VHDX Compact 预检、安全边界与旧 Baseline/配置兼容说明**：阅读 [config-and-ops.md](references/config-and-ops.md)
+- **受管卷运维、VHDX Compact 预检、安全边界**：阅读 [config-and-ops.md](references/config-and-ops.md)

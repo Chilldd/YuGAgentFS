@@ -1,23 +1,11 @@
 //! 同卷工作空间。创建失败时保留已登记的现场，不按路径递归删除。
-mod apply;
-mod baseline;
 pub mod derive;
 mod external;
 mod git;
 pub(crate) mod immutable;
 mod lifecycle;
-mod profiles;
 pub mod snapshot;
 use crate::{storage::platform::*, *};
-pub use apply::{BaselineApplyOptions, BaselineApplyReport, BaselineMatch, MissingPolicy};
-pub use baseline::{
-    Baseline, BaselineCreateOptions, BaselineEntry, BaselineInfo, BaselineInfoOptions,
-    BaselineIntegrityEntry, BaselineIntegrityReport, BaselineList, BaselineListOptions,
-    BaselinePruneItem, BaselinePruneOptions, BaselinePruneReport, BaselineRecoverItem,
-    BaselineRecoverOptions, BaselineRecoverReport, BaselineRemoveOptions, BaselineRemoveResult,
-    BaselineStatus, baseline_info, list_baselines, prune_baselines, recover_baselines,
-    remove_baseline, verify_baseline_integrity,
-};
 pub use derive::{
     DEFAULT_LARGE_FILE_COW_THRESHOLD, DeriveOptions, DeriveReport, DeriveSource,
     ExternalApplyOptions, ExternalApplyReport, InheritIgnoredPolicy, apply_state_to_worktree,
@@ -48,12 +36,7 @@ pub(crate) fn lock_for_dedup(
     if inspect_leases(&rec.workspace_id)?.iter().any(|l| l.active) {
         return Err(Error::new("WORKSPACE_IN_USE", "lock", "工作空间仍有活跃租约").at(&rec.path));
     }
-    lifecycle::check_activity_locks(
-        &rec.path,
-        &rec.managed_cache_paths,
-        &["cargo_profile_lock".into()],
-        cancel,
-    )?;
+    lifecycle::check_activity_locks(&rec.path, &rec.managed_cache_paths, cancel)?;
     Ok(lock)
 }
 
@@ -73,12 +56,7 @@ pub use lifecycle::{
     git_worktree_prune, git_worktree_prune_preview, info, inspect_leases, list, list_leases,
     recover, release_lease, release_lease_by_id, remove,
 };
-use lifecycle::{WorkspaceLock, WorkspaceRecord, normalize_rel_path, now_ms, save_record};
-pub use profiles::{
-    Action, BuildFacts, CacheRootSemantics, CompatibilityResult, CompatibilityStatus,
-    FactProvenance, PnpmRebaseReport, Project, ReuseTier, StackCompatibilityPolicy, Transfer,
-    stack_compatibility_policy,
-};
+use lifecycle::{WorkspaceLock, WorkspaceRecord, now_ms, save_record};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 pub use snapshot::{
@@ -102,7 +80,9 @@ pub enum Mode {
     Standard,
     #[default]
     Lightweight,
+    /// 实际发生了普通复制，未克隆数据块。
     CachedCopy,
+    /// 仅用于读取历史工作空间的请求模式。
     Auto,
 }
 
@@ -126,6 +106,7 @@ pub(crate) fn resolve_project_key(path: &Path) -> Result<String> {
     lifecycle::dir_project_key(&norm)
 }
 #[derive(Clone, Debug)]
+/// 普通 Git 工作树的检出选项。通用派生使用 `DeriveOptions`。
 pub struct Options {
     pub repo: PathBuf,
     pub from: Option<String>,
@@ -133,15 +114,7 @@ pub struct Options {
     pub new_branch: Option<String>,
     pub name: Option<String>,
     pub path: Option<PathBuf>,
-    pub mode: Mode,
-    pub tasks: Vec<String>,
-    pub source: Option<PathBuf>,
-    pub baseline: Option<String>,
-    pub source_stable: bool,
-    pub trust_config: bool,
-    pub allow_copy: bool,
     pub cancel: CancelToken,
-    pub progress: Option<fn(Progress)>,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -152,27 +125,7 @@ impl Default for Options {
             new_branch: None,
             name: None,
             path: None,
-            mode: Mode::Lightweight,
-            tasks: vec![],
-            source: None,
-            baseline: None,
-            source_stable: false,
-            trust_config: false,
-            allow_copy: false,
             cancel: CancelToken::default(),
-            progress: None,
-        }
-    }
-}
-impl Options {
-    fn request<'a>(&self, engine: &'a Engine, source: &Path, dst: &Path) -> Request<'a> {
-        let req = engine
-            .clone_path(source, dst)
-            .cancel_token(self.cancel.clone());
-        if let Some(cb) = self.progress {
-            req.on_progress(cb)
-        } else {
-            req
         }
     }
 }
@@ -205,20 +158,11 @@ fn inside_directory(path: &Path, root: &Path) -> bool {
 fn overlaps(a: &Path, b: &Path) -> bool {
     paths_overlap(a, b)
 }
-fn preflight_volume_capacity(
-    path: &Path,
-    transfers: &[Transfer],
-    dry_run: bool,
-    warnings: &mut Vec<String>,
-) -> Result<()> {
-    let required_bytes = transfers
-        .iter()
-        .map(|t| t.plan.planned.written_bytes)
-        .fold(0u64, u64::saturating_add);
+fn preflight_volume_capacity(path: &Path, dry_run: bool, warnings: &mut Vec<String>) -> Result<()> {
     let report = if dry_run {
-        volume::check_volume_capacity(path, required_bytes)?
+        volume::check_volume_capacity(path, 0)?
     } else {
-        volume::enforce_volume_capacity(path, required_bytes)?
+        volume::enforce_volume_capacity(path, 0)?
     };
     for w in report.warnings {
         if !warnings.contains(&w) {
@@ -462,17 +406,11 @@ pub struct Workspace {
     pub clone_verified: Option<bool>,
     pub cloned_bytes: u64,
     pub copied_bytes: u64,
-    pub baseline_id: Option<String>,
-    pub projects: Vec<Project>,
-    pub tasks: Vec<String>,
-    pub transfers: Vec<Transfer>,
-    pub next_actions: Vec<Action>,
     pub warnings: Vec<String>,
     pub directory_created: bool,
     pub workspace_created: bool,
     pub preparation_required: bool,
     pub source_ready: bool,
-    pub cache_complete: bool,
 }
 fn check_destination(path: &Path, repo: &Repo, info: &Initialization) -> Result<Chain> {
     if leaf(path)?.eq_ignore_ascii_case(crate::MOUNT_NAME)
@@ -517,7 +455,7 @@ impl Engine {
     }
     pub fn create_workspace(&self, opts: &Options) -> Result<Workspace> {
         let mut collector = crate::stats::OperationCollector::start("workspace.create");
-        collector.set_modes(Some(opts.mode.as_str()), None);
+        collector.set_modes(Some(Mode::Standard.as_str()), None);
         let res = self.workspace(opts, true);
         collector.finish_result(&res, |c, ws| {
             c.set_project_key(&ws.project);
@@ -528,12 +466,7 @@ impl Engine {
                 Some(ws.actual_mode.as_str()),
             );
             c.set_clone_flags(Some(ws.clone_supported), ws.clone_verified);
-            let logical: u64 = ws
-                .transfers
-                .iter()
-                .map(|t| t.plan.planned.logical_bytes)
-                .fold(0u64, u64::saturating_add);
-            c.set_bytes(Some(logical), Some(ws.cloned_bytes), Some(ws.copied_bytes));
+            c.set_bytes(Some(0), Some(ws.cloned_bytes), Some(ws.copied_bytes));
         });
         res
     }
@@ -575,44 +508,6 @@ impl Engine {
     }
     pub fn prune_git_worktrees(&self, opts: &PruneGitOptions) -> Result<PruneGitReport> {
         git_worktree_prune(opts)
-    }
-    pub fn plan_baseline(&self, opts: &BaselineCreateOptions) -> Result<Baseline> {
-        let mut dry = opts.clone();
-        dry.dry_run = true;
-        baseline::create_baseline(self, &dry)
-    }
-    pub fn create_baseline(&self, opts: &BaselineCreateOptions) -> Result<Baseline> {
-        baseline::create_baseline(self, opts)
-    }
-    pub fn list_baselines(&self, opts: &BaselineListOptions) -> Result<BaselineList> {
-        list_baselines(opts)
-    }
-    pub fn baseline_info(&self, opts: &BaselineInfoOptions) -> Result<BaselineInfo> {
-        baseline_info(opts)
-    }
-    pub fn verify_baseline_integrity(
-        &self,
-        opts: &BaselineInfoOptions,
-    ) -> Result<BaselineIntegrityReport> {
-        verify_baseline_integrity(opts)
-    }
-    pub fn remove_baseline(&self, opts: &BaselineRemoveOptions) -> Result<BaselineRemoveResult> {
-        remove_baseline(opts)
-    }
-    pub fn prune_baselines(&self, opts: &BaselinePruneOptions) -> Result<BaselinePruneReport> {
-        prune_baselines(opts)
-    }
-    pub fn recover_baselines(
-        &self,
-        opts: &BaselineRecoverOptions,
-    ) -> Result<BaselineRecoverReport> {
-        recover_baselines(opts)
-    }
-    pub fn plan_baseline_apply(&self, opts: &BaselineApplyOptions) -> Result<BaselineApplyReport> {
-        apply::plan_baseline_apply(self, opts)
-    }
-    pub fn apply_baseline(&self, opts: &BaselineApplyOptions) -> Result<BaselineApplyReport> {
-        apply::apply_baseline(self, opts)
     }
     pub fn plan_snapshot(&self, opts: &SnapshotCreateOptions) -> Result<Snapshot> {
         let mut dry = opts.clone();
@@ -660,11 +555,7 @@ impl Engine {
         let repo = Repo::load(o)?;
         let repo_cap = capabilities(Chain::open(&repo.main)?.last())?;
         let clone_supported = repo_cap.can_clone();
-        let info = if o.mode == Mode::Standard {
-            inspect_layout(&repo.main, None, repo_cap.volume)?
-        } else {
-            layout(&repo.main, None)?
-        };
+        let info = inspect_layout(&repo.main, None, repo_cap.volume)?;
         same(&repo.path, &info.volume)?;
         let uid = operation_id();
         let short = &digest(&uid)[..12];
@@ -707,23 +598,17 @@ impl Engine {
             commit: repo.oid.clone(),
             branch: o.branch.clone().or(o.new_branch.clone()),
             management: info,
-            requested_mode: o.mode,
+            requested_mode: Mode::Standard,
             actual_mode: Mode::Standard,
             clone_supported,
             clone_verified: None,
             cloned_bytes: 0,
             copied_bytes: 0,
-            baseline_id: None,
-            projects: vec![],
-            tasks: vec![],
-            transfers: vec![],
-            next_actions: vec![],
             warnings: vec![],
             directory_created: false,
             workspace_created: false,
             preparation_required: false,
             source_ready: false,
-            cache_complete: false,
         };
         if repo.dirty {
             ws.warnings
@@ -733,21 +618,9 @@ impl Engine {
             ws.warnings
                 .push("目标含链接或子模块，不自动初始化子模块".into())
         }
-        let cache_source = profiles::plan(self, &repo, o, &mut ws)?;
         o.cancel.check()?;
-        preflight_volume_capacity(&repo.main, &ws.transfers, !run, &mut ws.warnings)?;
+        preflight_volume_capacity(&repo.main, !run, &mut ws.warnings)?;
         if !run {
-            ws.cloned_bytes = ws
-                .transfers
-                .iter()
-                .map(|t| t.plan.planned.cloned_bytes)
-                .fold(0u64, u64::saturating_add);
-            ws.copied_bytes = ws
-                .transfers
-                .iter()
-                .map(|t| t.plan.planned.written_bytes)
-                .fold(0u64, u64::saturating_add);
-            ws.clone_verified = None;
             return Ok(ws);
         }
         let _ws_lock = WorkspaceLock::try_acquire(&ws.workspace_id)?.ok_or_else(|| {
@@ -785,7 +658,6 @@ impl Engine {
                 clone_verified: None,
                 cloned_bytes: None,
                 copied_bytes: None,
-                baseline_id: ws.baseline_id.clone(),
                 state: Some(RecordState::Creating),
                 directory_created: false,
                 workspace_created: false,
@@ -818,43 +690,12 @@ impl Engine {
             rec.branch_created = o.new_branch.is_some();
             rec.workspace_created = true;
             rec.source_ready = true;
-            rec.updated_at_ms = Some(now_ms());
-            save_record(records_pin.as_ref().unwrap().last(), &rec, true)?;
             saved_record = Some(rec.clone());
             o.cancel.check()?;
-            profiles::execute(self, &repo, o, &mut ws, cache_source.as_ref())?;
-            let (cache_paths, cache_ids) = collect_managed_caches(&ws);
-            let total_cloned: u64 = ws
-                .transfers
-                .iter()
-                .filter_map(|t| t.actual.as_ref())
-                .map(|c| c.cloned_bytes)
-                .fold(0u64, u64::saturating_add);
-            let total_copied: u64 = ws
-                .transfers
-                .iter()
-                .filter_map(|t| t.actual.as_ref())
-                .map(|c| c.written_bytes)
-                .fold(0u64, u64::saturating_add);
-            ws.cloned_bytes = total_cloned;
-            ws.copied_bytes = total_copied;
-            ws.clone_verified = Some(total_cloned > 0);
-            if ws.actual_mode == Mode::Lightweight && total_cloned == 0 {
-                ws.actual_mode = if total_copied > 0 {
-                    Mode::CachedCopy
-                } else {
-                    Mode::Standard
-                };
-            }
-            ws.cache_complete = !ws.transfers.is_empty();
-            rec.actual_mode = Some(ws.actual_mode);
-            rec.clone_supported = Some(ws.clone_supported);
+            ws.clone_verified = Some(false);
             rec.clone_verified = ws.clone_verified;
             rec.cloned_bytes = Some(ws.cloned_bytes);
             rec.copied_bytes = Some(ws.copied_bytes);
-            rec.cache_complete = ws.cache_complete;
-            rec.managed_cache_paths = cache_paths;
-            rec.managed_cache_ids = cache_ids;
             rec.state = Some(RecordState::Ready);
             rec.updated_at_ms = Some(now_ms());
             save_record(records_pin.as_ref().unwrap().last(), &rec, true)?;
@@ -864,18 +705,14 @@ impl Engine {
         if let Err(mut e) = result {
             ws.preparation_required = true;
             if let (Some(records), Some(mut rec)) = (records_pin.as_ref(), saved_record) {
-                let (cache_paths, cache_ids) = collect_managed_caches(&ws);
                 rec.directory_created = ws.directory_created;
                 rec.workspace_created = ws.workspace_created;
                 rec.source_ready = ws.source_ready;
-                rec.cache_complete = ws.cache_complete;
                 rec.actual_mode = Some(ws.actual_mode);
                 rec.clone_supported = Some(ws.clone_supported);
                 rec.clone_verified = ws.clone_verified;
                 rec.cloned_bytes = Some(ws.cloned_bytes);
                 rec.copied_bytes = Some(ws.copied_bytes);
-                rec.managed_cache_paths = cache_paths;
-                rec.managed_cache_ids = cache_ids;
                 rec.state = Some(if e.code == "CANCELLED" {
                     RecordState::Cancelled
                 } else {
@@ -898,31 +735,6 @@ impl Engine {
         }
         Ok(ws)
     }
-}
-
-fn collect_managed_caches(ws: &Workspace) -> (Vec<String>, std::collections::BTreeMap<String, Id>) {
-    let mut paths = vec![];
-    let mut seen = std::collections::HashSet::new();
-    let mut ids = std::collections::BTreeMap::new();
-    for t in &ws.transfers {
-        if t.actual.is_none() && !t.plan.published {
-            continue;
-        }
-        let norm = normalize_rel_path(&t.path);
-        if norm.is_empty() {
-            continue;
-        }
-        let key = norm.to_ascii_lowercase();
-        if seen.insert(key.clone()) {
-            paths.push(norm.clone());
-        }
-        if let Ok(chain) = Chain::open(&ws.path.join(&norm))
-            && let Ok(obj_id) = id(chain.last())
-        {
-            ids.insert(key, obj_id);
-        }
-    }
-    (paths, ids)
 }
 
 #[cfg(test)]

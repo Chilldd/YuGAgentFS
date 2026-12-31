@@ -170,7 +170,6 @@ pub struct DeepClusterStats {
 pub struct GlobalStats {
     pub workspace_count: u64,
     pub snapshot_count: u64,
-    pub baseline_count: u64,
     pub total_workspace_logical_bytes: u64,
     pub total_cloned_bytes: u64,
     pub total_written_bytes: u64,

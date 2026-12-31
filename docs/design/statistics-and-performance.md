@@ -25,10 +25,10 @@ Statistics 作为观测能力贯穿 Storage Engine、Workspace Engine、Snapshot
   4. **对照工作树测量完整性与排除项**：外部 Worktree 对照对比（`workspace stats --deep` / `workspace settle --deep`）同时跟踪目标侧与对照侧的读取失败数量与不可读对照工作树（`targetFailedCount`、`targetMeasurementComplete`、`peerFileCount`、`peerFailedCount`、`peerSkippedLinks`、`peerMeasurementComplete`、`excludedPeerCount`、`excludedItems`）；只要目标或任一对照工作树存在读取失败或未能纳入的条目，整体 `measurementComplete` 必为 `false` 并明确提示 `sharedWithPeersBytes` 可能被低估、`exclusivePhysicalClusterBytes` 可能被高估。
 - **核心口径红线**：
   - **严禁将 `clonedBytes` 直接等同于净物理节省 `savedBytes`**；`clonedBytes` 仅表示块克隆请求量。
-  - **严禁将指定测量范围内的 `exclusivePhysicalClusterBytes` 直接视为删除目标后必然释放的磁盘空间**：对照测量仅覆盖已测同卷对照工作树内的可读普通文件，范围外的 Baseline/Snapshot、同卷其他目录/仓库、未读条目及文件系统元数据仍可能引用相关物理簇，且稀疏 VHDX 宿主空间回收为异步行为；统计期间存在外部并发写入时不宣称获得原子时点结果。
+  - **严禁将指定测量范围内的 `exclusivePhysicalClusterBytes` 直接视为删除目标后必然释放的磁盘空间**：对照测量仅覆盖已测同卷对照工作树内的可读普通文件，范围外的 Snapshot、同卷其他目录/仓库、未读条目及文件系统元数据仍可能引用相关物理簇，且稀疏 VHDX 宿主空间回收为异步行为；统计期间存在外部并发写入时不宣称获得原子时点结果。
 
 ### 1.3 全局汇总（`GlobalStats`）
-`yugfs stats [--deep] [--repo <path>]` 按需聚合当前管理根与受管卷信息，输出：`workspaceCount`、`snapshotCount`、`baselineCount`、`totalWorkspaceLogicalBytes`、`totalClonedBytes`、`totalWrittenBytes`、`volumeFreeBytes`、`volumeUsedBytes`、`vhdxHostAllocatedBytes`、`vhdxHostFreeBytes`、`vhdxBloatRatio` 及可选 `deep`。
+`yugfs stats [--deep] [--repo <path>]` 按需聚合当前管理根与受管卷信息，输出：`workspaceCount`、`snapshotCount`、`totalWorkspaceLogicalBytes`、`totalClonedBytes`、`totalWrittenBytes`、`volumeFreeBytes`、`volumeUsedBytes`、`vhdxHostAllocatedBytes`、`vhdxHostFreeBytes`、`vhdxBloatRatio` 及可选 `deep`。
 
 ---
 
@@ -72,7 +72,7 @@ Statistics 作为观测能力贯穿 Storage Engine、Workspace Engine、Snapshot
 | **.NET 7 / .NET 8** | 部分验证 | 本机安装 SDK `9.0.306`/`10.0.100`/`11.0.100`（无原生 .NET 7/8 SDK），仅以高版本 SDK + Runtime `7.0.20`/`8.0.29` 验证；实测继承 `project.assets.json` 含源绝对路径，经原生 `dotnet restore` 后并行 `build`/`test` 通过；原生 .NET 7/8 SDK 兼容待对应环境补充 |
 | **npm（11.16.0）** | PASS | 派生 648.9 ms 后直接 `npm run build` 通过 |
 | **pnpm（10.11.0）** | PASS | `--inherit-ignored safe` 正确拒绝指向外部 store 的硬链接（`UNSUPPORTED_FILE`）；默认 `--ref` 派生后原生 `pnpm install --offline` 558.6 ms 透明共存 |
-| **未知技术栈 / 普通非 Git 目录** | PASS | 无配置无 Baseline，派生 84.1 ms（克隆 4 MiB），敏感文件自动过滤，`stats --deep` 43.9 ms |
+| **未知技术栈 / 普通非 Git 目录** | PASS | 无配置，派生 84.1 ms（克隆 4 MiB），敏感文件自动过滤，`stats --deep` 43.9 ms |
 
 ---
 

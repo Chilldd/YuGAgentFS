@@ -1,6 +1,6 @@
 # CLI 命令与契约参考
 
-`yugfs` 提供围绕 **通用轻量化工作空间（`workspace`）**、**不可变快照（`snapshot`）**、**真实存储统计（`stats`）**、**受管工作卷（`volume`）**、**环境诊断与独立块克隆（`doctor` / `clone`）** 以及 **历史 Baseline 兼容（`baseline`）** 收敛的完整 CLI。
+`yugfs` 提供围绕 **通用轻量化工作空间（`workspace`）**、**不可变快照（`snapshot`）**、**真实存储统计（`stats`）**、**受管工作卷（`volume`）**、**环境诊断与独立块克隆（`doctor` / `clone`）** 的命令。
 
 所有命令均支持 `--json`（可置于参数任意位置）；除管理员磁盘操作（`volume create` / `volume mount` / `volume automount`）外，全部写入、清理与恢复类命令均支持 `--dry-run` 只读预览。
 
@@ -49,11 +49,11 @@ yugfs dedup --project KEY --mode whole-file --execute --offline
 - 即使只分析，也会在 `YUGFS_HOME/dedup` 按工作空间更新 SQLite 索引，保存路径、文件身份、元数据和摘要。可用 `--no-index` 禁用，或用 `--rebuild-index` 隔离所选根的旧库并重新扫描（旧库保留为 `.bak`）。索引锁冲突或损坏时告警并退回无缓存扫描。单次操作统计沿用 `stats` 持久化（`persistenceStatus`、`persisted`、`operationStats`），`YUGFS_STATS=off` 时不写统计库。
 - 例如 `yugfs dedup --project KEY --threads 2 --timeout-ms 60000 --read-budget-bytes 1073741824 --memory-limit-bytes 268435456 --json`。哈希默认单线程，可设 1–32。默认不限时间和内容读取量，默认按 512 MiB 估算扫描记录、映射和缓冲区预算，不限制整个进程的驻留内存。超时、读取或内存预算不足分别返回 `TIMEOUT`、`READ_BUDGET_EXCEEDED`、`MEMORY_BUDGET_EXCEEDED`，退出码 1，停止安排后续工作。`data.remainingScope` 在规划阶段列出需要重扫的请求范围，执行阶段列出中断目标及后续目标。
 - `summary.fingerprintHits` 和 `fullHashHits` 统计复用次数。`summary.hashReadBytes` 只统计新读取的摘要数据。执行前为每个目标预留文件长度四倍的读取量，`execution.verificationReadBytes` 单列前后两次比较双方的实际读取量。
-- 主要 JSON 字段：`mode`、`dryRun`、`execute`、`readonly`、`scope`、`strategy`、`timings`、`summary`、`volumeEstimates`、`files`、`hardlinks`、`contentGroups`、`plannedClones`、`skipped`、`warnings`、`notes`、`operationStats`。`--json` 载荷符合 `schemas/yugfs-cli-v1.schema.json` 的 `$defs.DedupPlan`；取消时退出码 130 且 `data` 为 `$defs.DedupFailureData`。
+- 主要 JSON 字段：`mode`、`dryRun`、`execute`、`readonly`、`scope`、`strategy`、`timings`、`summary`、`volumeEstimates`、`files`、`hardlinks`、`contentGroups`、`plannedClones`、`skipped`、`warnings`、`notes`、`operationStats`。`--json` 载荷符合 `schemas/yugfs-cli-v2.schema.json` 的 `$defs.DedupPlan`；取消时退出码 130 且 `data` 为 `$defs.DedupFailureData`。
 - 示例（JSON 摘要片段，真实字段以 schema 为准）：
 ```json
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "command": "dedup",
   "success": true,
   "status": "completed",
@@ -83,7 +83,7 @@ yugfs init [--repo 路径] [--root 同卷目录] [--dry-run] [--json]
 ```
 
 ### `yugfs workspace create`（默认 Lightweight 通用 COW）
-无需 `.yug-workspace.toml`、Project Profiles、BuildFacts 或预先创建的 Baseline，同时支持 Git 仓库与普通非 Git 目录：
+Git 仓库与普通目录均可直接使用默认派生流程。
 
 ```powershell
 # 默认轻量化工作空间（基于 HEAD；所有跟踪源码均交由原生 Git 检出，默认不继承 ignored 文件）
@@ -107,7 +107,7 @@ yugfs workspace create --name plain-wt --mode standard [--from 版本] [--new-br
 
 > 兼容说明：
 > - `yugfs workspace derive ...` 保留为指向同一通用派生实现的兼容别名。
-> - 旧版显式参数组合（`--mode cached-copy|auto`、`--task`、`--baseline`、`--source --source-stable`、`--trust-config`）继续保持向后兼容。
+> - `--mode standard` 只检出同卷 Git 版本，可用 `--ref` 或其别名 `--from`，不能与当前状态、快照或继承参数组合。升级脚本请看[迁移指南](migration.md)。
 
 ### `yugfs workspace apply`（外部同卷 Worktree 状态继承）
 面向外部工具（如 T3 Code）已创建的同卷 Git Worktree，默认采用 `SkipExisting` 冲突策略并结合目标 HEAD、Index（冲突 Index 报 `CONFLICTED_INDEX`）、暂存区改动、已有磁盘文件/目录及重解析点身份检查：
@@ -218,25 +218,16 @@ yugfs volume automount enable|disable|status <volume-id> [--json]               
 
 ---
 
-## 6. 历史 Baseline 兼容命令（`yugfs baseline`）
+## 6. 正式 JSON Schema（v2）与退出码
 
-保留用于读取、应用、清理与恢复历史 `.yug/baselines/` 数据（不自动解释为完整 Snapshot）：
-```powershell
-yugfs baseline create|list|info|remove|prune|recover|apply ...
-```
-
----
-
-## 7. 正式 JSON Schema（v1）与退出码
-
-- 正式契约：[schemas/yugfs-cli-v1.schema.json](../../schemas/yugfs-cli-v1.schema.json) · [schemas/README.md](../../schemas/README.md) · 自动化回归：[crates/cli/tests/contract.rs](../../crates/cli/tests/contract.rs)。
-- 顶层信封：`{ schemaVersion: 1, operationId, command, success, status, data, error, warnings }`。
+- 正式契约：[schemas/yugfs-cli-v2.schema.json](../../schemas/yugfs-cli-v2.schema.json) · [schemas/README.md](../../schemas/README.md) · 自动化回归：[crates/cli/tests/contract.rs](../../crates/cli/tests/contract.rs)。
+- 顶层信封：`{ schemaVersion: 2, operationId, command, success, status, data, error, warnings }`。
 - `--json` 时 `stdout` 仅输出单个 JSON 对象，进度与诊断走 `stderr`；上层严禁解析中文文案。
 
 | 退出码 | 典型错误码 | 含义 |
 |---:|---|---|
 | `0` | 无 | 成功（含 `--dry-run`） |
-| `1` | `ACCESS_DENIED`、`SOURCE_CHANGED`、`FILE_IN_USE`、`DISK_FULL`、`SNAPSHOT_TAMPERED`、`BASELINE_TAMPERED`、`CONFLICTED_INDEX`、`STAGED_CHANGES_UNSUPPORTED`、`DIRTY_WORKSPACE`、`UNSAVED_COMMITS`、`UNKNOWN_IGNORED_FILES`、`WORKSPACE_IN_USE`、`WORKSPACE_LOCKED`、`AMBIGUOUS_TARGET`、`*_NOT_FOUND` | 运行时/业务阻断错误 |
+| `1` | `ACCESS_DENIED`、`SOURCE_CHANGED`、`FILE_IN_USE`、`DISK_FULL`、`SNAPSHOT_TAMPERED`、`CONFLICTED_INDEX`、`STAGED_CHANGES_UNSUPPORTED`、`DIRTY_WORKSPACE`、`UNSAVED_COMMITS`、`UNKNOWN_IGNORED_FILES`、`WORKSPACE_IN_USE`、`WORKSPACE_LOCKED`、`AMBIGUOUS_TARGET`、`*_NOT_FOUND` | 运行时/业务阻断错误 |
 | `2` | `INVALID_ARGUMENT` | 参数非法或互斥冲突 |
 | `3` | `TARGET_EXISTS` | 目标路径、文件或镜像已存在 |
 | `4` | `VOLUME_MISMATCH`、`CLONE_UNSUPPORTED`、`UNSUPPORTED_FILE` | 跨卷、不支持块克隆或特殊文件（如外部硬链接）被拒 |

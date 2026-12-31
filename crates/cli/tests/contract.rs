@@ -1,6 +1,5 @@
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     process::Command,
@@ -19,13 +18,9 @@ use yugfs_core::{
         VolumeRecoverReport, VolumeRecoveryKind, VolumeStage,
     },
     workspace::{
-        Action, Baseline, BaselineApplyReport, BaselineEntry, BaselineInfo, BaselineIntegrityEntry,
-        BaselineIntegrityReport, BaselineList, BaselinePruneItem, BaselinePruneReport,
-        BaselineRecoverItem, BaselineRecoverReport, BaselineRemoveResult, BaselineStatus,
-        BuildFacts, CacheRootSemantics, FactProvenance, HeadPreservation, Initialization,
-        LeaseInfo, LeaseList, LeaseReleaseResult, Mode, Project, PrunableWorktree, PruneGitReport,
-        RecordError, RecordState, RecoverItem, RecoverReport, RemoveResult, Transfer, UsageState,
-        Workspace, WorkspaceInfo, WorkspaceList, WorkspaceStatus,
+        HeadPreservation, Initialization, LeaseInfo, LeaseList, LeaseReleaseResult, Mode,
+        PrunableWorktree, PruneGitReport, RecordError, RecordState, RecoverItem, RecoverReport,
+        RemoveResult, UsageState, Workspace, WorkspaceInfo, WorkspaceList, WorkspaceStatus,
     },
 };
 
@@ -37,10 +32,10 @@ fn cli_schema() -> &'static Value {
     static SCHEMA: OnceLock<Value> = OnceLock::new();
     SCHEMA.get_or_init(|| {
         let path =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/yugfs-cli-v1.schema.json");
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/yugfs-cli-v2.schema.json");
         let raw = fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("无法读取正式 CLI Schema ({}): {e}", path.display()));
-        serde_json::from_str(&raw).expect("schemas/yugfs-cli-v1.schema.json 必须是合法 JSON")
+        serde_json::from_str(&raw).expect("schemas/yugfs-cli-v2.schema.json 必须是合法 JSON")
     })
 }
 
@@ -315,7 +310,7 @@ fn cli(root: &Path, args: &[&str], code: i32) -> Value {
         )
     });
     assert_eq!(output.status.code(), Some(code), "{v}");
-    assert_eq!(v["schemaVersion"], 1);
+    assert_eq!(v["schemaVersion"], 2);
     assert!(!v["operationId"].as_str().unwrap().is_empty());
     assert_eq!(v["success"], code == 0);
     assert_eq!(
@@ -378,13 +373,6 @@ fn schema_document_declares_all_commands_and_exit_codes() {
         "stats sample",
         "stats status",
         "stats prune",
-        "baseline create",
-        "baseline list",
-        "baseline info",
-        "baseline remove",
-        "baseline prune",
-        "baseline recover",
-        "baseline apply",
         "volume list",
         "volume info",
         "volume mount",
@@ -505,7 +493,7 @@ fn six_commands() {
 }
 
 #[test]
-fn workspace_and_baseline_cli_contracts() {
+fn workspace_cli_contracts() {
     let t = tempfile::tempdir().unwrap();
     let p = t.path();
     let repo = p.join("repo");
@@ -545,18 +533,6 @@ fn workspace_and_baseline_cli_contracts() {
         (&["workspace", "lease", "acquire"], "workspace lease"),
         (&["workspace", "lease", "release"], "workspace lease"),
         (&["workspace", "lease", "list"], "workspace lease"),
-        (&["baseline", "create", "--mode", "bad"], "baseline create"),
-        (&["baseline", "list", "--bad"], "baseline list"),
-        (&["baseline", "info"], "baseline info"),
-        (&["baseline", "remove"], "baseline remove"),
-        (&["baseline", "prune", "--keep", "bad"], "baseline prune"),
-        (&["baseline", "recover", "--bad"], "baseline recover"),
-        (&["baseline", "apply", "--mode", "bad"], "baseline apply"),
-        (&["baseline", "apply", "--match", "bad"], "baseline apply"),
-        (
-            &["baseline", "apply", "--if-missing", "bad"],
-            "baseline apply",
-        ),
     ];
     for (args, expected_cmd) in cases {
         let v = cli(&repo, args, 2);
@@ -658,13 +634,38 @@ fn workspace_and_baseline_cli_contracts() {
     assert_eq!(dedup_project["command"], "dedup");
     assert_eq!(dedup_project["error"]["code"], "WORKSPACE_NOT_FOUND");
 
-    // NTFS 常规目录上的工作空间与基线命令均应返回结构化 JSON 契约（非 ReFS 拒绝退出码 4）
+    // NTFS 常规目录上的工作空间命令均应返回结构化 JSON 契约（非 ReFS 拒绝退出码 4）
     let init_err = cli(&repo, &["init", "--dry-run"], 4);
     assert_eq!(init_err["command"], "init");
     assert_eq!(init_err["error"]["code"], "CLONE_UNSUPPORTED");
     let ws_create = cli(&repo, &["workspace", "create", "--dry-run"], 4);
     assert_eq!(ws_create["command"], "workspace create");
     assert_eq!(ws_create["error"]["code"], "CLONE_UNSUPPORTED");
+
+    let standard = cli(
+        &repo,
+        &[
+            "workspace",
+            "create",
+            "--mode",
+            "standard",
+            "--ref",
+            "HEAD",
+            "--dry-run",
+        ],
+        0,
+    );
+    assert_eq!(standard["data"]["actualMode"], "standard");
+    for field in [
+        "baselineId",
+        "projects",
+        "tasks",
+        "transfers",
+        "nextActions",
+        "cacheComplete",
+    ] {
+        assert!(standard["data"].get(field).is_none(), "{field}");
+    }
 
     let ws_list = cli(&repo, &["workspace", "list"], 4);
     assert_eq!(ws_list["command"], "workspace list");
@@ -714,46 +715,6 @@ fn workspace_and_baseline_cli_contracts() {
     );
     assert_eq!(ws_lease_rel["command"], "workspace lease");
     assert_eq!(ws_lease_rel["error"]["code"], "CLONE_UNSUPPORTED");
-
-    let bl_create = cli(
-        &repo,
-        &[
-            "baseline",
-            "create",
-            "--task",
-            "cargo",
-            "--source-stable",
-            "--dry-run",
-        ],
-        4,
-    );
-    assert_eq!(bl_create["command"], "baseline create");
-    assert_eq!(bl_create["error"]["code"], "CLONE_UNSUPPORTED");
-
-    let bl_list = cli(&repo, &["baseline", "list"], 4);
-    assert_eq!(bl_list["command"], "baseline list");
-    assert_eq!(bl_list["error"]["code"], "CLONE_UNSUPPORTED");
-
-    let bl_info = cli(&repo, &["baseline", "info", "missing-bl"], 4);
-    assert_eq!(bl_info["command"], "baseline info");
-    assert_eq!(bl_info["error"]["code"], "CLONE_UNSUPPORTED");
-
-    let bl_remove = cli(&repo, &["baseline", "remove", "missing-bl", "--dry-run"], 4);
-    assert_eq!(bl_remove["command"], "baseline remove");
-    assert_eq!(bl_remove["error"]["code"], "CLONE_UNSUPPORTED");
-
-    let bl_prune = cli(&repo, &["baseline", "prune", "--keep", "1", "--dry-run"], 4);
-    assert_eq!(bl_prune["command"], "baseline prune");
-    assert_eq!(bl_prune["error"]["code"], "CLONE_UNSUPPORTED");
-
-    let bl_recover = cli(&repo, &["baseline", "recover", "--dry-run"], 4);
-    assert_eq!(bl_recover["command"], "baseline recover");
-    assert_eq!(bl_recover["error"]["code"], "CLONE_UNSUPPORTED");
-
-    // baseline apply 在主工作树上必须被拒绝（退出码 5，PATH_UNSAFE）
-    let bl_apply_main = cli(&repo, &["baseline", "apply", "--dry-run"], 5);
-    assert_eq!(bl_apply_main["command"], "baseline apply");
-    assert_eq!(bl_apply_main["error"]["code"], "PATH_UNSAFE");
 }
 
 // ---------------------------------------------------------------------------
@@ -765,7 +726,6 @@ fn envelope_ok(command: &str, data: Value) -> Value {
     let warnings = data
         .get("warnings")
         .or_else(|| data.get("workspace").and_then(|w| w.get("warnings")))
-        .or_else(|| data.get("baseline").and_then(|b| b.get("warnings")))
         .cloned()
         .unwrap_or_else(|| json!([]));
     let op_id = data
@@ -774,7 +734,7 @@ fn envelope_ok(command: &str, data: Value) -> Value {
         .unwrap_or("op-contract-1")
         .to_string();
     json!({
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "operationId": op_id,
         "command": command,
         "success": true,
@@ -794,11 +754,10 @@ fn envelope_err(command: &str, err: &Error, data: Value) -> Value {
     let warnings = data
         .get("warnings")
         .or_else(|| data.get("workspace").and_then(|w| w.get("warnings")))
-        .or_else(|| data.get("baseline").and_then(|b| b.get("warnings")))
         .cloned()
         .unwrap_or_else(|| json!([]));
     json!({
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "operationId": "op-contract-err",
         "command": command,
         "success": false,
@@ -888,7 +847,6 @@ fn sample_workspace_info() -> WorkspaceInfo {
         clone_verified: Some(true),
         cloned_bytes: 40960,
         copied_bytes: 0,
-        baseline_id: Some("bl-1".into()),
         is_git_repo: true,
         derive_source: None,
         snapshot_id: None,
@@ -932,108 +890,6 @@ fn sample_workspace_info() -> WorkspaceInfo {
     }
 }
 
-fn sample_build_facts() -> BuildFacts {
-    let mut lock_files = BTreeMap::new();
-    lock_files.insert("Cargo.lock".into(), "deadbeef".into());
-    let mut cache_semantics = BTreeMap::new();
-    cache_semantics.insert("target".into(), CacheRootSemantics::BuildArtifacts);
-    BuildFacts {
-        os: "windows".into(),
-        arch: "x86_64".into(),
-        source_commit: Some("0123456789abcdef".into()),
-        stack: Some("cargo".into()),
-        tool: Some("cargo".into()),
-        tool_version: Some("1.86.0".into()),
-        tool_version_source: FactProvenance::Declared,
-        toolchain_fingerprint: Some("fp-1".into()),
-        lock_files,
-        dependency_fingerprint: Some("dep-1".into()),
-        config_digest: Some("cfg-1".into()),
-        workspace_config_digest: Some("ws-cfg-1".into()),
-        workspace_config_files: BTreeMap::new(),
-        build_configuration: Some("debug".into()),
-        build_target: Some("x86_64-pc-windows-msvc".into()),
-        cache_profile: Some("rust".into()),
-        cache_semantics,
-        key_env_vars: BTreeMap::new(),
-        env_fingerprint: None,
-        command: vec!["cargo".into(), "check".into()],
-        command_source: FactProvenance::Declared,
-        outputs: vec!["target".into()],
-    }
-}
-
-fn sample_baseline_entry() -> BaselineEntry {
-    // 通过真实 BaselineEntry Deserialize + Serialize 往返，保证与内部 pub(crate) 字段布局严格一致
-    serde_json::from_value(json!({
-        "tasks": ["cargo"],
-        "path": "target",
-        "id": [12345, [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]],
-        "signature": "sig-sha256",
-        "contentDigest": "digest-sha256",
-        "fileCount": 12,
-        "logicalBytes": 40960,
-        "clonedBytes": 40960,
-        "writtenBytes": 0,
-        "workspaceJunctions": [["node_modules/.pnpm", ".pnpm"]]
-    }))
-    .unwrap()
-}
-
-fn sample_baseline_info() -> BaselineInfo {
-    let mut build_facts = BTreeMap::new();
-    build_facts.insert("cargo".into(), sample_build_facts());
-    BaselineInfo {
-        baseline_id: "bl-1".into(),
-        name: "base-demo".into(),
-        path: PathBuf::from(r"R:\.yug\baselines\demo\bl-1"),
-        project: "demo-1234".into(),
-        repo: PathBuf::from(r"R:\projects\demo"),
-        main_repo: PathBuf::from(r"R:\projects\demo"),
-        commit: "0123456789abcdef0123456789abcdef01234567".into(),
-        tasks: vec!["cargo".into()],
-        requested_mode: Some(Mode::Lightweight),
-        actual_mode: Some(Mode::Lightweight),
-        record_state: RecordState::Ready,
-        status: BaselineStatus::Ready,
-        active: false,
-        directory_exists: true,
-        identity_matched: true,
-        entries_intact: true,
-        integrity_verified: Some(true),
-        integrity: Some(BaselineIntegrityReport {
-            baseline_id: "bl-1".into(),
-            intact: true,
-            legacy_digest_missing: false,
-            entries: vec![BaselineIntegrityEntry {
-                path: "target".into(),
-                ok: true,
-                identity_matched: true,
-                content_verified: true,
-                expected_digest: Some("digest-sha256".into()),
-                actual_digest: Some("digest-sha256".into()),
-                expected_file_count: Some(12),
-                actual_file_count: Some(12),
-                reason: None,
-            }],
-            warnings: vec![],
-        }),
-        readonly_protected: true,
-        immutability_mode: Some("logical-immutable+readonly-attribute+sha256-manifest".into()),
-        source_stability_note: Some("note".into()),
-        entries: vec![sample_baseline_entry()],
-        build_facts,
-        total_logical_bytes: 40960,
-        total_cloned_bytes: 40960,
-        total_written_bytes: 0,
-        prunable: false,
-        created_at_ms: Some(1_700_000_000_000),
-        updated_at_ms: Some(1_700_000_001_000),
-        last_error: None,
-        warnings: vec![],
-    }
-}
-
 #[test]
 fn all_core_serializable_payloads_match_formal_schema() {
     // 1. init
@@ -1049,39 +905,21 @@ fn all_core_serializable_payloads_match_formal_schema() {
         commit: "0123456789abcdef".into(),
         branch: Some("feat/demo".into()),
         management: sample_init(),
-        requested_mode: Mode::Auto,
-        actual_mode: Mode::Lightweight,
+        requested_mode: Mode::Standard,
+        actual_mode: Mode::Standard,
         clone_supported: true,
-        clone_verified: Some(true),
-        cloned_bytes: 40960,
+        clone_verified: Some(false),
+        cloned_bytes: 0,
         copied_bytes: 0,
-        baseline_id: Some("bl-1".into()),
-        projects: vec![Project {
-            id: "cargo".into(),
-            root: ".".into(),
-            kind: "cargo".into(),
-            evidence: "Cargo.toml".into(),
-            frameworks: vec![],
-        }],
-        tasks: vec!["cargo".into()],
-        transfers: Vec::<Transfer>::new(),
-        next_actions: vec![Action {
-            task: "cargo".into(),
-            directory: ".".into(),
-            kind: "command",
-            command: vec!["cargo".into(), "check".into()],
-            reason: "需要增量验证".into(),
-        }],
         warnings: vec![],
         directory_created: true,
         workspace_created: true,
         preparation_required: false,
         source_ready: true,
-        cache_complete: true,
     };
     assert_matches_schema(
         &envelope_ok("workspace create", json!(ws)),
-        "workspace create (legacy compat)",
+        "workspace create (standard)",
     );
 
     let derive_rep = yugfs_core::workspace::DeriveReport {
@@ -1277,153 +1115,6 @@ fn all_core_serializable_payloads_match_formal_schema() {
         "workspace lease list",
     );
 
-    // 3. baseline create / list / info / remove / prune / recover / apply
-    let mut build_facts = BTreeMap::new();
-    build_facts.insert("cargo".into(), sample_build_facts());
-    let bl = Baseline {
-        baseline_id: "bl-1".into(),
-        name: "base-demo".into(),
-        path: PathBuf::from(r"R:\.yug\baselines\demo\bl-1"),
-        project: "demo-1234".into(),
-        repo: PathBuf::from(r"R:\projects\demo"),
-        commit: "0123456789abcdef".into(),
-        management: sample_init(),
-        requested_mode: Mode::Auto,
-        actual_mode: Mode::Lightweight,
-        projects: vec![],
-        tasks: vec!["cargo".into()],
-        transfers: vec![],
-        entries: vec![sample_baseline_entry()],
-        build_facts,
-        readonly_protected: true,
-        immutability_mode: "logical-immutable+readonly-attribute+sha256-manifest",
-        source_stability_note: "note",
-        warnings: vec![],
-        directory_created: true,
-        ready: true,
-    };
-    assert_matches_schema(
-        &envelope_ok("baseline create", json!(bl)),
-        "baseline create",
-    );
-    assert_matches_schema(
-        &envelope_ok(
-            "baseline list",
-            json!(BaselineList {
-                management: Some(sample_init()),
-                project: Some("demo-1234".into()),
-                baselines: vec![sample_baseline_info()],
-                errors: vec![],
-            }),
-        ),
-        "baseline list",
-    );
-    assert_matches_schema(
-        &envelope_ok("baseline info", json!(sample_baseline_info())),
-        "baseline info",
-    );
-    assert_matches_schema(
-        &envelope_ok(
-            "baseline remove",
-            json!(BaselineRemoveResult {
-                baseline: sample_baseline_info(),
-                dry_run: true,
-                directory_removed: false,
-                record_removed: false,
-                warnings: vec![],
-            }),
-        ),
-        "baseline remove",
-    );
-    assert_matches_schema(
-        &envelope_ok(
-            "baseline prune",
-            json!(BaselinePruneReport {
-                management: Some(sample_init()),
-                project: Some("demo-1234".into()),
-                dry_run: false,
-                keep: Some(2),
-                scanned: 3,
-                removed: 1,
-                skipped: 2,
-                failed: 0,
-                items: vec![BaselinePruneItem {
-                    baseline_id: "bl-old".into(),
-                    name: "old".into(),
-                    path: PathBuf::from(r"R:\.yug\baselines\demo\bl-old"),
-                    status: BaselineStatus::Ready,
-                    action: "removed",
-                    directory_removed: true,
-                    record_removed: true,
-                    reason: None,
-                    warnings: vec![],
-                    error: None,
-                }],
-                errors: vec![],
-                warnings: vec![],
-            }),
-        ),
-        "baseline prune",
-    );
-    assert_matches_schema(
-        &envelope_ok(
-            "baseline recover",
-            json!(BaselineRecoverReport {
-                management: Some(sample_init()),
-                project: Some("demo-1234".into()),
-                dry_run: false,
-                scanned: 1,
-                recovered: 1,
-                skipped: 0,
-                failed: 0,
-                items: vec![BaselineRecoverItem {
-                    baseline_id: "bl-broken".into(),
-                    name: "broken".into(),
-                    path: PathBuf::from(r"R:\.yug\baselines\demo\bl-broken"),
-                    status: BaselineStatus::Incomplete,
-                    action: "recovered",
-                    reason: Some("清理未完成基线".into()),
-                    directory_removed: true,
-                    record_removed: true,
-                    warnings: vec![],
-                    error: None,
-                }],
-                errors: vec![],
-                warnings: vec![],
-            }),
-        ),
-        "baseline recover",
-    );
-    assert_matches_schema(
-        &envelope_ok(
-            "baseline apply",
-            json!(BaselineApplyReport {
-                operation_id: "op-apply-1".into(),
-                outcome: "applied",
-                reason: None,
-                repo: PathBuf::from(r"R:\projects\demo"),
-                project: "demo-1234".into(),
-                worktree: PathBuf::from(r"R:\wt-1"),
-                requested_worktree: PathBuf::from(r"C:\wt-link"),
-                commit: "0123456789abcdef".into(),
-                baseline_id: Some("bl-1".into()),
-                baseline_commit: Some("0123456789abcdef".into()),
-                matched_mode: Some("exact"),
-                requested_mode: Mode::Auto,
-                actual_mode: Mode::Lightweight,
-                management: sample_init(),
-                cache_complete: true,
-                preparation_required: false,
-                projects: vec![],
-                tasks: vec!["cargo".into()],
-                transfers: vec![],
-                next_actions: vec![],
-                warnings: vec![],
-            }),
-        ),
-        "baseline apply",
-    );
-
     // 4. volume info / mount / create / recover
     let managed_vol = Volume {
         volume_id: "vol-1".into(),
@@ -1554,16 +1245,6 @@ fn all_core_serializable_payloads_match_formal_schema() {
             json!({ "workspace": ws, "failure": sample_plan() }),
         ),
         "partial failure: workspace create",
-    );
-
-    let partial_bl_create_err = Error::new("IO_ERROR", "transfer", "基线冻结中断");
-    assert_matches_schema(
-        &envelope_err(
-            "baseline create",
-            &partial_bl_create_err,
-            json!({ "baseline": bl, "failure": Value::Null }),
-        ),
-        "partial failure: baseline create",
     );
 
     let cap_err = Error::new("DISK_FULL", "preflight", "宿主 NTFS 空间不足");
@@ -1917,7 +1598,7 @@ fn schema_validator_rejects_contract_violations() {
     // 1. schemaVersion 错误
     assert_invalid(
         json!({
-            "schemaVersion": 2,
+            "schemaVersion": 0,
             "operationId": "op-1",
             "command": "init",
             "success": true,
@@ -1932,7 +1613,7 @@ fn schema_validator_rejects_contract_violations() {
     // 2. 顶层额外未声明字段
     assert_invalid(
         json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "operationId": "op-1",
             "command": "init",
             "success": true,
@@ -1948,7 +1629,7 @@ fn schema_validator_rejects_contract_violations() {
     // 3. success=true 但 error 非空
     assert_invalid(
         json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "operationId": "op-1",
             "command": "init",
             "success": true,
@@ -1963,7 +1644,7 @@ fn schema_validator_rejects_contract_violations() {
     // 4. status=cancelled 但 error.code 不是 CANCELLED
     assert_invalid(
         json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "operationId": "op-1",
             "command": "clone",
             "success": false,
@@ -1978,7 +1659,7 @@ fn schema_validator_rejects_contract_violations() {
     // 5. success=true 但 command 不在 23 个合法命令枚举中
     assert_invalid(
         json!({
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "operationId": "op-1",
             "command": "unknown cmd",
             "success": true,

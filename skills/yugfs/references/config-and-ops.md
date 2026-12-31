@@ -1,10 +1,10 @@
-# 受管卷运维、安全边界与旧兼容配置说明
+# 受管卷运维、安全边界
 
 ## 1. 受管工作卷权限与日常运维
 
 ### 权限分工
 - **需要管理员权限（须用户明确授权，不支持 `--dry-run`）**：`yugfs volume create`（至少 50 GiB、按 512 B 对齐、NTFS 宿主可用 ≥ 1 GiB，默认 `--sparse` 支持在线自动回收，可选 `--no-sparse` 与 `--auto-mount`）、`yugfs volume mount`、`yugfs volume automount enable|disable`。
-- **普通用户可用**：受管卷挂载后，全部 `doctor`、`stats`、`volume list/info/compact-preflight`、`volume automount status`、`clone`、`init`、`workspace *`、`snapshot *`、`baseline *` 命令均可正常运行。
+- **普通用户可用**：受管卷挂载后，全部 `doctor`、`stats`、`volume list/info/compact-preflight`、`volume automount status`、`clone`、`init`、`workspace *`、`snapshot *` 命令均可正常运行。
 
 ### 重启后恢复与开机自动挂载
 - 动态 VHDX 重启后默认处于未挂载状态，此时 `yugfs` 会通过对象身份核验拦截写入，绝不回写宿主盘。
@@ -22,7 +22,7 @@
    yugfs volume compact-preflight <volume-id> --json
    ```
 2. **仅当 `data.canCompact == true` 且获得用户明确授权后**，按顺序执行离线压缩：
-   - 先用 `yugfs workspace remove` / `yugfs snapshot prune` / `yugfs baseline prune` 清理卷内冗余；
+   - 先用 `yugfs workspace remove` / `yugfs snapshot prune` 清理卷内冗余；
    - 关闭所有占用该卷的终端、IDE、构建进程与 Agent；
    - 管理员 PowerShell 安全分离镜像（`Dismount-VHD -Path <storage.vhdx>`）→ 执行 `Optimize-VHD -Path <storage.vhdx> -Mode Full`；
    - 管理员运行 `yugfs volume mount <volume-id>` 恢复挂载。
@@ -45,12 +45,3 @@
 - **External Apply 异常恢复安全边界**：恢复时必须成功获取目标当前 Git 保护集合，对已发布文件在独占句柄下校验 `FileId + size + mtime + creationTime + ChangeTime + SHA-256`，对 staging 文件按持久化日志所有权证明核验；任何无法确认所有权或被用户原地编辑的文件均强制保留。
 
 ---
-
-## 3. 旧 Baseline 与 `.yug-workspace.toml` 兼容说明
-
-- **无需配置即可使用**：新版通用工作空间派生与 Snapshot 不要求 `.yug-workspace.toml`，也不要求先创建 Baseline。
-- **历史数据保留**：原有 `.yug/baselines/` 与 `.yug/baseline-records/` 与新版 `.yug/snapshots/` 物理隔离，旧 Baseline 继续可读并通过 `yugfs baseline list|info|remove|prune|recover|apply` 兼容，不会丢失已有数据，也不会被自动误解释为完整工作空间 Snapshot。
-- **旧配置文件（仅在显式使用旧 `baseline` 兼容命令且传 `--trust-config` 时生效）**：
-  - 引擎仅读取目标提交的 Git Blob（`git show <commit>:.yug-workspace.toml`），未提交本地文件不生效；
-  - 启用 `--trust-config` 前必须先用 `git show <commit>:.yug-workspace.toml` 审阅目标提交配置；
-  - 永远不可覆盖 `.git`/`.env*`/密钥路径/跨卷路径等硬安全边界。

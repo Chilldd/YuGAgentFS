@@ -1,10 +1,9 @@
 //! Snapshot Engine：通用工作空间快照创建、查询、校验、恢复、派生与生命周期管理。
 //!
-//! 存储布局与旧 Baseline 完全隔离：
+//! 快照存储布局：
 //! - 快照数据：`<root>\snapshots\<project-key>\<snapshot-id>\`
 //! - 快照清单：`<root>\snapshot-records\<snapshot-id>.json`
 //!
-//! 旧 `baselines/` 与 `baseline-records/` 保持只读可读，不自动解释为完整 Snapshot。
 
 mod create;
 mod inspect;

@@ -68,7 +68,7 @@ fn is_pid_alive(pid: u32) -> bool {
 }
 
 /// 探测已存在的锁文件当前是否被其他进程持有（纯探测，绝不创建新锁文件）。
-/// 先以只读句柄尝试共享锁（可精确检测排他锁）；若无排他锁，再尝试排他锁（可检测共享读锁，如 Snapshot/Baseline 读锁）。
+/// 先以只读句柄尝试共享锁（可精确检测排他锁）；若无排他锁，再尝试排他锁（可检测共享读锁，如 Snapshot 读锁）。
 fn is_lock_file_busy(parent_dir: &fs::File, file_name: &str) -> bool {
     let ro = match open_lock_file(parent_dir, file_name, false) {
         Ok(f) => f,
@@ -128,7 +128,7 @@ fn workspace_may_belong_to_volume(
 
 /// 在真实注册表目录 `reg`（`YUGFS_HOME` / `%LOCALAPPDATA%\YuG-Agents-FS`）下只读扫描活跃租约与协同锁：
 /// - `<reg>/leases/<workspace_id_digest>/<lease_id>.json`（配合 `.lock` 文件锁或 PID 存活探测）
-/// - `<reg>/locks/*.lock`（工作空间 / Baseline / Snapshot / 宿主建卷协同锁）
+/// - `<reg>/locks/*.lock`（工作空间 / Snapshot / 宿主建卷协同锁）
 ///
 /// 全程使用 `Chain::plain` + `is_link` 跳过重解析点，无法确认归属时保守计为活跃。
 pub(crate) fn scan_registry_leases_and_locks(

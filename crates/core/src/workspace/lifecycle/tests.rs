@@ -201,7 +201,6 @@ impl Fixture {
             clone_verified: Some(false),
             cloned_bytes: Some(0),
             copied_bytes: Some(0),
-            baseline_id: None,
             state,
             directory_created: true,
             workspace_created: true,
@@ -249,7 +248,6 @@ impl Fixture {
             clone_verified: Some(false),
             cloned_bytes: Some(0),
             copied_bytes: Some(0),
-            baseline_id: None,
             state,
             directory_created: true,
             workspace_created: false,
@@ -921,20 +919,12 @@ fn activity_locks_probe_cargo_lock_release_and_cancel() {
 
     let cancel = CancelToken::default();
 
-    // 未知标识直接拒绝
-    let bad = check_activity_locks(&src, &[], &["unknown_lock".into()], &cancel).unwrap_err();
-    assert_eq!(bad.code, "INVALID_ARGUMENT");
-
-    // 仅 managed_writer 放行
-    check_activity_locks(&src, &[], &["managed_writer".into()], &cancel).unwrap();
-
     // 无 .cargo-lock 文件时放行
-    let acts = vec!["managed_writer".into(), "cargo_profile_lock".into()];
-    check_activity_locks(&src, &["custom-cache".into()], &acts, &cancel).unwrap();
+    check_activity_locks(&src, &["custom-cache".into()], &cancel).unwrap();
 
     // 存在残余未锁定的 .cargo-lock 文件时立刻放行
     fs::write(target_dir.join(".cargo-lock"), b"").unwrap();
-    check_activity_locks(&src, &[], &acts, &cancel).unwrap();
+    check_activity_locks(&src, &[], &cancel).unwrap();
 
     // 真实 Cargo profile 子目录（target/debug/.cargo-lock）持锁也必须拦截
     let debug_dir = target_dir.join("debug");
@@ -944,16 +934,16 @@ fn activity_locks_probe_cargo_lock_release_and_cancel() {
         let dir_chain = Chain::open(&debug_dir).unwrap();
         let lock_handle = open_lock_file(dir_chain.last(), ".cargo-lock", true).unwrap();
         assert!(try_lock_file(&lock_handle, true).unwrap());
-        let err = check_activity_locks(&src, &[], &acts, &cancel).unwrap_err();
+        let err = check_activity_locks(&src, &[], &cancel).unwrap_err();
         assert_eq!(err.code, "FILE_IN_USE");
     }
-    check_activity_locks(&src, &[], &acts, &cancel).unwrap();
+    check_activity_locks(&src, &[], &cancel).unwrap();
 
     // 1) 独立句柄持有 target/.cargo-lock 排他锁 -> 超时返回 FILE_IN_USE
     let target_pin = Chain::open(&target_dir).unwrap();
     let held_excl = open_lock_file(target_pin.last(), ".cargo-lock", true).unwrap();
     assert!(try_lock_file(&held_excl, true).unwrap());
-    let err = check_activity_locks(&src, &[], &acts, &cancel).unwrap_err();
+    let err = check_activity_locks(&src, &[], &cancel).unwrap_err();
     assert_eq!(err.code, "FILE_IN_USE");
     assert_eq!(err.stage, "preflight");
     assert!(
@@ -970,28 +960,27 @@ fn activity_locks_probe_cargo_lock_release_and_cancel() {
         trigger.cancel();
     });
     let started = Instant::now();
-    let cancelled = check_activity_locks(&src, &[], &acts, &cancel_tok).unwrap_err();
+    let cancelled = check_activity_locks(&src, &[], &cancel_tok).unwrap_err();
     t.join().unwrap();
     assert_eq!(cancelled.code, "CANCELLED");
     assert!(started.elapsed() < Duration::from_millis(800));
 
     // 3) 释放排他锁后立即放行
     drop(held_excl);
-    check_activity_locks(&src, &[], &acts, &cancel).unwrap();
+    check_activity_locks(&src, &[], &cancel).unwrap();
 
     // 4) 自定义缓存目录持有共享锁 -> 返回 FILE_IN_USE；等待期间释放则放行
     let custom_pin = Chain::open(&custom_dir).unwrap();
     let held_shared = open_lock_file(custom_pin.last(), ".cargo-lock", true).unwrap();
     assert!(try_lock_file(&held_shared, false).unwrap());
-    let shared_err =
-        check_activity_locks(&src, &["custom-cache".into()], &acts, &cancel).unwrap_err();
+    let shared_err = check_activity_locks(&src, &["custom-cache".into()], &cancel).unwrap_err();
     assert_eq!(shared_err.code, "FILE_IN_USE");
 
     let releaser = thread::spawn(move || {
         thread::sleep(Duration::from_millis(180));
         drop(held_shared);
     });
-    check_activity_locks(&src, &["custom-cache".into()], &acts, &cancel).unwrap();
+    check_activity_locks(&src, &["custom-cache".into()], &cancel).unwrap();
     releaser.join().unwrap();
 }
 

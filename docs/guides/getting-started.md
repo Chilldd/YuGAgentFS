@@ -1,6 +1,6 @@
 # 快速上手指南
 
-本文帮助你在 5 分钟内完成环境准备，无需任何项目配置或提前创建 Baseline，直接派生通用轻量化 COW 工作空间。
+本文帮助你在 5 分钟内完成环境准备，无需任何项目配置，直接派生通用轻量化 COW 工作空间。
 
 ---
 
@@ -28,7 +28,7 @@ yugfs volume create D:\YuG-Workspaces --size 100GB --auto-mount
 
 ## 2. 创建轻量化工作空间（默认模式）
 
-无需编写 `.yug-workspace.toml`，无需识别语言，无需预先创建 Baseline：
+默认从 Git 的 HEAD 或普通目录派生。
 
 ### 场景 A：基于指定 Git 版本（默认）
 ```powershell
@@ -58,7 +58,7 @@ yugfs workspace create --name agent-c --current --inherit-ignored safe
 - **npm / pnpm**：npm 可直接 `npm run build`；pnpm 的外部 `.pnpm-store` 硬链接会被安全拒绝，使用默认 `--ref` 派生后运行原生 `pnpm install --offline` 即可透明共存。
 
 ### 场景 D：显式兼容模式（Standard）
-在不支持 COW、跨卷或显式需要纯普通 Git Worktree 时，使用：
+只需同卷 Git Worktree 时，使用：
 ```powershell
 yugfs workspace create --name plain-wt --mode standard
 ```

@@ -18,7 +18,7 @@ Volume Manager 管理受管动态 VHDX 虚拟磁盘及其挂载身份、建卷�
 | `yugfs volume recover [--dry-run] [--home <路径>] [ID]` | 扫描正式登记记录、未清理建卷操作日志与无日志受管布局挂载卷，执行实时对象身份核验，输出诊断与保守恢复结果 |
 | `yugfs volume automount enable\|disable\|status <volume-id>` | 通过 Windows Task Scheduler 2.0 COM 原生接口管理 `\YuG-Agents-FS\Mount-<id>` 启动挂载任务（以 `NT AUTHORITY\SYSTEM` 运行，保留 `Authenticated Users` 只读状态查询） |
 
-业务命令支持 [CLI JSON Schema v1 及稳定退出码](../../schemas/README.md)。不提供自动卸载、删除、自动压缩（Shrink/Compact）或调整容量命令。查询、预览、重挂和恢复都不能隐式触发新建或格式化流程。
+业务命令支持 [CLI JSON Schema v2 及稳定退出码](../../schemas/README.md)。不提供自动卸载、删除、自动压缩（Shrink/Compact）或调整容量命令。查询、预览、重挂和恢复都不能隐式触发新建或格式化流程。
 
 ## 2. 布局、稀疏 VHDX 在线回收与登记结构
 
@@ -42,8 +42,8 @@ D:\YuG-Workspaces\                     宿主 NTFS 目录示例
   yugfs.volume\                        唯一受信的目录挂载入口
     Team\App\                          用户自行组织的主项目
     .yug\                              同卷集中管理根
-      baselines\
-      baseline-records\
+      snapshots\
+      snapshot-records\
       workspaces\
       records\
 ```
@@ -148,7 +148,7 @@ stateDiagram-v2
 
 ## 5. 双侧容量管理与预检模型
 
-动态 VHDX 的典型运维陷阱在于“卷内有余量、宿主已写满”：即使 ReFS 卷内 `freeBytes` 仍显示剩余上百 GiB，只要底层宿主 NTFS 分区剩余空间不足，动态 VHDX 扩容写入仍会触发 `DISK_FULL` 甚至卷脱机；此外，在 ReFS 卷内删除大量工作空间或旧基线后，动态 VHDX 的宿主分配空间不会自动收缩。
+动态 VHDX 的典型运维陷阱在于“卷内有余量、宿主已写满”：即使 ReFS 卷内 `freeBytes` 仍显示剩余上百 GiB，只要底层宿主 NTFS 分区剩余空间不足，动态 VHDX 扩容写入仍会触发 `DISK_FULL` 甚至卷脱机；此外，在 ReFS 卷内删除大量工作空间或旧快照后，动态 VHDX 的宿主分配空间不会自动收缩。
 
 为此，`crates/core/src/volume/capacity.rs` 建立了统一的双侧容量评估与膨胀检测模型（`CapacitySnapshot` → `evaluate_capacity` → `CapacityReport`），同时输出 `volumeFreeBytes`、`volumeUsedBytes`、`hostFreeBytes`、`virtualBytes`、`imageLength`、`hostAllocatedBytes`、`reclaimableEstimateBytes`、`bloatRatio`、`vhdxBloated` 与分级风险 `CapacityRisk`（`ok` / `warning` / `blocked`）。
 
@@ -170,8 +170,6 @@ stateDiagram-v2
 | `yugfs volume create` | `evaluate_host_for_create` | `0`（要求宿主 `>= 1 GiB` 底线且可读） | 触发 `Blocked` 时返回 `DISK_FULL`（`stage = "preflight"`）并附带 `CapacityReport` |
 | `yugfs doctor` | `check_volume_capacity`（当前目录）+ `evaluate_managed_volume_capacity`（全部受管卷） | `0` | 只读诊断：汇总卷内空间、宿主 NTFS 空间、VHDX 膨胀比与未清理建卷日志提示 |
 | `yugfs workspace create` | `preflight_volume_capacity` → `check_volume_capacity` / `enforce_volume_capacity` | 全部计划传输项的 `planned.written_bytes` 之和 | `--dry-run` 只读输出告警；实执行触发 `Blocked` 时阻断并返回 `DISK_FULL` + `CapacityReport` |
-| `yugfs baseline create` | `preflight_volume_capacity` → `check_volume_capacity` / `enforce_volume_capacity` | 全部计划捕获项的 `planned.written_bytes` 之和 | 同上，防止捕获大基线前把宿主或卷写满 |
-| `yugfs baseline apply` | `preflight_volume_capacity` → `check_volume_capacity` / `enforce_volume_capacity` | 全部计划应用项的 `planned.written_bytes` 之和 | 同上，保证外部 Worktree 接入前双侧空间满足底线 |
 
 ## 6. 两个必须保留的回归场景
 

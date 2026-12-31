@@ -402,12 +402,7 @@ pub(in crate::workspace) fn recover_in_root(
                 ));
             }
 
-            match check_activity_locks(
-                &fresh.path,
-                &item.raw.managed_cache_paths,
-                &["cargo_profile_lock".into()],
-                &opts.cancel,
-            ) {
+            match check_activity_locks(&fresh.path, &item.raw.managed_cache_paths, &opts.cancel) {
                 Ok(()) => {}
                 Err(e) if e.code == "CANCELLED" => return Err(e),
                 Err(e) if !opts.force => {

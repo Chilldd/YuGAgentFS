@@ -5,7 +5,7 @@ use crate::{
 };
 use std::fs::File;
 
-/// 受管不可变对象（Baseline / Snapshot）的跨进程共享读锁与排他写/删锁。
+/// 受管不可变对象（Snapshot）的跨进程共享读锁与排他写/删锁。
 #[derive(Debug)]
 pub(crate) struct ImmutableLock {
     file: File,
