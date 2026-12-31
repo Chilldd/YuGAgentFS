@@ -12,19 +12,26 @@ use yugfs_core::{
 fn invalid_usage(msg: &str) -> Error {
     Error::new("INVALID_ARGUMENT", "arguments", msg)
 }
-const USAGE_INIT: &str = "用法：yugfs init [--repo 路径] [--root 目录] [--dry-run]";
-const USAGE_CREATE: &str = "用法：yugfs workspace create [--repo 路径] [--name 名称] [--path 路径] [--branch 名称 | --new-branch 名称] [--ref 版本 | --from 版本 | --current | --snapshot 目标] [--mode lightweight|standard] [--include-untracked | --no-untracked] [--allow-staged-flatten] [--inherit-ignored none|safe|paths] [--inherit 相对路径] [--hardlink reject|split|preserve] [--allow-copy] [--dry-run]（standard 仅支持同卷 Git 版本检出）";
-const USAGE_DERIVE: &str = "用法（兼容别名，推荐使用 workspace create）：yugfs workspace derive [--repo 路径] [--name 名称] [--path 路径] [--branch 名称 | --new-branch 名称] [--ref 版本 | --current | --snapshot 目标] [--include-untracked | --no-untracked] [--allow-staged-flatten] [--inherit-ignored none|safe|paths] [--inherit 相对路径] [--hardlink reject|split|preserve] [--allow-copy] [--dry-run]";
-const USAGE_APPLY: &str = "用法：yugfs workspace apply [--worktree 路径] (--source 路径 | --snapshot 目标) [--include-untracked] [--inherit-ignored none|safe|paths] [--inherit 相对路径] [--allow-copy] [--dry-run]";
-const USAGE_SETTLE: &str = "用法：yugfs workspace settle [--worktree 路径] [--deep]";
-const USAGE_STATS: &str = "用法：yugfs workspace stats <目标|路径> [--repo 路径] [--all] [--deep]";
-const USAGE_LIST: &str = "用法：yugfs workspace list [--repo 路径] [--all]";
-const USAGE_INFO: &str = "用法：yugfs workspace info <目标> [--repo 路径] [--all]";
-const USAGE_REMOVE: &str = "用法：yugfs workspace remove <目标> [--repo 路径] [--all] [--force] [--delete-branch] [--dry-run]";
-const USAGE_RECOVER: &str =
+pub(super) const USAGE_INIT: &str = "用法：yugfs init [--repo 路径] [--root 目录] [--dry-run]";
+pub(super) const USAGE_CREATE: &str = "用法：yugfs workspace create [--repo 路径] [--name 名称] [--path 路径] [--branch 名称 | --new-branch 名称] [--ref 版本 | --from 版本 | --current | --snapshot 目标] [--mode lightweight|standard] [--include-untracked | --no-untracked] [--allow-staged-flatten] [--inherit-ignored none|safe|paths] [--inherit 相对路径] [--hardlink reject|split|preserve] [--allow-copy] [--dry-run]（standard 仅支持同卷 Git 版本检出）";
+pub(super) const USAGE_DERIVE: &str = "用法（兼容别名，推荐使用 workspace create）：yugfs workspace derive [--repo 路径] [--name 名称] [--path 路径] [--branch 名称 | --new-branch 名称] [--ref 版本 | --current | --snapshot 目标] [--include-untracked | --no-untracked] [--allow-staged-flatten] [--inherit-ignored none|safe|paths] [--inherit 相对路径] [--hardlink reject|split|preserve] [--allow-copy] [--dry-run]";
+pub(super) const USAGE_APPLY: &str = "用法：yugfs workspace apply [--worktree 路径] (--source 路径 | --snapshot 目标) [--include-untracked] [--inherit-ignored none|safe|paths] [--inherit 相对路径] [--allow-copy] [--dry-run]";
+pub(super) const USAGE_SETTLE: &str = "用法：yugfs workspace settle [--worktree 路径] [--deep]";
+pub(super) const USAGE_STATS: &str =
+    "用法：yugfs workspace stats <目标|路径> [--repo 路径] [--all] [--deep]";
+pub(super) const USAGE_LIST: &str = "用法：yugfs workspace list [--repo 路径] [--all]";
+pub(super) const USAGE_INFO: &str = "用法：yugfs workspace info <目标> [--repo 路径] [--all]";
+pub(super) const USAGE_REMOVE: &str = "用法：yugfs workspace remove <目标> [--repo 路径] [--all] [--force] [--delete-branch] [--dry-run]";
+pub(super) const USAGE_RECOVER: &str =
     "用法：yugfs workspace recover [目标] [--repo 路径] [--all] [--force] [--dry-run]";
-const USAGE_PRUNE_GIT: &str = "用法：yugfs workspace prune-git [--repo 路径] (--dry-run | --yes)";
-const USAGE_LEASE: &str = "用法：yugfs workspace lease acquire <目标> --holder <持锁方> --purpose <用途> [--pid <PID>] [--repo 路径] [--all] | release <目标> <租约ID> [--repo 路径] [--all] | list <目标> [--repo 路径] [--all]";
+pub(super) const USAGE_PRUNE_GIT: &str =
+    "用法：yugfs workspace prune-git [--repo 路径] (--dry-run | --yes)";
+const USAGE_LEASE: &str = "用法：yugfs workspace lease acquire|release|list";
+pub(super) const USAGE_LEASE_ACQUIRE: &str = "用法：yugfs workspace lease acquire <目标> --holder <持锁方> --purpose <用途> [--pid <PID>] [--repo 路径] [--all]";
+pub(super) const USAGE_LEASE_RELEASE: &str =
+    "用法：yugfs workspace lease release <目标> <租约ID> [--repo 路径] [--all]";
+pub(super) const USAGE_LEASE_LIST: &str =
+    "用法：yugfs workspace lease list <目标> [--repo 路径] [--all]";
 pub fn init(args: &[String]) -> Result<Value> {
     let usage = USAGE_INIT;
     let mut repo = PathBuf::from(".");
@@ -527,13 +534,13 @@ pub fn lease(engine: &Engine, action: &str, args: &[String]) -> Result<Value> {
             while let Some(arg) = it.next() {
                 if arg.starts_with("--") {
                     if !seen.insert(arg.as_str()) {
-                        return Err(invalid_usage(USAGE_LEASE));
+                        return Err(invalid_usage(USAGE_LEASE_ACQUIRE));
                     }
                     let mut next = || {
                         it.next()
                             .filter(|s| !s.is_empty() && !s.starts_with("--"))
                             .cloned()
-                            .ok_or_else(|| invalid_usage(USAGE_LEASE))
+                            .ok_or_else(|| invalid_usage(USAGE_LEASE_ACQUIRE))
                     };
                     match arg.as_str() {
                         "--repo" => repo = next()?.into(),
@@ -542,19 +549,22 @@ pub fn lease(engine: &Engine, action: &str, args: &[String]) -> Result<Value> {
                         "--purpose" => purpose = Some(next()?),
                         "--pid" => {
                             let raw = next()?;
-                            pid = Some(raw.parse::<u32>().map_err(|_| invalid_usage(USAGE_LEASE))?);
+                            pid = Some(
+                                raw.parse::<u32>()
+                                    .map_err(|_| invalid_usage(USAGE_LEASE_ACQUIRE))?,
+                            );
                         }
-                        _ => return Err(invalid_usage(USAGE_LEASE)),
+                        _ => return Err(invalid_usage(USAGE_LEASE_ACQUIRE)),
                     }
                 } else if target.is_none() && !arg.is_empty() && !arg.starts_with('-') {
                     target = Some(arg.clone());
                 } else {
-                    return Err(invalid_usage(USAGE_LEASE));
+                    return Err(invalid_usage(USAGE_LEASE_ACQUIRE));
                 }
             }
-            let target = target.ok_or_else(|| invalid_usage(USAGE_LEASE))?;
-            let holder = holder.ok_or_else(|| invalid_usage(USAGE_LEASE))?;
-            let purpose = purpose.ok_or_else(|| invalid_usage(USAGE_LEASE))?;
+            let target = target.ok_or_else(|| invalid_usage(USAGE_LEASE_ACQUIRE))?;
+            let holder = holder.ok_or_else(|| invalid_usage(USAGE_LEASE_ACQUIRE))?;
+            let purpose = purpose.ok_or_else(|| invalid_usage(USAGE_LEASE_ACQUIRE))?;
             Ok(json!(engine.acquire_external_workspace_lease(
                 &LeaseAcquireOptions {
                     repo,
@@ -576,18 +586,18 @@ pub fn lease(engine: &Engine, action: &str, args: &[String]) -> Result<Value> {
             while let Some(arg) = it.next() {
                 if arg.starts_with("--") {
                     if !seen.insert(arg.as_str()) {
-                        return Err(invalid_usage(USAGE_LEASE));
+                        return Err(invalid_usage(USAGE_LEASE_RELEASE));
                     }
                     match arg.as_str() {
                         "--repo" => {
                             let v = it
                                 .next()
                                 .filter(|s| !s.is_empty() && !s.starts_with("--"))
-                                .ok_or_else(|| invalid_usage(USAGE_LEASE))?;
+                                .ok_or_else(|| invalid_usage(USAGE_LEASE_RELEASE))?;
                             repo = v.into();
                         }
                         "--all" => all = true,
-                        _ => return Err(invalid_usage(USAGE_LEASE)),
+                        _ => return Err(invalid_usage(USAGE_LEASE_RELEASE)),
                     }
                 } else if !arg.is_empty() && !arg.starts_with('-') {
                     if target.is_none() {
@@ -595,14 +605,14 @@ pub fn lease(engine: &Engine, action: &str, args: &[String]) -> Result<Value> {
                     } else if lease_id.is_none() {
                         lease_id = Some(arg.clone());
                     } else {
-                        return Err(invalid_usage(USAGE_LEASE));
+                        return Err(invalid_usage(USAGE_LEASE_RELEASE));
                     }
                 } else {
-                    return Err(invalid_usage(USAGE_LEASE));
+                    return Err(invalid_usage(USAGE_LEASE_RELEASE));
                 }
             }
-            let target = target.ok_or_else(|| invalid_usage(USAGE_LEASE))?;
-            let lease_id = lease_id.ok_or_else(|| invalid_usage(USAGE_LEASE))?;
+            let target = target.ok_or_else(|| invalid_usage(USAGE_LEASE_RELEASE))?;
+            let lease_id = lease_id.ok_or_else(|| invalid_usage(USAGE_LEASE_RELEASE))?;
             Ok(json!(engine.release_workspace_lease(
                 &LeaseReleaseOptions {
                     repo,
@@ -613,8 +623,8 @@ pub fn lease(engine: &Engine, action: &str, args: &[String]) -> Result<Value> {
             )?))
         }
         "list" => {
-            let a = parse_lifecycle(args, USAGE_LEASE, true, true, false, false, false)?;
-            let target = a.target.ok_or_else(|| invalid_usage(USAGE_LEASE))?;
+            let a = parse_lifecycle(args, USAGE_LEASE_LIST, true, true, false, false, false)?;
+            let target = a.target.ok_or_else(|| invalid_usage(USAGE_LEASE_LIST))?;
             Ok(json!(engine.list_workspace_leases(&LeaseListOptions {
                 repo: a.repo,
                 target,

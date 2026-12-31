@@ -12,12 +12,9 @@ extern "system" fn signal(kind: u32) -> windows::core::BOOL {
     }
     false.into()
 }
+mod help;
 fn invalid() -> Error {
-    Error::new(
-        "INVALID_ARGUMENT",
-        "arguments",
-        "用法：yugfs --version | init [--repo 路径] [--root 目录] | workspace create|derive|apply|stats|list|info|remove|recover|prune-git|lease ... | snapshot create|list|info|restore|remove|prune|recover ... | stats [--repo 路径] [--all] [--deep] | stats summary|history|dedup|versions|compare|capacity|sample|export|status|prune ... | dedup [--project KEY | --workspace ID ...] [--dry-run | --execute --offline] | doctor [源 目标] | clone 源 目标 [--mode clone|clone-only|copy|auto] [--threads N] [--dry-run] | volume list|info ID|mount ID [--home 路径]|create 路径 --size 52GB [--auto-mount]|recover [--dry-run] [--home 路径] [ID]|compact-preflight ID [--home 路径]|automount enable|disable|status ID。均支持 --json",
-    )
+    Error::new("INVALID_ARGUMENT", "arguments", help::ROOT)
 }
 fn cancellation() -> Result<CancelToken> {
     let token = CANCEL.get_or_init(CancelToken::default);
@@ -236,7 +233,10 @@ fn main() -> std::process::ExitCode {
             bad = true
         }
     }
-    let command = if matches!(args.as_slice(), [flag] if flag == "--version" || flag == "-V") {
+    let wants_help = args.iter().any(|s| matches!(s.as_str(), "-h" | "--help"));
+    let command = if wants_help {
+        "help".to_owned()
+    } else if matches!(args.as_slice(), [flag] if flag == "--version" || flag == "-V") {
         "version".to_owned()
     } else if args.first().is_some_and(|s| s == "stats")
         && args.get(1).is_some_and(|s| stats_cli::is_subcommand(s))
@@ -277,7 +277,13 @@ fn main() -> std::process::ExitCode {
 
     let id = operation_id();
     let op_scope = stats::CliOperationScope::enter(&id);
-    let result = if bad { Err(invalid()) } else { execute(&args) };
+    let result = if bad {
+        Err(invalid())
+    } else if wants_help {
+        help::render(&args)
+    } else {
+        execute(&args)
+    };
     let resolved_id = op_scope
         .resolved_operation_id()
         .unwrap_or_else(|| id.clone());
@@ -315,6 +321,10 @@ fn main() -> std::process::ExitCode {
     exit.into()
 }
 fn show(cmd: &str, v: &Value) {
+    if cmd == "help" {
+        println!("{}", v["usage"].as_str().unwrap());
+        return;
+    }
     if matches!(
         cmd,
         "init"

@@ -57,10 +57,6 @@ fn ntfs_refused() {
             cli(t.path(), &["workspace", "info"], false)["error"]["code"],
             "INVALID_ARGUMENT"
         );
-        assert_eq!(
-            cli(t.path(), &["workspace", "info", "-h"], false)["error"]["code"],
-            "INVALID_ARGUMENT"
-        );
         let bad_create = cli(t.path(), &["workspace", "create", "--unknown"], false);
         assert_eq!(bad_create["error"]["code"], "INVALID_ARGUMENT");
         assert!(

@@ -13,14 +13,17 @@ fn invalid_usage(msg: &str) -> Error {
     Error::new("INVALID_ARGUMENT", "arguments", msg)
 }
 
-const USAGE_CREATE: &str = "用法：yugfs snapshot create [--source 路径] [--name 名称] [--scope safe|tracked|full] [--source-stable] [--allow-copy] [--dry-run]";
-const USAGE_LIST: &str = "用法：yugfs snapshot list [--repo 路径] [--all]";
-const USAGE_INFO: &str =
+pub(super) const USAGE_CREATE: &str = "用法：yugfs snapshot create [--source 路径 | --repo 路径] [--name 名称] [--scope safe|tracked|full] --source-stable [--allow-copy] [--dry-run]";
+pub(super) const USAGE_LIST: &str = "用法：yugfs snapshot list [--repo 路径] [--all]";
+pub(super) const USAGE_INFO: &str =
     "用法：yugfs snapshot info <目标> [--repo 路径] [--all] [--verify] [--verify-mode full|fast]";
-const USAGE_RESTORE: &str = "用法：yugfs snapshot restore <目标> [--repo 路径] [--name 名称] [--path 路径] [--all] [--allow-copy] [--dry-run]";
-const USAGE_REMOVE: &str = "用法：yugfs snapshot remove <目标> [--repo 路径] [--all] [--dry-run]";
-const USAGE_PRUNE: &str = "用法：yugfs snapshot prune [--repo 路径] [--all] [--keep N] [--dry-run]";
-const USAGE_RECOVER: &str = "用法：yugfs snapshot recover [目标] [--repo 路径] [--all] [--dry-run]";
+pub(super) const USAGE_RESTORE: &str = "用法：yugfs snapshot restore <目标> [--repo 路径] [--name 名称] [--path 路径] [--all] [--allow-copy] [--dry-run]";
+pub(super) const USAGE_REMOVE: &str =
+    "用法：yugfs snapshot remove <目标> [--repo 路径] [--all] [--dry-run]";
+pub(super) const USAGE_PRUNE: &str =
+    "用法：yugfs snapshot prune [--repo 路径] [--all] [--keep N] [--dry-run]";
+pub(super) const USAGE_RECOVER: &str =
+    "用法：yugfs snapshot recover [目标] [--repo 路径] [--all] [--dry-run]";
 
 pub fn create(engine: &Engine, args: &[String]) -> Result<Value> {
     let mut o = SnapshotCreateOptions::default();

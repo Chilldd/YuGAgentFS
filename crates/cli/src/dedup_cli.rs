@@ -7,7 +7,7 @@ use yugfs_core::{
     *,
 };
 
-const USAGE: &str = "用法：yugfs dedup [--repo 路径] [--project 项目键 | --workspace 工作空间]... [--dry-run | --execute --offline] [--no-index | --rebuild-index] [--threads N] [--timeout-ms N] [--read-budget-bytes N] [--memory-limit-bytes N] [--json]";
+pub(super) const USAGE: &str = "用法：yugfs dedup [--mode whole-file] [--repo 路径] [--project 项目键 | --workspace 工作空间]... [--dry-run | --execute --offline] [--no-index | --rebuild-index] [--threads N] [--timeout-ms N] [--read-budget-bytes N] [--memory-limit-bytes N] [--json]";
 
 fn invalid(msg: &str) -> Error {
     Error::new("INVALID_ARGUMENT", "arguments", msg)

@@ -304,6 +304,22 @@
     },
     {
       "if": {
+        "properties": { "success": { "const": true }, "command": { "const": "help" } },
+        "required": ["success", "command"]
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": ["topic", "usage"],
+            "properties": { "topic": { "type": "string" }, "usage": { "type": "string", "minLength": 1 } },
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
         "properties": { "success": { "const": true }, "command": { "const": "version" } },
         "required": ["success", "command"]
       },
@@ -374,6 +390,7 @@
     "CommandName": {
       "type": "string",
       "enum": [
+        "help",
         "version",
         "init",
         "doctor",

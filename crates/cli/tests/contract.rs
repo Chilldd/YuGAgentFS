@@ -340,6 +340,7 @@ fn schema_document_declares_all_commands_and_exit_codes() {
         "https://json-schema.org/draft/2020-12/schema"
     );
     let expected_cmds = [
+        "help",
         "version",
         "init",
         "doctor",
@@ -1692,6 +1693,58 @@ fn run_cli_in(home: &Path, args: &[&str], extra_env: &[(&str, &str)]) -> (i32, S
         String::from_utf8_lossy(&out.stdout).into_owned(),
         String::from_utf8_lossy(&out.stderr).into_owned(),
     )
+}
+
+#[test]
+fn help_is_read_only_and_covers_all_commands() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let (code, text, err) = run_cli_in(&home, &["--help"], &[]);
+    assert_eq!(code, 0, "{err}");
+    assert!(text.contains("workspace") && text.contains("--json") && err.is_empty());
+    let commands = cli_schema()["$defs"]["CommandName"]["enum"]
+        .as_array()
+        .unwrap();
+    for topic in commands
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .filter(|s| !matches!(*s, "version" | "help"))
+        .chain([
+            "",
+            "workspace",
+            "volume",
+            "snapshot",
+            "stats export",
+            "volume automount enable",
+            "volume automount disable",
+            "volume automount status",
+            "workspace lease acquire",
+            "workspace lease release",
+            "workspace lease list",
+        ])
+    {
+        let mut args: Vec<_> = topic.split_whitespace().collect();
+        args.extend(["-h", "--json"]);
+        let (code, out, err) = run_cli_in(&home, &args, &[]);
+        assert_eq!(code, 0, "{topic}: {out} {err}");
+        let doc: Value = serde_json::from_str(&out).unwrap();
+        assert_matches_schema(&doc, topic);
+        assert_eq!(doc["command"], "help");
+        assert_eq!(doc["data"]["topic"], topic);
+        assert!(doc["data"]["usage"].as_str().unwrap().contains("yugfs"));
+    }
+    let (code, out, _) = run_cli_in(
+        &home,
+        &["workspace", "remove", "demo", "--force", "--help"],
+        &[],
+    );
+    assert_eq!(code, 0);
+    assert!(out.contains("workspace remove"));
+    assert_eq!(
+        run_cli_in(&home, &["workspace", "unknown", "--help"], &[]).0,
+        2
+    );
+    assert!(!home.exists());
 }
 
 #[test]

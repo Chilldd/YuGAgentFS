@@ -10,18 +10,19 @@ use yugfs_core::{
     *,
 };
 
-const USAGE_SUMMARY: &str = "用法：yugfs stats summary [--days N | --today] [--from 时间] [--to 时间] [--repo 路径] [--workspace ID] [--volume 卷ID] [--app-version 版本] [--operation 类型] [--group-by project|version]";
-const USAGE_HISTORY: &str = "用法：yugfs stats history [--limit N] [--offset N] [--days N | --today] [--from 时间] [--to 时间] [--repo 路径] [--workspace ID] [--volume 卷ID] [--app-version 版本] [--operation 类型]";
-const USAGE_VERSIONS: &str =
+pub(super) const USAGE_SUMMARY: &str = "用法：yugfs stats summary [--days N | --today] [--from 时间] [--to 时间] [--repo 路径] [--workspace ID] [--volume 卷ID] [--app-version 版本] [--operation 类型] [--group-by project|version]";
+pub(super) const USAGE_DEDUP: &str = "用法：yugfs stats dedup [--id 操作ID] [--repo 路径] [--workspace ID] [--volume 卷ID] [--days N | --today] [--from 时间] [--to 时间] [--operation 类型] [--app-version 版本] [--limit N] [--offset N]";
+pub(super) const USAGE_HISTORY: &str = "用法：yugfs stats history [--limit N] [--offset N] [--days N | --today] [--from 时间] [--to 时间] [--repo 路径] [--workspace ID] [--volume 卷ID] [--app-version 版本] [--operation 类型]";
+pub(super) const USAGE_VERSIONS: &str =
     "用法：yugfs stats versions [--days N | --today] [--from 时间] [--to 时间]";
-const USAGE_COMPARE: &str = "用法：yugfs stats compare <旧版本> <新版本> [--operation 类型] [--repo 路径] [--mode 模式] [--profile 构建模式] [--from-commit SHA] [--to-commit SHA] [--days N | --today] [--from 时间] [--to 时间]";
-const USAGE_CAPACITY: &str =
+pub(super) const USAGE_COMPARE: &str = "用法：yugfs stats compare <旧版本> <新版本> [--operation 类型] [--repo 路径] [--mode 模式] [--profile 构建模式] [--from-commit SHA] [--to-commit SHA] [--days N | --today] [--from 时间] [--to 时间]";
+pub(super) const USAGE_CAPACITY: &str =
     "用法：yugfs stats capacity [--days N | --today] [--from 时间] [--to 时间] [--volume 卷ID]";
-const USAGE_SAMPLE: &str = "用法：yugfs stats sample [--repo 路径] [--all] [--deep]";
-const USAGE_EXPORT: &str =
+pub(super) const USAGE_SAMPLE: &str = "用法：yugfs stats sample [--repo 路径] [--all] [--deep]";
+pub(super) const USAGE_EXPORT: &str =
     "用法：yugfs stats export [--days N | --today] [--from 时间] [--to 时间] [--format jsonl|json]";
-const USAGE_STATUS: &str = "用法：yugfs stats status";
-const USAGE_PRUNE: &str =
+pub(super) const USAGE_STATUS: &str = "用法：yugfs stats status";
+pub(super) const USAGE_PRUNE: &str =
     "用法：yugfs stats prune --before <YYYY-MM-DD|UTC毫秒> (--dry-run | --yes)";
 
 fn invalid_usage(msg: &str) -> Error {
@@ -162,11 +163,7 @@ pub fn summary(args: &[String]) -> Result<Value> {
 }
 
 pub fn history(args: &[String], dedup: bool) -> Result<Value> {
-    let usage = if dedup {
-        "用法：yugfs stats dedup [--id 操作ID] [--repo 路径] [--workspace ID] [--volume 卷ID] [--days N | --today] [--from 时间] [--to 时间] [--operation 类型] [--app-version 版本] [--limit N] [--offset N]"
-    } else {
-        USAGE_HISTORY
-    };
+    let usage = if dedup { USAGE_DEDUP } else { USAGE_HISTORY };
     let mut id = None;
     let mut days: Option<u64> = None;
     let mut today = false;
