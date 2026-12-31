@@ -2,11 +2,11 @@
 name: yugfs
 description: >-
   在 Windows ReFS 卷上使用 yugfs CLI 管理通用轻量化工作空间（workspace）、工作空间快照（snapshot）、
-  真实物理存储收益分析（stats）、同卷写时复制块克隆（clone）与受管工作卷诊断（doctor / volume）。
+  受管工作空间主动去重（dedup）、真实物理存储收益分析（stats）、同卷写时复制块克隆（clone）与受管工作卷诊断（doctor / volume）。
   当用户明确要求使用 yugfs、在 ReFS 卷上并发运行多个 Agent 工作空间、派生或快照工作空间、
-  排查 yugfs 创建/移除/恢复失败，或检查/管理受管 ReFS 卷时触发；普通单目录 Git 分支操作无需触发。
+  分析或离线去重多工作空间重复占用、排查 yugfs 创建/移除/恢复失败，或检查/管理受管 ReFS 卷时触发；普通单目录 Git 分支操作无需触发。
 metadata:
-  version: 0.6.0
+  version: 0.7.0
   type: skill
 ---
 
@@ -25,7 +25,7 @@ YuGFS 是基于 Windows ReFS Block Cloning 的**通用轻量化工作空间引�
    - 严禁修改外部工具命令、环境变量、全局配置或重定向全局缓存目录；外部工具继续按自身机制管理缓存。
    - 若项目已有高效全局缓存（如 `huacnlee/cargo`），YuGFS 没有明显额外空间收益属于正常情况，不代表创建失败。
 3. **机器调用一律加 `--json`，变更前先 `--dry-run`**：
-   - 先用 `yugfs --version --json` 核对版本。以下参数与字段适用于 `schemaVersion: 2`。若本机版本不同，先核对该版本的命令帮助，不能套用新版契约。读取 stdout 的单个 JSON 对象，依据退出码、`success`、`error.code`、`data` 和 `warnings` 判断结果。
+   - 先用 `yugfs --version --json` 核对版本，并可随时用 `yugfs <命令> [子命令] --help [--json]` 查参数。以下参数与字段适用于 `schemaVersion: 2`。若本机版本不同，先核对该版本的命令帮助，不能套用新版契约。读取 stdout 的单个 JSON 对象，依据退出码、`success`、`error.code`、`data` 和 `warnings` 判断结果。
    - 正式执行后**一律使用实际返回的 `data.path` 与 `data.workspaceId`**，严禁复用 `--dry-run` 预览生成的路径或 ID。
 4. **安全与正确性红线**：
    - 必要文件无法安全处理时必须失败或明确报告，不得静默跳过或静默降级为大规模物理复制。
@@ -101,8 +101,9 @@ yugfs stats --json
 yugfs stats --deep --json
 yugfs workspace stats <workspace-id-或外部路径> --deep --json
 
-# 本地历史统计总览、容量历史、版本性能对比与持久化诊断状态
+# 本地历史统计总览、去重历史、容量历史、版本性能对比与持久化诊断状态
 yugfs stats summary --days 7 [--repo <路径>] [--volume <卷ID>] --json
+yugfs stats dedup --days 7 [--repo <路径>] [--workspace <ID>] --json
 yugfs stats capacity --days 7 [--volume <卷ID>] --json
 yugfs stats compare <旧版本> <新版本> --operation workspace.derive --repo <路径> --json
 yugfs stats sample --repo <路径> [--deep] --json
@@ -117,7 +118,29 @@ yugfs volume compact-preflight <volume-id> --json
 > - 多项目共享同一工作卷时，不得将整卷容量及变化归属于单个项目；`workspace settle` 与 `stats sample` 须以 `persistenceStatus`（`persisted`/`partial`/`failed`/`disabled`）为准。
 > - `stats compare` 须核对 `comparability`（`comparable`/`partial`/`incomparable`/`insufficient`），不得忽略工作量、存储模式或运行环境差异得出误导结论。
 
-### 第五步：安全删除与异常恢复
+### 第五步：主动整文件去重（`dedup`，默认只读分析，显式离线执行）
+
+用于整理多个受管工作空间在各自独立构建后产生的重复大文件（如构建产物、依赖副本），通过 ReFS 同卷块克隆回收重复物理簇，同时保持工作空间独立可写（COW）：
+
+```powershell
+# 1. 只读分析（不克隆、不修改文件，可使用可重建 SQLite 索引加速二次分析）
+yugfs dedup --project <项目键> --dry-run --json
+yugfs dedup --workspace <工作空间1> --workspace <工作空间2> --threads 4 --dry-run --json
+
+# 2. 显式离线执行（必须先确认所选工作空间已全部停写，且必须显式指定 --project 或 --workspace）
+yugfs dedup --workspace <工作空间1> --workspace <工作空间2> --execute --offline --threads 4 --json
+
+# 3. 索引与资源预算控制（可选）
+# --no-index / --rebuild-index  禁用或重建索引
+# --timeout-ms N / --read-budget-bytes N / --memory-limit-bytes N
+```
+
+> 离线去重红线：
+> - 默认策略为整文件（`whole-file`），执行阶段仅允许在已验证的 4 KiB 簇 ReFS 受管卷运行，且**不接受外部计划文件**，每次 `--execute --offline` 都会在工作空间锁内重新规划并在受保护句柄上做写前/写后逐字节比对与物理映射复核。
+> - 严禁在构建或 Agent 写入进行中执行 `--execute --offline`；若目标存在活跃租约或被进程占用会拒绝或跳过。
+> - 口径区分：`summary.estimatedReclaimableBytes` 仅为扫描范围内物理并集减少估算（不等同于卷内立即新增可用空间）；实际确认共享以 `execution.newlySharedBytes` 为准，跨次统计以 `stats dedup` 的 `totals.cumulativeNewlySharedBytes` 与 `latestByScope` 为准。
+
+### 第六步：安全删除与异常恢复
 
 1. 先查看工作空间状态与未保存提交：`yugfs workspace info <workspace-id> --json`。
 2. **先切出目标目录并关闭占用进程**（否则返回 `FILE_IN_USE`）。

@@ -4,13 +4,16 @@
 
 ## 1. 核心子命令速查
 
-### 环境诊断、版本、统计与独立块克隆
+### 环境诊断、帮助、版本、统计与独立块克隆
 ```powershell
+yugfs --help [--json]
+yugfs <命令> [子命令] --help [--json]
 yugfs --version [--json]
 yugfs doctor [--json]
 yugfs doctor <源路径> <目标路径> [--json]
 yugfs stats [--deep] [--repo 路径] [--all] [--json]
 yugfs stats summary [--days N | --today] [--from 时间] [--to 时间] [--repo 路径] [--workspace ID] [--volume 卷ID] [--app-version 版本] [--operation 类型] [--group-by project|version] [--json]
+yugfs stats dedup [--id 操作ID] [--repo 路径] [--workspace ID] [--volume 卷ID] [--days N | --today] [--from 时间] [--to 时间] [--operation 类型] [--app-version 版本] [--limit N] [--offset N] [--json]
 yugfs stats history [--limit N] [--offset N] [--days N | --today] [--from 时间] [--to 时间] [--repo 路径] [--workspace ID] [--volume 卷ID] [--app-version 版本] [--operation 类型] [--json]
 yugfs stats versions [--days N | --today] [--from 时间] [--to 时间] [--json]
 yugfs stats compare <旧版本> <新版本> [--operation 类型] [--repo 路径] [--mode 模式] [--profile 构建模式] [--from-commit SHA] [--to-commit SHA] [--days N | --today] [--from 时间] [--to 时间] [--json]
@@ -70,6 +73,14 @@ yugfs snapshot prune [--repo 路径] [--all] [--keep N] [--dry-run] [--json]
 yugfs snapshot recover [目标] [--repo 路径] [--all] [--dry-run] [--json]
 ```
 
+### 主动整文件去重（`dedup`）
+```powershell
+yugfs dedup [--mode whole-file] [--repo 路径] [--project 项目键 | --workspace 工作空间]... `
+  [--dry-run | --execute --offline] `
+  [--no-index | --rebuild-index] `
+  [--threads N] [--timeout-ms N] [--read-budget-bytes N] [--memory-limit-bytes N] [--json]
+```
+
 ### 受管工作卷（`volume`）
 ```powershell
 yugfs volume list [--json]
@@ -105,7 +116,9 @@ yugfs volume automount enable|disable|status <volume-id> [--json]
 | **外部 Worktree `workspace apply` / `settle`** | `apply`: `data.worktree`、`data.sourceKind`、`data.cloneSupported`、`data.cloneVerified`、`data.clonedBytes`、`data.copiedBytes`、`data.stats`；`settle`: `data.persisted`、`data.persistenceStatus`（`persisted`/`partial`/`failed`/`disabled`）、`data.deep` |
 | **`snapshot create/info/restore`** | `data.snapshotId`、`data.path`、`data.status`、`data.integrityVerified`、`data.storageStats`、`data.fileSemantics` |
 | **`stats [--deep]` / `workspace stats --deep`** | 顶层模式契约字段与 `data.deep`：`logicalBytes`、`dedupedTotalPhysicalBytes`、`sharedWithPeersBytes`、`exclusivePhysicalClusterBytes`（仅范围内相对独占，非必然释放空间）、`measurementComplete`、`targetMeasurementComplete`、`peerMeasurementComplete`、`failedCount`、`peerFailedCount`、`excludedPeerCount`、`excludedItems`、`caveats` |
-| **`stats summary` / `compare` / `sample` / `status`** | `summary`: `capacityScope`、`sharedVolumeIds`、`latestVolumeSample`、`latestDeepSample`；`compare`: `comparability`（`comparable`/`partial`/`incomparable`/`insufficient`）、`before/after.workload`；`sample`: `persisted`、`persistenceStatus`；`status`: `persistedWriteFailures`、`diagnosticsPath`、`recentDiagnostics`、`currentBuild.sourceFingerprint` |
+| **`help`（`-h` / `--help`）** | `data.topic`、`data.usage`（优先于业务分派，不触发任何写入或挂载） |
+| **`dedup`（只读分析 / 离线执行）** | `data.mode`、`data.dryRun`、`data.execute`、`data.timings`、`data.summary`（`scannedFiles`、`consideredFiles`、`fingerprintHits`、`fullHashHits`、`hashReadBytes`、`logicalDuplicateBytes`、`alreadySharedBytes`、`plannedCloneBytes`、`estimatedReclaimableBytes`、`complete`）、`data.volumeEstimates`、`data.execution`（仅执行时：`clonedBytes`、`newlySharedBytes`、`verifiedFiles`、`verificationReadBytes`、`skipped`、`elapsedMs`） |
+| **`stats summary` / `dedup` / `compare` / `sample` / `status`** | `summary`: `capacityScope`、`sharedVolumeIds`、`latestVolumeSample`、`latestDeepSample`；`dedup`: `totals`（`analyses`、`executions`、`cumulativeNewlySharedBytes`、`cowCreationClonedBytes`、`incomplete`）、`daily`、`latestByScope`、`comparisons`、`items`；`compare`: `comparability`（`comparable`/`partial`/`incomparable`/`insufficient`）、`before/after.workload`；`sample`: `persisted`、`persistenceStatus`；`status`: `persistedWriteFailures`、`diagnosticsPath`、`recentDiagnostics`、`currentBuild.sourceFingerprint` |
 | **`volume list/info` / `volume compact-preflight`** | `volumeUsedBytes`、`imageLength`、`hostAllocatedBytes`、`imageSparse`、`canCompact`、`activeLeases`、`activeLocks`、`blockers`、`capacity` |
 | **批量 `prune` / `recover`** | 即使退出 `0`，须检查 `data.items`、`data.skipped`、`data.failed`、`data.errors`（`workspace recover` 同时覆盖未完成工作空间与 `apply-intents` 残留） |
 
@@ -119,7 +132,9 @@ yugfs volume automount enable|disable|status <volume-id> [--json]
 | `1` | `CONFLICTED_INDEX` | `--current`、`workspace apply` 或 `snapshot create` 检测到来源/目标存在未解决 Git 合并冲突；先解决冲突再执行 |
 | `1` | `STAGED_CHANGES_UNSUPPORTED` | `--current` 检测到来源存在暂存区改动；提交/取消暂存，或经确认后显式加 `--allow-staged-flatten` |
 | `1` | `SNAPSHOT_TAMPERED` | 不可变快照内容/清单校验失败；立即停止复用，排查外部写入后删除重建 |
-| `1` | `SOURCE_CHANGED` | 采集前后树签名或 HEAD 变化；确认来源完全停写后重试 |
+| `1` | `SOURCE_CHANGED` / `SCANNED_FILE_CHANGED` | 采集/去重期间来源或候选文件元数据、映射或内容变化；确认完全停写后重试 |
+| `1` | `TIMEOUT` / `READ_BUDGET_EXCEEDED` / `MEMORY_BUDGET_EXCEEDED` | 去重触发超时、读取预算或内存预算上限；检查 `data.partial`、`data.execution`（若已部分执行）与 `data.remainingScope`，按需调大预算或缩小范围重跑 |
+| `1` | `CLONE_FAILED` | ReFS 块克隆调用失败或克隆后共享/内容复核未通过；检查 `error.osCode`、`data.execution` 与卷状态 |
 | `1` | `FILE_IN_USE` / `WORKSPACE_IN_USE` / `WORKSPACE_LOCKED` | 目标被当前工作目录、构建锁、活跃租约或 Git 锁占用；先切出目录、等待进程结束或检查 `workspace lease list` |
 | `1` | `DIRTY_WORKSPACE` / `UNSAVED_COMMITS` / `UNKNOWN_IGNORED_FILES` | `workspace remove` 保护未提交修改、未保存 detached HEAD 或未知忽略文件；先用 `workspace info --json` 核查，绝不盲目 `--force` |
 | `1` | `AMBIGUOUS_TARGET` | 同名对象不唯一；改用精确 `workspaceId` / `snapshotId` |

@@ -4,7 +4,7 @@
 
 ### 权限分工
 - **需要管理员权限（须用户明确授权，不支持 `--dry-run`）**：`yugfs volume create`（至少 50 GiB、按 512 B 对齐、NTFS 宿主可用 ≥ 1 GiB，默认 `--sparse` 支持在线自动回收，可选 `--no-sparse` 与 `--auto-mount`）、`yugfs volume mount`、`yugfs volume automount enable|disable`。
-- **普通用户可用**：受管卷挂载后，全部 `doctor`、`stats`、`volume list/info/compact-preflight`、`volume automount status`、`clone`、`init`、`workspace *`、`snapshot *` 命令均可正常运行。
+- **普通用户可用**：受管卷挂载后，全部 `doctor`、`stats`、`volume list/info/compact-preflight`、`volume automount status`、`clone`、`init`、`workspace *`、`snapshot *`、`dedup` 命令均可正常运行。
 
 ### 重启后恢复与开机自动挂载
 - 动态 VHDX 重启后默认处于未挂载状态，此时 `yugfs` 会通过对象身份核验拦截写入，绝不回写宿主盘。
@@ -43,5 +43,8 @@
 - **保持 `YUGFS_HOME` 一致**：若使用自定义 `YUGFS_HOME`，所有查询、删除、恢复与本地统计命令必须沿用同一值。
 - **本地统计故障隔离与持久化诊断**：统计数据库位于 `<YUGFS_HOME>/stats/observability.sqlite3`（可通过 `YUGFS_STATS=off` 禁用、`YUGFS_STATS_HIDE_PROJECT_NAME=1` 隐藏项目显示名）；统计写入失败不会影响任何核心业务退出码，失败诊断持久化至 `<YUGFS_HOME>/stats/diagnostics.jsonl` 并可通过 `yugfs stats status --json` 排查。
 - **External Apply 异常恢复安全边界**：恢复时必须成功获取目标当前 Git 保护集合，对已发布文件在独占句柄下校验 `FileId + size + mtime + creationTime + ChangeTime + SHA-256`，对 staging 文件按持久化日志所有权证明核验；任何无法确认所有权或被用户原地编辑的文件均强制保留。
+- **主动去重离线与可重建索引边界**：
+  - 索引位于 `<YUGFS_HOME>/dedup/*.sqlite`（按受管工作空间根独立建库，支持 `--no-index` / `--rebuild-index`），仅缓存元数据与内容摘要，不保存物理映射，绝不作为克隆写入授权依据。
+  - 离线执行（`--execute --offline`）仅允许在已验证的 4 KiB 簇 ReFS 受管卷运行，必须在工作空间锁内重新规划，并在受保护句柄上核验身份、ACL、附加数据流、物理映射与写前/写后逐字节内容；多硬链接、稀疏文件、小于单簇或含自定义 ACL/ADS 的文件自动跳过。
 
 ---
